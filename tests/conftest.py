@@ -33,6 +33,14 @@ os.environ["TABPFN_CLIENT_API_URL"] = "http://127.0.0.1:9"
 # Nor the tokens the Claude Code plugin and `autofit login` saved for this user.
 os.environ["AUTOFIT_TOKEN_FILE"] = str(_REFUSE / "no_tabpfn_token")
 os.environ["AUTOFIT_LOGIN_TOKEN_FILE"] = str(_REFUSE / "no_login_token")
+# Models through the (faked) TabPFN API unless a test picks another backend.
+for _key in (
+    "AUTOFIT_BACKEND",
+    "AUTOFIT_LOCAL_MODEL",
+    "AUTOFIT_REMOTE_URL",
+    "AUTOFIT_REMOTE_TOKEN",
+):
+    os.environ.pop(_key, None)
 # `autofit doctor` runs as from a shell unless a test says it is the plugin's.
 os.environ.pop("AUTOFIT_VIA_PLUGIN", None)
 # Nor the user's own sessions: a test that names no session root gets an empty

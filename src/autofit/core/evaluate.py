@@ -35,7 +35,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
 
-from autofit import diffs, hooks
+from autofit import backend, diffs, hooks
 from autofit.core import pickling, server_cv
 from autofit.core.data import load_data
 from autofit.core.ensemble import greedy_ensemble
@@ -849,9 +849,11 @@ def fit_workers(n_cells: int) -> int:
     Each fit waits on TabPFN API calls, not local compute, so a small table runs
     `AUTOFIT_FOLD_WORKERS` (default 8) of them together. Every one holds copies
     of the table, so the count falls with its size: 8 up to 5M cells, 4 at 10M,
-    one from 40M.
+    one from 40M. The `local` backend fits on this machine's one device, so its
+    default is 1.
     """
-    cap = int(os.environ.get("AUTOFIT_FOLD_WORKERS", "8"))
+    default = "1" if backend.name() == backend.LOCAL else "8"
+    cap = int(os.environ.get("AUTOFIT_FOLD_WORKERS", default))
     return max(1, min(cap, _CELLS_PER_WORKER // max(n_cells, 1)))
 
 

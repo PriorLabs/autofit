@@ -603,6 +603,7 @@ type DoctorRow = { mark: 'ok' | 'NO' | 'tip'; topic: string; detail: string; fix
 /** `autofit doctor`'s checks by name, as the one-line notice names them. */
 const CHECK_TOPICS: Record<string, string> = {
   tabpfn_token: 'TabPFN token',
+  tabpfn_backend: 'TabPFN models',
   claude: 'Claude Code',
   claude_version: 'Claude Code version',
   claude_login: 'Claude Code login',

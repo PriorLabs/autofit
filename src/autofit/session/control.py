@@ -1767,24 +1767,37 @@ def check_setup(
         asked = pool.submit(ask)
         pool.shutdown(wait=False)
 
-    plugin = os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
-    token, source = token_source()
-    accepted = token_accepted(token) if token else False
-    if token is None:
-        detail = "no TabPFN API token"
-    elif accepted is None:
-        # No answer is no verdict on the token: a fit then says what went wrong.
-        detail = "TabPFN API token set, not checked: the TabPFN API could not tell"
-    elif accepted:
-        detail = "TabPFN API token valid"
-    else:
-        # The mod's line under the prompt reads it: a sign-in to redo.
-        detail = (
-            "TabPFN sign-in expired"
-            if source == "login"
-            else "TabPFN API token not valid"
+    from autofit import backend
+
+    accepted = None
+    if not backend.is_api():
+        # Open-weights models: no TabPFN API token, but the backend must be set up.
+        problem = backend.problem()
+        check(
+            "tabpfn_backend",
+            problem is None,
+            problem or f"Models: {backend.describe()}",
+            problem,
         )
-    check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
+    else:
+        plugin = os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
+        token, source = token_source()
+        accepted = token_accepted(token) if token else False
+        if token is None:
+            detail = "no TabPFN API token"
+        elif accepted is None:
+            # No answer is no verdict on the token: a fit then says what went wrong.
+            detail = "TabPFN API token set, not checked: the TabPFN API could not tell"
+        elif accepted:
+            detail = "TabPFN API token valid"
+        else:
+            # The mod's line under the prompt reads it: a sign-in to redo.
+            detail = (
+                "TabPFN sign-in expired"
+                if source == "login"
+                else "TabPFN API token not valid"
+            )
+        check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
     account = None
     try:
         exe = resolve_claude_executable()
