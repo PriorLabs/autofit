@@ -12,6 +12,7 @@ import {
   RECONNECT_NOTICE,
   SETUP_SCRIPT,
   SIGNED_IN,
+  SIGNED_IN_SHOWN_MS,
   IDLE_POLL_MS,
   SCAN_MS,
   WAKE_AFTER_MS,
@@ -1792,7 +1793,98 @@ describe('the doctor on its own', () => {
 
     expect(w.statuses.at(-1)).toBe(ALREADY_SIGNED_IN)
     expect(w.ran('login').filter(r => r[2] === '--finish')).toHaveLength(0)
-    await w.clock.advance(5_000 + TICK)
+    await w.clock.advance(SIGNED_IN_SHOWN_MS - 2 * TICK)
+    expect(w.statuses.at(-1)).toBe(ALREADY_SIGNED_IN)
+    await w.clock.advance(3 * TICK)
+    expect(w.statuses.at(-1)).toBeUndefined()
+  })
+
+  test('/af login again while the queued sign-in starts: no second sign-in, and the doctor waits for it', async ($, on) => {
+    let installed = false
+    let finishInstall: () => void = () => {}
+    let started: (a: Answer) => void = () => {}
+    const w = world(on, () => FITTING, {
+      setup: check =>
+        check || installed
+          ? installed ? READY : NOT_READY
+          : new Promise<Answer>(resolve => {
+              finishInstall = () => {
+                installed = true
+                resolve(READY)
+              }
+            }),
+      answer: argv => {
+        if (argv[1] === 'login' && argv[2] === '--start') {
+          // Once installed, the start takes a while (it asks the API).
+          return installed ? new Promise<Answer>(resolve => (started = resolve)) : INSTALLING
+        }
+        if (argv[1] === 'login' && argv[2] === '--finish') {
+          return new Promise<Answer>(() => {})
+        }
+        return undefined
+      },
+    })
+
+    await $.session.start(SESSION)
+    await $.ui.render(footer(true))
+    await w.clock.advance(TICK)
+    await $.command.run(typed('login'))
+    finishInstall()
+    await w.clock.advance(TICK)
+    const doctorRuns = w.ran('doctor').length
+
+    // The queued start is under way: typed again, it starts nothing new.
+    expect((await $.command.run(typed('login'))).text).toBe(LOGIN_AFTER_INSTALL)
+    await w.clock.advance(SCAN_MS)
+    expect(w.ran('login').filter(r => r[2] === '--start')).toHaveLength(2)
+    expect(w.ran('doctor')).toHaveLength(doctorRuns)
+
+    started(ok({ already: false, browser_opened: true, user_code: 'BCDF-GHJK', verification_uri: 'https://platform.example/device', expires_in: 600, text: 'To sign in, open the link.' }))
+    await w.clock.advance(TICK)
+
+    expect(w.statuses.at(-1)).toBe('approve code BCDF-GHJK at https://platform.example/device')
+    expect(w.ran('login').filter(r => r[2] === '--start')).toHaveLength(2)
+    expect(w.ran('login').filter(r => r[2] === '--finish')).toHaveLength(1)
+  })
+
+  test('a doctor run under way when the sign-in is approved: its answer waits, "signed in" holds its time', async ($, on) => {
+    let holdDoctor = true
+    let releaseDoctor: () => void = () => {}
+    let approve: (a: Answer) => void = () => {}
+    const w = world(on, () => FITTING, {
+      answer: argv => {
+        if (argv[1] === 'doctor') {
+          if (!holdDoctor) return doctorOk(argv)
+          holdDoctor = false
+          return new Promise<Answer | undefined>(resolve => (releaseDoctor = () => resolve(doctorOk(argv))))
+        }
+        if (argv[1] === 'login' && argv[2] === '--start') {
+          return ok({ already: false, browser_opened: true, user_code: 'BCDF-GHJK', verification_uri: 'https://platform.example/device', expires_in: 600, text: 'To sign in, open the link.' })
+        }
+        if (argv[1] === 'login' && argv[2] === '--finish') {
+          return new Promise<Answer>(resolve => (approve = resolve))
+        }
+        return argv[1] === 'login' ? ok({ signed_in: false, source: null, text: '' }) : undefined
+      },
+    })
+
+    await $.session.start(SESSION)
+    await $.ui.render(footer(true))
+    await w.clock.advance(TICK)
+    expect(w.ran('doctor')).toHaveLength(1)
+    await $.command.run(typed('login'))
+
+    approve(ok({ token_file: '/home/u/.autofit/login_token', text: 'Signed in.' }))
+    await w.clock.advance(TICK)
+    expect(w.statuses.at(-1)).toBe(SIGNED_IN)
+
+    // The run that started before the approval ends now: it does not take the line.
+    releaseDoctor()
+    await w.clock.advance(TICK)
+    expect(w.statuses.at(-1)).toBe(SIGNED_IN)
+
+    await w.clock.advance(SIGNED_IN_SHOWN_MS)
+    expect(w.ran('doctor')).toHaveLength(2)
     expect(w.statuses.at(-1)).toBeUndefined()
   })
 

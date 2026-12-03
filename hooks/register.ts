@@ -289,7 +289,7 @@ export const SIGNED_IN = 'signed in to TabPFN'
 /** The line, for a few seconds, when a sign-in queued during the install found a valid token. */
 export const ALREADY_SIGNED_IN = 'already signed in to TabPFN'
 /** How long either line stays before the doctor's own line replaces it. */
-const SIGNED_IN_SHOWN_MS = 5_000
+export const SIGNED_IN_SHOWN_MS = 10_000
 /** How `/af login`'s answer starts when the sign-in could not start. */
 const LOGIN_FAILED = 'Could not start the sign-in: '
 /** The line when the install is there but Claude Code did not take the server back. */
@@ -1373,16 +1373,17 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (signIn.afterInstall) {
       return
     }
+    // Queued until the sign-in has started or failed: a `/af login` typed meanwhile
+    // starts no second one, and the doctor waits.
     signIn.afterInstall = ensureInstalled(h)
       .then(async () => {
-        signIn.afterInstall = null
         const text = await login(h, false)
         if (text.startsWith(LOGIN_FAILED)) {
           pin(`sign-in not started (${text.slice(LOGIN_FAILED.length)}): type /af login`)
         } else if (!signIn.finishing) {
           // Signed in already: said for a moment, then the doctor's run has the line.
           pin(ALREADY_SIGNED_IN)
-          selfCheck.nextMs = nowMs + SIGNED_IN_SHOWN_MS
+          Object.assign(selfCheck, { done: false, tries: 0, nextMs: nowMs + SIGNED_IN_SHOWN_MS })
         }
       })
       .finally(() => {
@@ -1400,7 +1401,7 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (signIn.finishing) {
       return `A sign-in is waiting for your approval: ${pinned ?? 'see the line under the prompt'}.`
     }
-    if (signIn.afterInstall) {
+    if (signIn.afterInstall && queue) {
       return LOGIN_AFTER_INSTALL
     }
     const run = await h.autofit(['login', '--start', '--json'])
@@ -1750,12 +1751,17 @@ export function register(on: On, _options: PluginOptions = {}) {
    */
   async function checkSetup(): Promise<void> {
     const h = host
-    if (!h || !viewport || installing || selfCheck.done || selfCheck.running || nowMs < selfCheck.nextMs) {
+    if (!h || !viewport || installing || signIn.afterInstall || selfCheck.done || selfCheck.running || nowMs < selfCheck.nextMs) {
       return
     }
     selfCheck.running = true
     try {
       const d = await diagnose(h, viewport)
+      if (nowMs < selfCheck.nextMs) {
+        // A sign-in's line went up while this ran, and holds the line for a while:
+        // the run after it has the line.
+        return
+      }
       selfCheck.tries += 1
       if (d.installing && selfCheck.tries < DOCTOR_TRIES) {
         selfCheck.nextMs = nowMs + SCAN_MS
