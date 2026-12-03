@@ -607,7 +607,9 @@ def _check_fixed_settings(kwargs: dict) -> None:
         )
 
 
-def get_model(name: str, **kwargs) -> object:
+def get_model(
+    name: str, **kwargs
+) -> _TabPFNClassifier | _TabPFNRegressor | open_models._OpenTabPFN:
     """Instantiate an allowed model by name with optional hyperparameters.
 
     categorical_features (a list of column names) marks which columns TabPFN

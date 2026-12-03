@@ -1404,7 +1404,11 @@ class Host:
 
     @staticmethod
     def _check_agent(config: dict) -> None:
-        """Claude Code is there, the agent's model and effort exist, and a token."""
+        """Claude Code is there, the agent's model and effort exist, and the models.
+
+        Through the TabPFN API that needs a token; the open-weights backends need
+        their own setup (`autofit.backend.problem`).
+        """
         from autofit import backend
         from autofit.core.agent import effort_level, model_id
         from autofit.prerequisites import (
