@@ -284,10 +284,12 @@ export const INSTALLING_NOTICE = 'installing Autofit, about a minute; its tools 
 /** `/af login`'s answer while Autofit still installs: the sign-in starts once it is done. */
 export const LOGIN_AFTER_INSTALL =
   'Autofit is still installing, about a minute. Once it is done, the sign-in starts by itself: your browser opens and the code shows under the prompt (if you are already signed in, the line says so instead).'
+/** The line, for a few seconds, once a sign-in is approved. */
+export const SIGNED_IN = 'signed in to TabPFN'
 /** The line, for a few seconds, when a sign-in queued during the install found a valid token. */
 export const ALREADY_SIGNED_IN = 'already signed in to TabPFN'
-/** How long that line stays before the doctor's own line replaces it. */
-const ALREADY_SIGNED_IN_MS = 5_000
+/** How long either line stays before the doctor's own line replaces it. */
+const SIGNED_IN_SHOWN_MS = 5_000
 /** How `/af login`'s answer starts when the sign-in could not start. */
 const LOGIN_FAILED = 'Could not start the sign-in: '
 /** The line when the install is there but Claude Code did not take the server back. */
@@ -1380,7 +1382,7 @@ export function register(on: On, _options: PluginOptions = {}) {
         } else if (!signIn.finishing) {
           // Signed in already: said for a moment, then the doctor's run has the line.
           pin(ALREADY_SIGNED_IN)
-          selfCheck.nextMs = nowMs + ALREADY_SIGNED_IN_MS
+          selfCheck.nextMs = nowMs + SIGNED_IN_SHOWN_MS
         }
       })
       .finally(() => {
@@ -1431,7 +1433,9 @@ export function register(on: On, _options: PluginOptions = {}) {
       .then(finished => {
         if (finished.exitCode === 0) {
           signIn.waiting = false
-          Object.assign(selfCheck, { done: false, tries: 0, nextMs: 0 })
+          // Said for a moment, then the doctor's run has the line.
+          pin(SIGNED_IN)
+          Object.assign(selfCheck, { done: false, tries: 0, nextMs: nowMs + SIGNED_IN_SHOWN_MS })
         } else {
           // Keep the token known before: one saved meanwhile (a shell, another
           // window, Claude) is then new. Without one known, any token found is
@@ -1447,7 +1451,7 @@ export function register(on: On, _options: PluginOptions = {}) {
     const browser = out.browser_opened === true
       ? 'Your browser opened with the code filled in: check that it matches, then approve.'
       : 'Open the link on any device, sign in, check the code and approve.'
-    return `${out.text}\n${browser} The line under the prompt clears once you have.`
+    return `${out.text}\n${browser} The line under the prompt says when you are signed in.`
   }
 
   /**

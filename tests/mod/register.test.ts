@@ -11,6 +11,7 @@ import {
   LOGIN_AFTER_INSTALL,
   RECONNECT_NOTICE,
   SETUP_SCRIPT,
+  SIGNED_IN,
   IDLE_POLL_MS,
   SCAN_MS,
   WAKE_AFTER_MS,
@@ -1540,7 +1541,7 @@ describe('the doctor on its own', () => {
     expect(w.store.has('doctorChecked')).toBe(false)
   })
 
-  test('/af login: the code under the prompt, the browser opened; approved, the doctor runs again and the line clears', async ($, on) => {
+  test('/af login: the code under the prompt, the browser opened; approved, "signed in" for a moment, then the doctor runs again and the line clears', async ($, on) => {
     const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Sign in.' }, CHECKS[1]]
     let signedIn = false
     let approve: (a: Answer) => void = () => {}
@@ -1578,8 +1579,11 @@ describe('the doctor on its own', () => {
 
     signedIn = true
     approve(ok({ token_file: '/home/u/.autofit/login_token', text: 'Signed in.' }))
-    await w.clock.advance(SCAN_MS)
+    await w.clock.advance(TICK)
 
+    // Said for a moment, then the doctor's run clears the line.
+    expect(w.statuses.at(-1)).toBe(SIGNED_IN)
+    await w.clock.advance(SCAN_MS)
     expect(w.ran('doctor').length).toBeGreaterThanOrEqual(2)
     expect(w.statuses.at(-1)).toBeUndefined()
   })
