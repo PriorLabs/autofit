@@ -38,7 +38,7 @@ you can predict with.
 Paste this into Claude Code:
 
 ```text
-Set up the Autofit plugin from github.com/PriorLabs/autofit for me. First check that uv is 0.11 or newer and Claude Code is 2.1.328 or newer; if one is missing or older, tell me how to install or update it and stop. Then run `claude plugin marketplace add PriorLabs/autofit` and `claude plugin install autofit@priorlabs` in the shell. When both succeed, tell me to type /reload-plugins, then /af login to sign in to TabPFN, then /af doctor.
+Set up the Autofit plugin from github.com/PriorLabs/autofit for me. First check that uv is 0.11 or newer and Claude Code is 2.1.328 or newer; if one is missing or older, tell me how to install or update it and stop. Then run `claude plugin marketplace add PriorLabs/autofit` and `claude plugin install autofit@priorlabs` in the shell. When both succeed, tell me to type /reload-plugins, then /af login to sign in to TabPFN (Autofit first installs itself in about a minute, and the sign-in starts once it is done), then /af doctor.
 ```
 
 Then type the three commands Claude names; the steps below explain each one.
@@ -58,14 +58,19 @@ Reload plugins:
 /reload-plugins
 ```
 
+Autofit then installs itself, which takes about a minute: the line under the
+prompt says "installing Autofit" until it is done, and its tools connect then,
+without a restart. You can go on meanwhile.
+
 Sign in to the TabPFN API:
 
 ```text
 /af login
 ```
 
-Your browser opens with a code filled in: check that it matches the one Claude
-Code shows, and approve. Over SSH nothing opens: open the link on any device and
+While Autofit still installs, `/af login` says so and starts the sign-in once
+the install is done. Your browser opens with a code filled in: check that it
+matches the one Claude Code shows, and approve. Over SSH nothing opens: open the link on any device and
 enter the code. If you skip this step, Claude signs you in the first time you ask
 it to run Autofit. The sign-in lasts 30 days; `/af login` again renews it,
 without a restart. With an API key from
@@ -79,12 +84,10 @@ Then run:
 ```
 
 It checks your token, Claude Code, its version and login, and the layout the
-sidebar needs, and prints the fix next to anything missing. Autofit installs
-itself as soon as the
-plugin loads, which takes about a minute: the line under the prompt says so, and
-its tools connect when it is done, without a restart. The plugin also runs these
-checks at the start of each session and shows a line under the prompt when
-something needs changing.
+sidebar needs, and prints the fix next to anything missing. Run it once the
+install is done; before that it says to wait. The plugin also runs these checks
+at the start of each session and shows a line under the prompt when something
+needs changing.
 
 ### First run
 

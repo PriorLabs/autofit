@@ -281,6 +281,11 @@ export const SERVER = 'autofit'
 const SETUP_TIMEOUT_MS = 600_000
 /** The line under the prompt while the mod installs Autofit. */
 export const INSTALLING_NOTICE = 'installing Autofit, about a minute; its tools connect when it is done'
+/** `/af login`'s answer while Autofit still installs: the sign-in starts once it is done. */
+export const LOGIN_AFTER_INSTALL =
+  'Autofit is still installing, about a minute. The sign-in starts by itself when it is done: your browser opens, and the code shows under the prompt.'
+/** How `/af login`'s answer starts when the sign-in could not start. */
+const LOGIN_FAILED = 'Could not start the sign-in: '
 /** The line when the install is there but Claude Code did not take the server back. */
 export const RECONNECT_NOTICE = 'installed: type /mcp, pick plugin:autofit:autofit and Reconnect'
 
@@ -847,6 +852,8 @@ export function register(on: On, _options: PluginOptions = {}) {
     looking: false,
     nextMs: 0,
     finishing: null as Promise<void> | null,
+    /** A `/af login` typed while Autofit installs, waiting for the install. */
+    afterInstall: null as Promise<void> | null,
   }
   /** The doctor's line under the prompt, as last pinned; both doctor runs set it through `pin`. */
   let pinned: string | undefined
@@ -1352,23 +1359,53 @@ export function register(on: On, _options: PluginOptions = {}) {
   }
 
   /**
+   * `/af login` typed while Autofit still installs: once the install is done, the
+   * sign-in starts by itself. Its outcome shows under the prompt: the code, or why
+   * it could not start.
+   */
+  function loginOnceInstalled(h: Host): void {
+    if (signIn.afterInstall) {
+      return
+    }
+    signIn.afterInstall = ensureInstalled(h)
+      .then(async () => {
+        signIn.afterInstall = null
+        const text = await login(h, false)
+        if (text.startsWith(LOGIN_FAILED)) {
+          pin(`sign-in not started (${text.slice(LOGIN_FAILED.length)}): type /af login`)
+        }
+      })
+      .finally(() => {
+        signIn.afterInstall = null
+      })
+  }
+
+  /**
    * `/af login`: starts the sign-in (`autofit login --start`), which opens the
    * browser with the code filled in, pins the code under the prompt, and waits for
-   * the approval in the background (`--finish`). What to tell the user now.
+   * the approval in the background (`--finish`). While Autofit still installs, the
+   * sign-in starts once it is done (`queue`). What to tell the user now.
    */
-  async function login(h: Host): Promise<string> {
+  async function login(h: Host, queue = true): Promise<string> {
     if (signIn.finishing) {
       return `A sign-in is waiting for your approval: ${pinned ?? 'see the line under the prompt'}.`
     }
+    if (signIn.afterInstall) {
+      return LOGIN_AFTER_INSTALL
+    }
     const run = await h.autofit(['login', '--start', '--json'])
-    let out: { already?: unknown; text?: unknown; user_code?: unknown; verification_uri?: unknown; expires_in?: unknown; browser_opened?: unknown } = {}
+    let out: { already?: unknown; text?: unknown; user_code?: unknown; verification_uri?: unknown; expires_in?: unknown; browser_opened?: unknown; installing?: unknown } = {}
     try {
       out = JSON.parse(run.stdout) as typeof out
     } catch {
       // Not JSON: the reason is in what it printed.
     }
+    if (run.exitCode !== 0 && out.installing === true && queue) {
+      loginOnceInstalled(h)
+      return LOGIN_AFTER_INSTALL
+    }
     if (run.exitCode !== 0 || typeof out.text !== 'string') {
-      return `Could not start the sign-in: ${errorOf(run) || 'autofit login gave no answer'}`
+      return `${LOGIN_FAILED}${errorOf(run) || 'autofit login gave no answer'}`
     }
     if (out.already === true) {
       signIn.waiting = false
