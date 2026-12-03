@@ -4,6 +4,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import {
   ACTIVE_POLL_MS,
   ALIAS,
+  ALREADY_SIGNED_IN,
   AUTOFIT_SCRIPT,
   COMMAND,
   INSTALLING_NOTICE,
@@ -1756,6 +1757,39 @@ describe('the doctor on its own', () => {
     expect(w.ran('login').filter(r => r[2] === '--finish')).toHaveLength(1)
     expect(w.statuses.at(-1)).toBe('approve code BCDF-GHJK at https://platform.example/device')
     expect((await $.command.run(typed('login'))).text).toContain('waiting for your approval')
+  })
+
+  test('/af login while Autofit installs, already signed in: the line says so for a moment, then the doctor has it', async ($, on) => {
+    let installed = false
+    let finishInstall: () => void = () => {}
+    const w = world(on, () => FITTING, {
+      setup: check =>
+        check || installed
+          ? installed ? READY : NOT_READY
+          : new Promise<Answer>(resolve => {
+              finishInstall = () => {
+                installed = true
+                resolve(READY)
+              }
+            }),
+      answer: argv =>
+        argv[1] === 'login' && argv[2] === '--start'
+          ? installed ? ok({ already: true, token_file: '/home/u/.autofit/login_token', text: 'Already signed in: the token is valid.' }) : INSTALLING
+          : undefined,
+    })
+
+    await $.session.start(SESSION)
+    await $.ui.render(footer(true))
+    await w.clock.advance(TICK)
+    expect((await $.command.run(typed('login'))).text).toBe(LOGIN_AFTER_INSTALL)
+
+    finishInstall()
+    await w.clock.advance(TICK)
+
+    expect(w.statuses.at(-1)).toBe(ALREADY_SIGNED_IN)
+    expect(w.ran('login').filter(r => r[2] === '--finish')).toHaveLength(0)
+    await w.clock.advance(5_000 + TICK)
+    expect(w.statuses.at(-1)).toBeUndefined()
   })
 
   test('/af login while Autofit installs, and the install fails: the line says why, and to try again', async ($, on) => {

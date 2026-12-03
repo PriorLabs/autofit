@@ -283,7 +283,11 @@ const SETUP_TIMEOUT_MS = 600_000
 export const INSTALLING_NOTICE = 'installing Autofit, about a minute; its tools connect when it is done'
 /** `/af login`'s answer while Autofit still installs: the sign-in starts once it is done. */
 export const LOGIN_AFTER_INSTALL =
-  'Autofit is still installing, about a minute. The sign-in starts by itself when it is done: your browser opens, and the code shows under the prompt.'
+  'Autofit is still installing, about a minute. Once it is done, the sign-in starts by itself: your browser opens and the code shows under the prompt (if you are already signed in, the line says so instead).'
+/** The line, for a few seconds, when a sign-in queued during the install found a valid token. */
+export const ALREADY_SIGNED_IN = 'already signed in to TabPFN'
+/** How long that line stays before the doctor's own line replaces it. */
+const ALREADY_SIGNED_IN_MS = 5_000
 /** How `/af login`'s answer starts when the sign-in could not start. */
 const LOGIN_FAILED = 'Could not start the sign-in: '
 /** The line when the install is there but Claude Code did not take the server back. */
@@ -1373,6 +1377,10 @@ export function register(on: On, _options: PluginOptions = {}) {
         const text = await login(h, false)
         if (text.startsWith(LOGIN_FAILED)) {
           pin(`sign-in not started (${text.slice(LOGIN_FAILED.length)}): type /af login`)
+        } else if (!signIn.finishing) {
+          // Signed in already: said for a moment, then the doctor's run has the line.
+          pin(ALREADY_SIGNED_IN)
+          selfCheck.nextMs = nowMs + ALREADY_SIGNED_IN_MS
         }
       })
       .finally(() => {
