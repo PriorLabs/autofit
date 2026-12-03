@@ -20,10 +20,11 @@
 #
 # Needs an environment with `autofit[open-weights]` (AUTOFIT_ENV, a conda env
 # here) and the TabPFN licence accepted once (the `tabpfn` package asks).
+# Conda's activation scripts read unset variables: activate before `set -u`.
+eval "$(conda shell.bash hook)"
+conda activate "${AUTOFIT_ENV:-autofit-serve}"
 set -euo pipefail
 : "${AUTOFIT_REMOTE_TOKEN:?set AUTOFIT_REMOTE_TOKEN before sbatch}"
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate "${AUTOFIT_ENV:-autofit-serve}"
 echo "autofit-serve on $(hostname), job ${SLURM_JOB_ID}"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 exec autofit-serve --host 0.0.0.0 --port "${PORT:-8765}" --model "${MODEL:-v3.5}" --device cuda
