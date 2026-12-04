@@ -9,6 +9,8 @@ data, and runs the whole modeling loop for you: setting up the problem and its
 validation, a baseline, experiments to beat it, an ensemble, and a final model
 you can predict with.
 
+The documentation is at [docs.priorlabs.ai/autofit](https://docs.priorlabs.ai/autofit).
+
 ## Quick start
 
 ### Requirements
@@ -243,8 +245,9 @@ model = Autofit(max_iterations=20).fit(X, y, context="Telco churn, one row each"
 model.predict_proba(X_new)
 ```
 
-The [reference](docs/reference.md) has all commands, the MCP server,
-configuration, troubleshooting and how Autofit works inside.
+`autofit --help` lists all commands. The
+[documentation](https://docs.priorlabs.ai/autofit) covers how Autofit works
+inside, setting up a task, steering a run and using the result.
 
 ## Feedback
 

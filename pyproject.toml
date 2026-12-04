@@ -41,7 +41,7 @@ dependencies = [
 Homepage = "https://priorlabs.ai"
 Repository = "https://github.com/PriorLabs/autofit"
 Issues = "https://github.com/PriorLabs/autofit/issues"
-Documentation = "https://github.com/PriorLabs/autofit/blob/main/docs/reference.md"
+Documentation = "https://docs.priorlabs.ai/autofit"
 TabPFN = "https://docs.priorlabs.ai"
 
 [project.scripts]
