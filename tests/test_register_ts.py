@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from tests.plugin_install import checkout, install_dir, installed
+from tests.plugin_install import checkout, install_dir, installed, venv
 
 REGISTER_TS = Path(__file__).parents[1] / "hooks" / "register.ts"
 
@@ -54,7 +54,7 @@ def test__autofit_script__its_runs_marked_as_the_plugins(tmp_path: Path) -> None
     # `/af doctor` then names /af login, not `autofit login` in a shell.
     data = tmp_path / "data"
     root = checkout(tmp_path / "plugin")
-    program = installed(root, data) / "venv" / "bin" / "autofit"
+    program = venv(installed(root, data)) / "bin" / "autofit"
     program.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_VIA_PLUGIN"\n')
 
     assert _run(root, data, "doctor").stdout == "1"

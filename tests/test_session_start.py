@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -17,7 +18,15 @@ from pathlib import Path
 import pytest
 
 from autofit.prerequisites import MIN_UV
-from tests.plugin_install import ROOT, checkout, fake_uv, install_dir, installed
+from tests.plugin_install import (
+    ROOT,
+    built_once,
+    checkout,
+    fake_uv,
+    install_dir,
+    installed,
+    venv,
+)
 
 
 def _start(
@@ -47,8 +56,9 @@ def _start(
     hook_input = {"hook_event_name": "SessionStart", "source": "startup"}
     if conversation:
         hook_input["session_id"] = conversation
+    # Run as `hooks.json` names it: the script itself, so it must be executable.
     run = subprocess.run(
-        ["sh", str(root / "hooks" / "session_start.sh")],
+        [str(root / "hooks" / "session_start.sh")],
         env=env,
         input=json.dumps(hook_input, indent=2).encode(),
         check=True,
@@ -118,7 +128,7 @@ def test__session_start__a_checkout_removed__its_install_removed_too(
     _start(home, data, root=kept)
 
     assert not gone_install.exists()
-    assert (install_dir(kept, data) / "venv" / "bin" / "autofit").exists()
+    assert (venv(install_dir(kept, data)) / "bin" / "autofit").exists()
 
 
 def test__session_start__gone_but_running_or_root_unreadable__install_kept(
@@ -137,7 +147,7 @@ def test__session_start__gone_but_running_or_root_unreadable__install_kept(
     # A fit still running from the install of a removed folder (`; :` keeps `sh`,
     # and the path in its arguments, instead of exec'ing `sleep`).
     fit = subprocess.Popen(
-        ["sh", "-c", "sleep 30; :", str(running_install / "venv" / "bin" / "python")]
+        ["sh", "-c", "sleep 30; :", str(venv(running_install) / "bin" / "python")]
     )
     try:
         _start(home, data, root=kept)
@@ -145,8 +155,8 @@ def test__session_start__gone_but_running_or_root_unreadable__install_kept(
         fit.kill()
         fit.wait()
 
-    assert (running_install / "venv" / "bin" / "autofit").exists()
-    assert (unread / "venv" / "bin" / "autofit").exists()
+    assert (venv(running_install) / "bin" / "autofit").exists()
+    assert (venv(unread) / "bin" / "autofit").exists()
 
 
 def test__session_start__source_changed__only_that_checkout_rebuilt(
@@ -154,7 +164,7 @@ def test__session_start__source_changed__only_that_checkout_rebuilt(
 ) -> None:
     home, data = tmp_path / "home", tmp_path / "autofit-inline"
     first, second = checkout(tmp_path / "first"), checkout(tmp_path / "second")
-    stamp = installed(first, data, said="first") / "installed"
+    stamp = venv(installed(first, data, said="first")) / "autofit-installed"
     installed(second, data, said="second")
     log = tmp_path / "uv.log"
     uv = fake_uv(tmp_path / "uvbin", log)
@@ -166,7 +176,7 @@ def test__session_start__source_changed__only_that_checkout_rebuilt(
     _start(home, data, root=first, env_file=env_first, uv=uv)
     _start(home, data, root=second, env_file=env_second, uv=uv)
 
-    assert log.read_text().split() == [str(install_dir(first, data) / "venv")]
+    assert built_once(log, install_dir(first, data))
     assert _autofit_on_path(env_first) == "rebuilt status"
     assert _autofit_on_path(env_second) == "second status"
 
@@ -223,7 +233,7 @@ def test__session_start__uv_older_than_the_minimum__no_install_the_fix(
         assert "uv self update" in error["error"] and error["installing"] is False
     else:
         assert said == ""
-        assert log.read_text().split() == [str(install_dir(root, data) / "venv")]
+        assert built_once(log, install_dir(root, data))
 
 
 def test__uv_minimum__the_hook_and_doctor_match_pyproject() -> None:
@@ -297,7 +307,7 @@ def test__session_start__conversation_then_clear__the_current_one_kept(
 def test__mcp_server__marked_as_the_plugins(tmp_path: Path) -> None:
     # Its check_setup then names /af login, not `autofit login` in a shell.
     data = tmp_path / "data"
-    server = installed(ROOT, data) / "venv" / "bin" / "autofit-mcp"
+    server = venv(installed(ROOT, data)) / "bin" / "autofit-mcp"
     server.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_VIA_PLUGIN"\n')
 
     marked = subprocess.run(
@@ -318,7 +328,7 @@ def test__mcp_server__told_where_its_claude_codes_conversation_is_kept(
     # The server's parent is Claude Code: the launcher's own parent, whose id the
     # session-start hook names the file by (its $CLAUDE_PID).
     data = tmp_path / "data"
-    server = installed(ROOT, data) / "venv" / "bin" / "autofit-mcp"
+    server = venv(installed(ROOT, data)) / "bin" / "autofit-mcp"
     server.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_CONVERSATION_FILE"\n')
     server.chmod(0o755)
     script = ROOT / "hooks" / "mcp_server.sh"
@@ -375,7 +385,7 @@ def test__mcp_server__the_users_tabpfn_token_and_nothing_else(tmp_path: Path) ->
         (ROOT / ".claude-plugin" / "plugin.json").read_text()
     )
     data = tmp_path / "data"
-    server = installed(ROOT, data) / "venv" / "bin" / "autofit-mcp"
+    server = venv(installed(ROOT, data)) / "bin" / "autofit-mcp"
     server.write_text('#!/bin/sh\nprintf "%s" "$TABPFN_TOKEN"\n')
     server.chmod(0o755)
 
@@ -427,7 +437,7 @@ def test__setup__loaded_without_an_install__installs_ready(
 
     assert before == {"ready": False} and looked_only
     assert after == {"ready": True} and again == {"ready": True}
-    assert log.read_text().split() == [str(install_dir(root, data) / "venv")]
+    assert built_once(log, install_dir(root, data))
     assert (home / ".autofit" / "bin" / "autofit").exists()
 
 
@@ -469,7 +479,7 @@ def test__session_start__two_setups_at_once__one_install(tmp_path: Path) -> None
     assert [run.returncode for run in runs] == [0, 0]
     assert all(err == b"" for _, err in outputs)
     assert json.loads(outputs[1][0]) == {"ready": True}
-    assert log.read_text().split() == [str(install_dir(root, data) / "venv")]
+    assert built_once(log, install_dir(root, data))
     assert not (install_dir(root, data) / "installing").exists()
 
 
@@ -486,7 +496,7 @@ def test__setup__a_marker_left_behind__installs_and_leaves_none(tmp_path: Path) 
     os.utime(marker, (ten_minutes_ago, ten_minutes_ago))
 
     assert _setup(home, data, root, uv) == {"ready": True}
-    assert log.read_text().split() == [str(install_dir(root, data) / "venv")]
+    assert built_once(log, install_dir(root, data))
     assert not marker.exists()
 
 
@@ -506,7 +516,7 @@ def test__setup__its_setup_killed_mid_install__taken_over_at_once(
     assert _setup(home, data, root, uv) == {"ready": True}
 
     assert time.monotonic() - started < 10
-    assert log.read_text().split() == [str(install_dir(root, data) / "venv")]
+    assert built_once(log, install_dir(root, data))
     assert not marker.exists()
 
 
@@ -561,3 +571,196 @@ def test__session_start__the_syncs_pid_in_the_marker(tmp_path: Path) -> None:
 
     sync, setup, *rest = seen.read_text().split()
     assert rest == [sync] and setup != sync
+
+
+def _age(path: Path, seconds: float) -> None:
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+
+
+def test__session_start__rebuilt__into_a_new_venv_the_old_one_left_alone(
+    tmp_path: Path,
+) -> None:
+    # An update that keeps the plugin's folder (same version), or an edited
+    # checkout: a server still running from the old venv must not lose its files.
+    home, data = tmp_path / "home", tmp_path / "data"
+    root = checkout(tmp_path / "plugin")
+    install = installed(root, data, said="old")
+    old = venv(install)
+    before = {path: path.read_text() for path in old.rglob("*") if path.is_file()}
+    _age(old / "autofit-installed", 3600)
+    _age(old, 3600)  # old enough to remove: only the swap just made keeps it
+    (root / "src" / "edited.py").write_text("")
+    log = tmp_path / "uv.log"
+    env_file = tmp_path / "session.env"
+    uv = fake_uv(tmp_path / "uvbin", log)
+
+    _start(home, data, root=root, uv=uv, env_file=env_file)
+    # Another session, which installs nothing, right after.
+    _start(home, data, root=root, uv=uv)
+
+    assert built_once(log, install) and venv(install) != old
+    assert {
+        path: path.read_text() for path in old.rglob("*") if path.is_file()
+    } == before
+    assert _autofit_on_path(env_file) == "rebuilt status"
+
+    # Once `current` changed more than 5 minutes ago, it goes.
+    _age(install / "current", 600)
+    _start(home, data, root=root, uv=uv)
+
+    assert not old.exists() and venv(install).exists()
+
+
+def test__session_start__old_venvs__removed_once_unused_and_old(tmp_path: Path) -> None:
+    home, data = tmp_path / "home", tmp_path / "data"
+    install = installed(ROOT, data)
+    in_use = venv(install)
+    # `venv`: the layout before environments were swapped in.
+    legacy, running, recent = (
+        install / name for name in ("venv", "venv-1-1", "venv-2-2")
+    )
+    for folder in (legacy, running):
+        (folder / "bin").mkdir(parents=True)
+        _age(folder, 3600)
+    (recent / "bin").mkdir(parents=True)  # another setup may be building it
+    (install / "installed").write_text("")  # its stamp
+    _age(in_use, 3600)
+    fit = subprocess.Popen(["sh", "-c", "sleep 30; :", str(running / "bin" / "python")])
+    try:
+        _start(home, data, uv=tmp_path / "no-uv")
+    finally:
+        fit.kill()
+        fit.wait()
+
+    assert not legacy.exists() and not (install / "installed").exists()
+    assert running.exists() and recent.exists() and in_use.exists()
+
+
+def test__session_start__files_missing_after_the_sync__old_venv_kept_said_so(
+    tmp_path: Path,
+) -> None:
+    # uv trusts a package's metadata: a sync can succeed with files missing.
+    home, data = tmp_path / "home", tmp_path / "data"
+    root = checkout(tmp_path / "plugin")
+    install = installed(root, data, said="old")
+    old = venv(install)
+    _age(old / "autofit-installed", 3600)
+    (root / "src" / "edited.py").write_text("")
+    uv = fake_uv(tmp_path / "uvbin", tmp_path / "uv.log", files_missing=True)
+
+    said = _start(home, data, root=root, uv=uv)
+
+    assert "Autofit installed with files missing" in json.loads(said)["systemMessage"]
+    assert "pydantic_core" in (install / "setup.log").read_text()
+    assert venv(install) == old
+    assert [path.name for path in install.glob("venv-*")] == [old.name]
+
+
+def test__session_start__no_install_yet__commands_fail_at_once(tmp_path: Path) -> None:
+    # Before the first install `current` is missing: the wrapper must not run
+    # itself (`$install//bin/autofit` is the wrapper's own path).
+    home, data = tmp_path / "home", tmp_path / "data"
+    root = checkout(tmp_path / "plugin")
+    env_file = tmp_path / "session.env"
+    _start(home, data, root=root, uv=tmp_path / "no-uv", env_file=env_file)
+
+    started = time.monotonic()
+    out = _in_session(env_file, "autofit status --json")
+
+    assert time.monotonic() - started < 5
+    assert out.returncode == 1 and "error" in json.loads(out.stdout)
+
+
+def test__session_start__install_from_before_swaps__kept_until_a_new_one_works(
+    tmp_path: Path,
+) -> None:
+    # The layout before: `venv` and its stamp `installed`, no `current`. It stays
+    # in use, and is not removed when the first new install fails.
+    home, data = tmp_path / "home", tmp_path / "data"
+    root = checkout(tmp_path / "plugin")
+    install = install_dir(root, data)
+    legacy = install / "venv"
+    for name in ("autofit", "autofit-mcp"):
+        program = legacy / "bin" / name
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text('#!/bin/sh\necho legacy "$@"\n')
+        program.chmod(0o755)
+    lock = subprocess.run(
+        ["cksum"], stdin=(root / "uv.lock").open(), capture_output=True, text=True
+    ).stdout
+    (install / "installed").write_text(lock)
+    log = tmp_path / "uv.log"
+    env_file = tmp_path / "session.env"
+
+    _start(
+        home, data, root=root, uv=fake_uv(tmp_path / "uvbin", log), env_file=env_file
+    )
+
+    assert not log.exists()  # current: nothing to install
+    assert _autofit_on_path(env_file) == "legacy status"
+    assert not (install / "installed").exists()
+
+    _age(legacy, 3600)
+    _age(legacy / "autofit-installed", 3600)
+    (root / "src" / "edited.py").write_text("")
+    failing = fake_uv(tmp_path / "failing", log, fail=True)
+    said = _start(home, data, root=root, uv=failing, env_file=env_file)
+
+    assert "The install before stays in use" in json.loads(said)["systemMessage"]
+    assert legacy.exists() and _autofit_on_path(env_file) == "legacy status"
+    assert _setup(home, data, root, failing) == {"ready": True}
+    assert _setup(home, data, root, failing, "--check") == {"ready": False}
+
+
+def test__session_start__a_setup_installing__no_venv_removed(tmp_path: Path) -> None:
+    home, data = tmp_path / "home", tmp_path / "data"
+    install = installed(ROOT, data)
+    unused = install / "venv-1-1"
+    (unused / "bin").mkdir(parents=True)
+    _age(unused, 3600)
+    marker = install / "installing"
+    marker.mkdir()
+    with subprocess.Popen(["sleep", "60"]) as setup:
+        (marker / "pid").write_text(f"{setup.pid}\n")
+        try:
+            _start(home, data, uv=tmp_path / "no-uv")
+        finally:
+            setup.kill()
+
+    assert unused.exists()
+
+
+def test__session_start__the_completeness_check__passes_whole_fails_with_a_file_gone(
+    tmp_path: Path,
+) -> None:
+    # The check the hook runs in a new venv, run here in this one, then with a
+    # package whose RECORD lists a file that is not there.
+    hook = (ROOT / "hooks" / "session_start.sh").read_text()
+    check = hook.split("\ncomplete='", 1)[1].split("'\n", 1)[0]
+    whole = subprocess.run(
+        [sys.executable, "-I", "-c", check], capture_output=True, text=True
+    )
+    assert whole.returncode == 0, whole.stderr
+
+    site = tmp_path / "site"
+    info = site / "broken-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: broken\nVersion: 1.0\n"
+    )
+    (info / "RECORD").write_text(
+        "broken/__init__.py,,\nbroken-1.0.dist-info/METADATA,,\n"
+    )
+    gone = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            f"import sys; sys.path.insert(0, {str(site)!r})\n{check}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert gone.returncode == 1
+    assert "missing files" in gone.stderr and "broken/__init__.py" in gone.stderr

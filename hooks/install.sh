@@ -4,16 +4,30 @@
 #
 # Each plugin folder gets an install of its own under <data>/installs, named by a
 # checksum of the folder's path. Checkouts loaded with `--plugin-dir` all share
-# one data folder (`autofit-inline`), and each must run its own code; an update
-# of the installed plugin moves its folder, so it gets a new install too.
+# one data folder (`autofit-inline`), and each must run its own code. An update
+# of the installed plugin keeps its folder when the version stays the same.
 #
-# Sets `install` (its folder), `venv` (its Python environment), `stamp` (what it
-# was installed from) and `bin` (`autofit` and `autofit-python` alone, for PATH).
+# An install never changes a Python environment in place: a server or fit still
+# running from it would lose files it has not loaded yet, and on NFS uv cannot
+# even remove them, which leaves packages without their files. Each install
+# builds a new environment, `venv-<time>-<pid>`, and `current` then names it; the
+# session-start hook removes the others once nothing runs from them.
+#
+# Sets `install` (its folder) and `bin` (`autofit` and `autofit-python` alone, for
+# PATH); `current_venv` sets `venv` (the environment in use) and `stamp` (what it
+# was installed from).
 
 install="$data/installs/$(printf '%s' "$root" | cksum | cut -d ' ' -f 1)"
-venv="$install/venv"
-stamp="$install/installed"
 bin="$install/bin"
+
+# Without `current`, `venv`: the environment of an install made before
+# environments were swapped in, kept in use until a new one is complete, and a
+# path that does not exist before the first install.
+current_venv() {
+    venv="$install/$(cat "$install/current" 2>/dev/null || echo venv)"
+    stamp="$venv/autofit-installed"
+}
+current_venv
 
 # What an install of the plugin folder comes from: its lock (the install's folder
 # already stands for the plugin folder's path).
@@ -22,8 +36,16 @@ source_line() { cksum <"$root/uv.lock"; }
 # Whether the install is missing or not the one the folder makes now. A checkout
 # changes in place: a source file newer than the install counts as a change too.
 outdated() {
+    current_venv
     [ ! -x "$venv/bin/autofit" ] || [ "$(cat "$stamp" 2>/dev/null)" != "$(source_line)" ] ||
         [ -n "$(find "$root/src" -newer "$stamp" -print -quit 2>/dev/null)" ]
+}
+
+# Whether the install has an environment that works, current or not: a rebuild
+# that failed keeps the one before.
+usable() {
+    current_venv
+    [ -x "$venv/bin/autofit" ]
 }
 
 # The marker of a setup still installing, in the install folder `$1` (this one by
@@ -56,7 +78,9 @@ error_json() { printf '{"error": "%s", "installing": %s}' "$(printf '%s' "$1" | 
 wrapper() {
     pending="Autofit is not installed for $root yet: it installs when Claude Code starts or the plugin loads, in about a minute"
     failed="Installing Autofit for $root failed: see $install/setup.log"
-    printf '#!/bin/sh\nprogram=%s\ninstall=%s\n' "$(quoted "$venv/bin/$2")" "$(quoted "$install")"
+    printf '#!/bin/sh\ninstall=%s\n' "$(quoted "$install")"
+    printf 'current="$(cat "$install/current" 2>/dev/null)"\n'
+    printf 'program="$install/${current:-venv}/bin/"%s\n' "$(quoted "$2")"
     printf 'if [ -x "$program" ]; then exec "$program" "$@"; fi\n'
     printf 'if [ -f "$install/setup.log" ] && [ -z "$(find "$install/installing" -mmin -5 2>/dev/null)" ]; then\n'
     printf '    why=%s; json=%s\n' "$(quoted "$1: $failed")" "$(quoted "$(error_json "$failed" false)")"

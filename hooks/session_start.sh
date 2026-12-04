@@ -8,10 +8,11 @@
 # Every time: puts this install's `autofit` and `autofit-python` first on PATH for
 # this session's shell commands (failing until it is installed), links them to
 # ~/.autofit/bin for the user's shell once installed (the last session started
-# wins there), and removes the installs of folders that are gone and that nothing
-# runs from. While it installs, `installing` in the install tells hooks/mcp_server.sh
-# to wait. Silent when all is well; otherwise one line for the user and the same
-# for Claude, with the fix.
+# wins there), and removes what nothing runs from any more: the installs of
+# folders that are gone, and the environments an install no longer uses. While
+# it installs, `installing` in the install tells hooks/mcp_server.sh to wait.
+# Silent when all is well; otherwise one line for the user and the same for
+# Claude, with the fix.
 
 root="${CLAUDE_PLUGIN_ROOT:?}"
 data="${CLAUDE_PLUGIN_DATA:?}"
@@ -23,6 +24,20 @@ min_uv=0.11
 
 # Whether uv version `$1` is at least `min_uv`, numbers compared part by part.
 uv_new_enough() { printf '%s\n' "$min_uv" "$1" | sort -t. -k1,1n -k2,2n -k3,3n -C; }
+
+# Python that fails unless a new environment is complete: every file each
+# installed package lists in its RECORD, then Autofit's two commands imported.
+# RECORD read as it is: `Distribution.files` leaves out the files that are gone.
+complete='import csv, importlib.metadata as m, sys
+gone = [
+    str(d.locate_file(row[0]))
+    for d in m.distributions()
+    for row in csv.reader((d.read_text("RECORD") or "").splitlines())
+    if row and not d.locate_file(row[0]).exists()
+]
+if gone:
+    sys.exit("missing files: " + ", ".join(gone[:5]))
+import autofit.session.cli, autofit.session.mcp_server'
 
 # The conversation this Claude Code is in now, for the feedback zip of
 # `export_feedback`: the MCP server keeps the conversation id it started with,
@@ -45,13 +60,24 @@ for kept in "$data"/conversations/*; do
     kill -0 "$pid" 2>/dev/null || rm -f "$kept"
 done
 
-# Whether a process runs from the venv in folder `$1`: a server or a fit still
-# running from an install whose plugin folder is gone keeps it.
-# (`ps` first, alone: a `grep` started beside it would list the path itself.)
+# Whether a process runs from a venv in folder `$1`, or from the venv `$1`: a
+# server or a fit still running keeps the install of a folder that is gone, and
+# an environment no longer in use.
+# (`ps` first, alone: a `grep` started beside it would list the path itself.) A
+# `ps` that fails counts as something running: nothing is removed then.
 runs_from() {
-    processes="$(ps -A -ww -o args= 2>/dev/null)"
-    printf '%s\n' "$processes" | grep -qF -- "$1/venv/"
+    processes="$(ps -A -ww -o args= 2>/dev/null)" || return 0
+    printf '%s\n' "$processes" | grep -qF -- "$1/"
 }
+
+# An install made before environments were swapped in: its stamp moves into its
+# `venv`, which install.sh uses while there is no `current`, so that environment
+# stays in use until a new one is complete. `mv` keeps the stamp's time, which
+# `outdated` compares with the sources.
+if [ -f "$install/installed" ]; then
+    [ -f "$install/current" ] || mv -f "$install/installed" "$install/venv/autofit-installed" 2>/dev/null
+    rm -f "$install/installed"
+fi
 
 # `autofit` and `autofit-python` of this install, first on PATH for this session's
 # shell commands, even before it is installed (or when that failed): they fail
@@ -107,9 +133,12 @@ else
             waited=$((waited + 1))
         done
         if [ "$locked" = true ]; then
-            # Not editable: a server or fit already running keeps working when an
-            # update removes the folder (the cleanup below keeps the install then).
-            # Autofit itself is always rebuilt: its version does not change with its code.
+            # Into a new environment, never the one in use (install.sh), and only
+            # made current once it is complete: uv trusts a package's metadata,
+            # so the check looks for every file each package lists, then imports
+            # Autofit's commands. Not editable: a server or fit already running
+            # keeps working when an update removes the plugin folder. Autofit
+            # itself is always rebuilt: its version does not change with its code.
             # A uv too old for it is refused with the fix, in the log too: the
             # `autofit` wrapper (install.sh) shows that line when the mod's setup
             # ran this hook, whose message nobody then sees.
@@ -119,18 +148,54 @@ else
                     problems="uv $uv_version cannot install Autofit, which needs uv $min_uv or newer: run uv self update (or update uv the way you installed it), then restart Claude Code."
                     printf '%s\n' "$problems" >"$install/setup.log"
                 else
-                    UV_PROJECT_ENVIRONMENT="$venv" uv sync --quiet --frozen --no-dev \
+                    new="$install/venv-$(date +%s)-$$"
+                    UV_PROJECT_ENVIRONMENT="$new" uv sync --quiet --frozen --no-dev \
                         --no-editable --reinstall-package autofit --project "$root" \
                         >"$install/setup.log" 2>&1 &
                     printf '%s\n' "$!" >>"$install/installing/pid"
-                    wait "$!" || problems="installing Autofit failed; see $install/setup.log."
+                    if ! wait "$!"; then
+                        problems="installing Autofit failed; see $install/setup.log."
+                    elif ! "$new/bin/python" -I -c "$complete" >>"$install/setup.log" 2>&1; then
+                        problems="Autofit installed with files missing; see $install/setup.log."
+                    fi
+                    if [ -z "$problems" ]; then
+                        # `previous`: the one a command may have read from
+                        # `current` a moment before (the cleanup below).
+                        source_line >"$new/autofit-installed"
+                        printf '%s\n' "${venv##*/}" >"$install/previous.$$" &&
+                            mv -f "$install/previous.$$" "$install/previous"
+                        printf '%s\n' "${new##*/}" >"$install/current.$$" &&
+                            mv -f "$install/current.$$" "$install/current"
+                        current_venv
+                    else
+                        rm -rf "$new"
+                        if usable; then
+                            problems="$problems The install before stays in use."
+                        fi
+                    fi
                 fi
-            fi
-            if [ -z "$problems" ] && [ -x "$venv/bin/autofit" ]; then
-                source_line >"$stamp"
             fi
             rm -rf "$install/installing"
         fi
+    fi
+    # The environments this install no longer uses, once nothing runs from them
+    # (`venv`: one made before environments were swapped in). None while a setup
+    # installs, which may be building one, nor one made in the last 10 minutes;
+    # and not `previous` in the 5 minutes after `current` changed, where a command
+    # may have read `current` a moment before. `ps` sees this machine only: a
+    # home folder shared by several machines can lose an environment that a
+    # server on another one still runs from.
+    if ! installing; then
+        current_venv
+        previous="$install/$(cat "$install/previous" 2>/dev/null)"
+        switched="$(find "$install/current" -mmin -5 2>/dev/null)"
+        for old in "$install"/venv*; do
+            [ -d "$old" ] && [ "$old" != "$venv" ] || continue
+            [ -n "$switched" ] && [ "$old" = "$previous" ] && continue
+            if [ -n "$(find "$old" -maxdepth 0 -mmin +10 2>/dev/null)" ] && ! runs_from "$old"; then
+                rm -rf "$old" 2>/dev/null
+            fi
+        done
     fi
     # The user's own shell gets the last session's install, once it works.
     if [ -x "$venv/bin/autofit" ]; then

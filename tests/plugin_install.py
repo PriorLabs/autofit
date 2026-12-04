@@ -37,16 +37,30 @@ def _program(path: Path, said: str) -> None:
     path.chmod(0o755)
 
 
+def venv(install: Path) -> Path:
+    """The Python environment `install` uses now: the one `current` names."""
+    return install / (install / "current").read_text().strip()
+
+
 def installed(root: Path, data: Path, said: str = "autofit") -> Path:
     """A current install of `root`, so the setup skips `uv sync`.
 
     Its `autofit` prints `said` and its arguments; its `autofit-mcp`, `said mcp`.
     """
     install = install_dir(root, data)
-    _program(install / "venv" / "bin" / "autofit", said)
-    _program(install / "venv" / "bin" / "autofit-mcp", f"{said} mcp")
-    (install / "installed").write_text(_cksum((root / "uv.lock").read_text()) + "\n")
+    env = install / "venv-0-0"
+    _program(env / "bin" / "autofit", said)
+    _program(env / "bin" / "autofit-mcp", f"{said} mcp")
+    lock = _cksum((root / "uv.lock").read_text())
+    (env / "autofit-installed").write_text(lock + "\n")
+    (install / "current").write_text(f"{env.name}\n")
     return install
+
+
+def built_once(log: Path, install: Path) -> bool:
+    """Whether the fake `uv` synced once, into the environment `install` uses now."""
+    synced = log.read_text().split()
+    return len(synced) == 1 and synced[0] == str(venv(install))
 
 
 def fake_uv(
@@ -56,13 +70,20 @@ def fake_uv(
     fail: bool = False,
     seconds: float = 0,
     version: str = "0.13.5",
+    files_missing: bool = False,
 ) -> Path:
     """A `uv` in `folder` that logs the venv it syncs into.
 
     It then copies in an `autofit` that prints `said`, or fails, with `fail`; it
-    takes `seconds` first. `uv --version` says `version`.
+    takes `seconds` first. `uv --version` says `version`. The venv's `python`
+    passes the setup's check, or fails it with `files_missing`, as a venv whose
+    packages lost their files does.
     """
     _program(folder / "built" / "autofit", said)
+    python = folder / "built" / "python"
+    missing = 'echo "missing files: pydantic_core/__init__.py" >&2\nexit 1\n'
+    python.write_text("#!/bin/sh\n" + (missing if files_missing else ""))
+    python.chmod(0o755)
     _program(folder / "uv", "")
     (folder / "uv").write_text(
         "#!/bin/sh\n"
@@ -71,6 +92,6 @@ def fake_uv(
         + (f"sleep {seconds}\n" if seconds else "")
         + ("exit 1\n" if fail else "")
         + 'mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"\n'
-        + f'cp "{folder}/built/autofit" "$UV_PROJECT_ENVIRONMENT/bin/autofit"\n'
+        + f'cp "{folder}/built/autofit" "{python}" "$UV_PROJECT_ENVIRONMENT/bin/"\n'
     )
     return folder
