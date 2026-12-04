@@ -66,5 +66,39 @@ cost, the permission modes and how to write a scenario.
 Leave `uv.lock` alone unless your change needs a new dependency; maintainers
 update the lock.
 
+## Releasing
+
+Claude Code updates an installed plugin only when the version in
+`.claude-plugin/plugin.json` changes, so a merge to `main` reaches people who
+already have Autofit only with the next release. A new install gets `main` as
+it is. Maintainers release:
+
+1. In one pull request, run `uv version --bump patch` (or `minor`, `major`),
+   which sets the version in `pyproject.toml` and `uv.lock`, and set the same
+   version in `.claude-plugin/plugin.json`. `tests/test_version.py` fails while
+   the three differ.
+2. Merge it.
+3. Publish a GitHub release on the merge commit, with short notes on what
+   changed for users. It creates the tag:
+
+   ```bash
+   gh release create vX.Y.Z --target <full SHA of the merge commit> --title vX.Y.Z --notes "..."
+   ```
+
+   A saved model loads only with the `src/autofit/core`, Python
+   (`.python-version`) and packages (`_MODEL_PACKAGES` in
+   `src/autofit/session/sessions.py`) that saved it. When one of them changed
+   since the last release, say in the notes that sessions saved before it no
+   longer predict or score; that alone does not make the release a minor one.
+
+Which number to raise:
+
+- **Patch** (0.1.0 → 0.1.1): fixes and small changes users need not act on.
+- **Minor** (0.1.1 → 0.2.0): new features. Before 1.0, also anything that breaks
+  what users have: renamed or removed commands or tools, sessions that earlier
+  releases saved and this one no longer lists or opens, or a higher minimum
+  Claude Code or uv.
+- **Major**: from 1.0 on, changes that break what users have.
+
 By contributing, you agree that your contributions are licensed under the
 [Apache License 2.0](LICENSE).

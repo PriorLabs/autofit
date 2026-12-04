@@ -1921,8 +1921,11 @@ def test__tabpfn_tokens_run_short__said_at_the_start__pauses__stop_keeps_a_model
         "reason": "the TabPFN API has 50 tokens left of its daily limit and an "
         "experiment takes about 100; the limit resets at 2026-11-28 00:00:00 UTC",
     }
-    # What the sidebar shows while it is held: the tokens left, and the time.
-    assert held["tabpfn_left"]["left"] == 50
+    # What the sidebar shows while it is held: the tokens left, and the time. An
+    # experiment already running when the pause came still ends and asks again,
+    # and the fake answers each question with an experiment's tokens fewer: 50
+    # or 0, either too few for the next experiment.
+    assert held["tabpfn_left"]["left"] < 100
     assert held["pace"]["seconds_left"] is not None and held["budget"]["left"] > 0
     assert ended["stop_reason"] == "stop" and Path(ended["model_path"]).is_file()
 
@@ -1993,6 +1996,13 @@ def test__tabpfn_tokens_short_after_the_baseline__pauses_in_the_setup(
     )
     sid = started["session_id"]
     paused = _wait(sid, root)
+    # The host writes the pause to the control file, which `wait` reads, before it
+    # logs the `limit` event.
+    _until(
+        lambda: any(
+            e["type"] == "limit" for e in read_events(Path(started["session_dir"]))
+        )
+    )
     events = [
         (e["type"], e.get("phase")) for e in read_events(Path(started["session_dir"]))
     ]
