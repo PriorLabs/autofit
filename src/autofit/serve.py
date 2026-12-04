@@ -26,8 +26,8 @@ import logging
 import os
 import socket
 import sys
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,8 +52,16 @@ class _Server(ThreadingHTTPServer):
         self.model = model
         self.device = device
         self.token = token
-        self.gpu = threading.Lock()
+        # Every model runs on this one long-lived thread, one at a time, so one
+        # GPU holds one model. Run on the per-request handler threads instead,
+        # each thread kept its own malloc arena and the server's memory grew by
+        # about 0.85 GiB per request on Adult (48k rows) until the pod was killed.
+        self.gpu = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gpu")
         self.served = 0
+
+    def server_close(self) -> None:
+        super().server_close()
+        self.gpu.shutdown(cancel_futures=True)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -124,7 +132,8 @@ class _Handler(BaseHTTPRequestHandler):
         }
         X_train, X_test = arrays["X_train"], arrays["X_test"]
         waited = time.monotonic()
-        with self.server.gpu:
+
+        def fit_predict() -> tuple[float, np.ndarray]:
             started = time.monotonic()
             model = open_models.fit_tabpfn(
                 classifier=bool(meta["classifier"]),
@@ -138,6 +147,9 @@ class _Handler(BaseHTTPRequestHandler):
             )
             out = open_models.predict_tabpfn(model, X_test, kind)
             self.server.served += 1
+            return started, out
+
+        started, out = self.server.gpu.submit(fit_predict).result()
         logger.info(
             "request %d: fit %d x %d, predict %d rows, %s; waited %.1fs, ran %.1fs",
             self.server.served,

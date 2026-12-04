@@ -5,6 +5,8 @@
 recorded in `LAST` (its arguments) and counted in `FITS`.
 """
 
+import threading
+
 import numpy as np
 import pytest
 
@@ -54,6 +56,7 @@ def _fit(
             "X_train": X,
             "categorical": categorical,
             "params": params,
+            "thread": threading.current_thread().name,
             **weights,
         }
     )

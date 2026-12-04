@@ -116,6 +116,19 @@ def test_remote_classifier_round_trip(server: _Server) -> None:
     np.testing.assert_allclose(again.predict_proba(X), proba)
 
 
+def test_server_runs_every_model_on_one_thread(server: _Server) -> None:
+    # Per-request handler threads each kept a malloc arena: memory grew per
+    # request until the pod was killed. One worker thread keeps it flat.
+    X, y = _table()
+    model = models.get_model("tabpfn")
+    model.fit(X, y)
+    for _ in range(3):
+        model.predict_proba(X)
+    threads = {request["thread"] for request in serve_fakes.LAST[-3:]}
+    assert len(threads) == 1 and threads.pop().startswith("gpu")
+    assert server.served == 3
+
+
 def test_remote_regressor_passes_output_type_and_row_weights(server: _Server) -> None:
     X, _ = _table()
     X["w"] = np.linspace(1, 2, len(X))
