@@ -235,7 +235,15 @@ export AUTOFIT_REMOTE_URL=http://gpu-host:8765   # or an SSH tunnel to it
 export AUTOFIT_REMOTE_TOKEN=<the same secret>
 ```
 
-`deploy/` has a SLURM job and a Kubernetes Deployment for `autofit-serve`.
+On a SLURM or Kubernetes cluster, `autofit-cluster` starts the server as a job,
+connects to it and prints the variables (`deploy/README.md`):
+
+```bash
+autofit-cluster up slurm --ssh hpc --partition gpu --setup 'conda activate autofit-serve'
+eval "$(autofit-cluster env)"
+autofit-cluster down
+```
+
 Without a token the server listens on 127.0.0.1 only; reach it through an SSH
 tunnel (`ssh -N -L 8765:<node>:8765 <login-host>`). `/af doctor` checks that
 the backend is set up.

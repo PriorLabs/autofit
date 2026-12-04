@@ -24,11 +24,13 @@ import hmac
 import json
 import logging
 import os
+import socket
 import sys
 import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import numpy as np
 
@@ -148,11 +150,50 @@ class _Handler(BaseHTTPRequestHandler):
         return out
 
 
+def _write_address(path: str, port: int, model: str, device: str) -> None:
+    """Where this server listens, as `autofit-cluster` reads it (written whole)."""
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    address = {
+        "host": socket.gethostname(),
+        "port": port,
+        "pid": os.getpid(),
+        "model": model,
+        "device": device,
+    }
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    temporary.write_text(json.dumps(address))
+    os.replace(temporary, target)
+
+
+def _check_device(device: str) -> None:
+    """Run one operation on `device`, so an unsupported GPU fails at start.
+
+    A GPU this PyTorch has no kernels for (an old one, say) would otherwise fail
+    only on the first request.
+    """
+    if device in ("auto", "cpu"):
+        return
+    import torch
+
+    (torch.ones(1, device=device) + 1).cpu()
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the server until interrupted."""
     parser = argparse.ArgumentParser(prog="autofit-serve", description=__doc__)
     parser.add_argument("--host", help="default: 0.0.0.0 with a token, else 127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="0 picks a free port (see --address-file)",
+    )
+    parser.add_argument(
+        "--address-file",
+        help="write the host and port the server listens on to this JSON file, "
+        "for `autofit-cluster` to connect",
+    )
     parser.add_argument("--model", default="v3.5", help="tabpfn ModelVersion")
     parser.add_argument("--device", default="auto", help="cuda, cpu, mps or auto")
     args = parser.parse_args(argv)
@@ -169,15 +210,19 @@ def main(argv: list[str] | None = None) -> None:
     from tabpfn.constants import ModelVersion
 
     ModelVersion(args.model)  # an unknown version fails here, not per request
+    _check_device(args.device)
     server = _Server(
         (host, args.port), model=args.model, device=args.device, token=token
     )
+    port = server.server_address[1]
+    if args.address_file:
+        _write_address(args.address_file, port, args.model, args.device)
     logger.info(
         "autofit-serve: TabPFN %s on %s at http://%s:%d (token %s)",
         args.model,
         args.device,
         host,
-        args.port,
+        port,
         "required" if token else "off",
     )
     try:

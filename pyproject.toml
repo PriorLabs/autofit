@@ -48,6 +48,7 @@ TabPFN = "https://docs.priorlabs.ai"
 autofit = "autofit.session.cli:main"
 autofit-mcp = "autofit.session.mcp_server:main"
 autofit-serve = "autofit.serve:main"
+autofit-cluster = "autofit.cluster:main"
 
 [project.optional-dependencies]
 # Open-weights TabPFN for AUTOFIT_BACKEND=local and the `autofit-serve` server
