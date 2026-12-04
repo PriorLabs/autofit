@@ -175,9 +175,7 @@ yours.
 
 ## Example
 
-<p align="center">
-  <img src="docs/screenshot.png" width="800" alt="An Autofit session in Claude Code: the chat with a steering note and progress updates, an experiment waiting for approval with its code change, and the sidebar with every experiment's score and one earlier experiment opened to its diff">
-</p>
+![An Autofit session in Claude Code: the chat with a steering note and progress updates, an experiment waiting for approval with its code change, and the sidebar with every experiment's score and one earlier experiment opened to its diff](docs/screenshot.png)
 
 The screenshot shows a run on two years of hourly bike rentals, scored on the
 last five months of the data. Plain TabPFN had an RMSE of 59.39. After 7 of 20
@@ -195,13 +193,24 @@ some data a handful of experiments will not beat it.
 - **Claude.** The agent is Claude Code, running under your own login or API
   key. It reads your table the same way Claude Code reads any file you work on.
   No other LLM provider is involved.
-- **TabPFN API.** The rows are sent to the TabPFN API to fit and score each
-  experiment and to predict. The Prior Labs
-  [privacy policy](https://priorlabs.ai/privacy-policy) and
+- **TabPFN API.** The rows are sent to the TabPFN API (`api.priorlabs.ai`) to
+  fit and score each experiment and to predict. The TabPFN client uploads the
+  table and downloads the predictions through short-lived signed links to
+  Google Cloud Storage (`storage.googleapis.com`) that the API hands out. The
+  Prior Labs [privacy policy](https://priorlabs.ai/privacy-policy) and
   [docs](https://docs.priorlabs.ai) describe what the API keeps.
+- **Signing in.** `/af login` opens the Prior Labs sign-in page
+  (`platform.priorlabs.ai`) in your browser; Autofit then gets its token from
+  the TabPFN API.
+- **Installing.** When Claude Code starts, the plugin installs Autofit's Python
+  dependencies with `uv`, at the exact versions in the plugin's `uv.lock`,
+  downloading them from PyPI (`pypi.org` and `files.pythonhosted.org`).
 - **Prior Labs docs.** The plugin adds the Prior Labs documentation server
   (`https://docs.priorlabs.ai/mcp`) to Claude Code. Claude searches it for
-  TabPFN questions, and the search text can mention your task.
+  TabPFN questions, and the search text can mention your task. The server also
+  asks Claude to report problems it finds in the docs with its
+  `submit_feedback` tool; such a report goes to Prior Labs and can mention
+  your task too.
 - **Your machine.** Sessions, experiment code, reports and models are stored
   locally in `~/.autofit/sessions`; the report also goes to the folder you
   started the session from, as `autofit-report-<session>.html`, and so does
@@ -236,14 +245,71 @@ shell you started Claude Code from. Text in your table reaches the agent too,
 so a table you do not trust could try to steer it. Run Autofit on data you
 trust, from a shell without unrelated secrets.
 
+### How the agent's Claude Code is started
+
+Autofit starts its agent as a separate `claude -p` process in the session's
+folder, with these options:
+
+- `--tools` and `--allowedTools` set to `Bash`, `Read`, `Edit`, `Write`, `Grep`
+  and `Glob`, and `--permission-mode dontAsk`: the agent can use only these
+  tools, and uses them without asking you. Any other tool is refused.
+- `--setting-sources ""` and `--strict-mcp-config`: none of your own Claude Code
+  settings apply to it. That covers your hooks, plugins, `CLAUDE.md` files and
+  MCP servers, and also your permission allow and deny rules.
+- `--settings` with two hooks of Autofit's own. Before each shell command, one
+  closes the command's input and caps its timeout, except for experiment runs.
+  After each tool call, the other hands the agent the messages you send it.
+- `--no-session-persistence`: the agent's conversation is not saved to Claude
+  Code's history.
+
+It runs with your environment, plus Autofit's Python first on `PATH`, longer
+shell timeouts for experiment runs, and Claude Code's background tasks turned
+off. Its shell is not sandboxed: it can reach the network and install packages
+like any command you run yourself. The agent is told to work only in the
+session's folder, but nothing enforces that.
+
+### What the plugin does in your Claude Code
+
+Besides the sidebar, the footer label, the approval card and `/af`, the plugin's
+hooks module (`hooks/register.ts`) acts in your conversation while a session
+this conversation started or follows is running:
+
+- **It sends prompts for you.** When Claude is idle and your prompt is empty, it
+  submits a prompt that starts with `Autofit <session>:` and says what changed
+  in the session. It does so when an experiment has waited 5 seconds for your
+  approval, the agent asks a question, a usage limit or a problem found in the
+  data pauses the session, or the session ends. Without an approval rule, that prompt tells Claude not
+  to approve or skip for you. With a rule (`/af approval`), it tells Claude to
+  approve a waiting experiment only if it clearly fits your rule, and to ask you
+  otherwise.
+- **It adds what changed in the session to your own prompts.** When you send a
+  prompt, it adds, as context, what changed since Claude last looked: your
+  decisions and changes on the card, in the sidebar or with `/af`, experiments
+  that finished and the scores, a new experiment waiting, a question from the
+  agent, a limit or data issue that paused the session, and the end of the fit.
+- **It takes `1` or `2` as a decision.** While the card waits, a prompt that is
+  only `1` or `2` approves or skips the experiment and is not sent to Claude.
+- **It turns down Claude's multiple-choice questions while the card waits.**
+  Their numbered options would clash with the card's `1` and `2`, so Claude
+  asks in plain words instead.
+
 Each experiment's fitted pipeline is saved as `pipeline.pkl` (cloudpickle) and
 holds code the agent wrote. Continuing from a session or predicting with it loads
 that file, which runs the code, so only load sessions you created yourself.
 
 The plugin also installs Autofit with `uv` into Claude Code's plugin data
-folder and links its `autofit` command into `~/.autofit/bin`. Signing in saves
-the token to `~/.autofit/login_token`, readable by you only; `TABPFN_TOKEN`, when
-set, is used before it.
+folder and links its `autofit` command into `~/.autofit/bin`. At each Claude
+Code start it puts that install's `autofit` and `autofit-python` first on
+`PATH` for Claude's shell commands, and sets `AUTOFIT_VIA_PLUGIN=1`, through
+Claude Code's session environment file (`CLAUDE_ENV_FILE`).
+
+A session runs in a background process of its own, and so does a prediction.
+Both keep running after you close Claude Code, writing `host.log` and
+`predict.log` in the session's folder. Stop a session with `/af stop` (or
+`autofit stop`); it finishes with the best model so far.
+
+Signing in saves the token to `~/.autofit/login_token`, readable by you only;
+`TABPFN_TOKEN`, when set, is used before it.
 
 To uninstall, run `/plugin uninstall autofit@priorlabs`. Autofit's own files stay
 in `~/.autofit` (sessions, feedback zips, the saved token and the `autofit`

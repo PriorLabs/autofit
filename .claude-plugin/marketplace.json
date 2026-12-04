@@ -8,7 +8,7 @@
     {
       "name": "autofit",
       "source": "./",
-      "description": "Autofit: an agent that improves on TabPFN for one table, followed and steered from Claude Code.",
+      "description": "A data science agent for better predictions with TabPFN, the tabular foundation model, with guardrails on every experiment and a ready pipeline at the end.",
       "license": "Apache-2.0"
     }
   ]
