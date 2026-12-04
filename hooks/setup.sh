@@ -15,17 +15,23 @@ root="${CLAUDE_PLUGIN_ROOT:?plugin root}"
 data="${CLAUDE_PLUGIN_DATA:?plugin data folder}"
 . "$(dirname "$0")/install.sh"
 
-ready() { ! outdated && ! installing; }
-
-if [ "${1:-}" != --check ]; then
-    AUTOFIT_SETUP_BY=mod sh "$(dirname "$0")/session_start.sh" </dev/null >/dev/null
-    # A setup beside this one that looked just before the install was done can
-    # take the marker a moment after, find the install current and let it go:
-    # its marker is no install, so it is waited out (up to 5 s).
+# Whether the install is current with no setup at it. A setup beside this one
+# that looked just before the install was done can take the marker a moment
+# after, find the install current and let it go: its marker is no install, so
+# after a setup run it is waited out (up to 5 s), the install looked at again
+# each time. One that comes once this has answered changes nothing.
+ready() {
     waited=0
-    while ! outdated && installing && [ "$waited" -lt 50 ]; do
+    while ! outdated; do
+        installing || return 0
+        [ "$1" != --check ] && [ "$waited" -lt 50 ] || return 1
         sleep 0.1
         waited=$((waited + 1))
     done
+    return 1
+}
+
+if [ "${1:-}" != --check ]; then
+    AUTOFIT_SETUP_BY=mod sh "$(dirname "$0")/session_start.sh" </dev/null >/dev/null
 fi
-if ready; then echo '{"ready": true}'; else echo '{"ready": false}'; fi
+if ready "${1:-}"; then echo '{"ready": true}'; else echo '{"ready": false}'; fi
