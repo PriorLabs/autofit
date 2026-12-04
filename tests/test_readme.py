@@ -17,7 +17,7 @@ def _setup_prompt() -> str:
     return re.search(r"```text\n(.+?)\n```", section, re.S)[1]
 
 
-def test__setup_prompt_and_steps__install_plugin_from_its_marketplace() -> None:
+def test__readme__installs_and_updates_plugin_from_its_marketplace() -> None:
     marketplace = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
     plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
     repo = plugin["repository"].removeprefix("https://github.com/")
@@ -29,6 +29,8 @@ def test__setup_prompt_and_steps__install_plugin_from_its_marketplace() -> None:
     assert f"`claude plugin install {plugin_id}`" in prompt
     assert "\n" not in prompt  # one line, so it pastes as one message
     assert f"/plugin marketplace add {repo}\n/plugin install {plugin_id}\n" in readme
+    update = f"claude plugin marketplace update {marketplace['name']}"
+    assert f"{update} && claude plugin update {plugin_id}\n" in readme
 
 
 def test__setup_prompt__minimum_versions__match_prerequisites() -> None:

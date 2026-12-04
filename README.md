@@ -99,6 +99,30 @@ Open Claude Code in the folder with your data and ask:
 
 In fullscreen layout in a wide window, the sidebar opens with the run, or type `/af`.
 
+### Update
+
+New versions come as [releases](https://github.com/PriorLabs/autofit/releases),
+each with notes on what changed. To update, run in a shell:
+
+```bash
+claude plugin marketplace update priorlabs && claude plugin update autofit@priorlabs
+```
+
+Then restart Claude Code. Autofit installs the new version at the first start:
+usually in a few seconds, up to about a minute when uv downloads its
+dependencies again. Claude Code sessions and Autofit runs that were already
+going keep the version they started with until they end.
+
+A session's model loads only with the Autofit code and packages that saved it.
+When a release changes them, its notes say so, and `predict` and `score` refuse
+sessions saved before it; start a new session on the same data then.
+
+If you installed the command line tool with `uv tool install` (see
+[Other ways to run it](#other-ways-to-run-it)), run the same command again with
+`--force` to update it. It installs the newest packages rather than the plugin's
+locked ones, so sessions saved before can stop predicting even when the release
+notes do not say so.
+
 ## What it does
 
 1. **Sets up the problem with you.** It picks the metric from what you will do

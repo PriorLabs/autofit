@@ -139,6 +139,11 @@ def test__check_model_versions__same_other_or_unrecorded__only_other_refused(
     sessions.check_model_versions(tmp_path / "unrecorded")  # saved before records
 
     saved = json.loads((tmp_path / sessions.MODEL_VERSIONS).read_text())
+    # Another release of Autofit with the same `core` loads it.
+    saved["autofit"] = "0.0.1+" + saved["autofit"].rpartition("+")[2]
+    (tmp_path / sessions.MODEL_VERSIONS).write_text(json.dumps(saved))
+    sessions.check_model_versions(tmp_path)
+
     saved["scikit-learn"] = "0.24.2"
     saved["autofit"] = "0.1.0+000000000000"
     (tmp_path / sessions.MODEL_VERSIONS).write_text(json.dumps(saved))

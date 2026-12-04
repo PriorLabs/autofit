@@ -391,7 +391,7 @@ def model_versions() -> dict[str, str]:
             found[name] = metadata.version(name)
         except metadata.PackageNotFoundError:
             found[name] = "not installed"
-    # Its version does not move with its code; the model holds its classes.
+    # `check_model_versions` compares only this hash, not the release.
     found["autofit"] += f"+{_source_hash()}"
     return found
 
@@ -421,13 +421,25 @@ def check_model_versions(session_dir: str | Path) -> None:
     A pickle holds classes by reference and the agent's code by value: under
     another Python or other packages it may not load, or load and predict
     differently. A model saved before versions were recorded is not checked.
+    Autofit counts by the hash of its `core` alone, not its release: a release
+    that leaves `core` as it was loads the models of the ones before.
     """
     try:
         saved = json.loads((Path(session_dir) / MODEL_VERSIONS).read_text())
     except (OSError, json.JSONDecodeError):
         return
     here = model_versions()
-    differ = [name for name in saved if saved[name] != here.get(name)]
+
+    def compared(name: str, version: str | None) -> str | None:
+        if name == "autofit" and version is not None:
+            return version.rpartition("+")[2]
+        return version
+
+    differ = [
+        name
+        for name in saved
+        if compared(name, saved[name]) != compared(name, here.get(name))
+    ]
     if not differ:
         return
     then = ", ".join(f"{n} {saved[n]}" for n in differ)
