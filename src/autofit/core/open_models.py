@@ -315,7 +315,9 @@ class _Remote(_OpenTabPFN):
             f"{backend.remote_url()}/v1/predict",
             content=body,
             headers=headers,
-            timeout=httpx.Timeout(10.0, read=None),
+            # Only connecting is bounded: the upload of a large table through a
+            # tunnel and the fit behind the server's queue can take long.
+            timeout=httpx.Timeout(None, connect=10.0),
         )
         if response.status_code != 200:
             raise RuntimeError(

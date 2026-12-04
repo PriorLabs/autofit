@@ -39,14 +39,24 @@ T = TypeVar("T")
 # built from these; the guidance and the skill state them in prose, and a test
 # checks that they agree.
 #
-# The model's name, as the agent and the user read it: TabPFN-4 through the API,
-# or the open-weights version of the `local` and `remote` backends
-# (`autofit.backend`).
-MODEL_NAME = (
-    "TabPFN-4"
-    if backend.is_api()
-    else f"TabPFN-{backend.local_model().removeprefix('v')} (open weights)"
-)
+MODEL_NAME = "TabPFN-4"
+
+
+def model_name() -> str:
+    """The model the experiments run on, as the agent and the user read it.
+
+    `MODEL_NAME` through the API; on the open-weights backends the version that
+    runs (`autofit.backend`): for `remote`, the one the server says it loaded.
+    """
+    if backend.is_api():
+        return MODEL_NAME
+    if backend.name() == backend.LOCAL:
+        version = backend.local_model()
+    else:
+        version = backend.remote_model()
+    return f"TabPFN-{version.removeprefix('v')} (open weights)"
+
+
 # Vanilla checkpoint: `paper_version=True` turns off the server-side
 # preprocessing and text systems, so the agent's pipeline owns all feature work.
 MODEL_PATH = "v4_default"

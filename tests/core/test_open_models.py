@@ -129,6 +129,24 @@ def test_server_runs_every_model_on_one_thread(server: _Server) -> None:
     assert server.served == 3
 
 
+def test_remote_model_name_is_the_servers(server: _Server) -> None:
+    assert models.model_name() == "TabPFN-3.5 (open weights)"
+    assert models.MODEL_NAME == "TabPFN-4"
+
+
+def test_open_weights_backends_fit_and_predict_one_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autofit.core.evaluate import fit_workers, predict_workers
+
+    assert fit_workers(1000) == 8  # the API
+    for name in ("local", "remote"):
+        monkeypatch.setenv("AUTOFIT_BACKEND", name)
+        assert fit_workers(1000) == 1
+    monkeypatch.setenv("AUTOFIT_BACKEND", "local")
+    assert predict_workers(1000, n_members=5) == 1
+
+
 def test_remote_regressor_passes_output_type_and_row_weights(server: _Server) -> None:
     X, _ = _table()
     X["w"] = np.linspace(1, 2, len(X))

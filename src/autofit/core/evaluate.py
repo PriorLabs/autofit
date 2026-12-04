@@ -849,10 +849,11 @@ def fit_workers(n_cells: int) -> int:
     Each fit waits on TabPFN API calls, not local compute, so a small table runs
     `AUTOFIT_FOLD_WORKERS` (default 8) of them together. Every one holds copies
     of the table, so the count falls with its size: 8 up to 5M cells, 4 at 10M,
-    one from 40M. The `local` backend fits on this machine's one device, so its
-    default is 1.
+    one from 40M. The open-weights backends fit one model at a time (`local` on
+    this machine's one device, `remote` behind the server's queue), so their
+    default is 1: the fold deadline below counts waves of this width.
     """
-    default = "1" if backend.name() == backend.LOCAL else "8"
+    default = "8" if backend.is_api() else "1"
     cap = int(os.environ.get("AUTOFIT_FOLD_WORKERS", default))
     return max(1, min(cap, _CELLS_PER_WORKER // max(n_cells, 1)))
 
@@ -871,6 +872,8 @@ def predict_workers(n_cells: int, n_members: int) -> int:
     Each member holds about three copies of the table while it predicts, so the
     floor falls with size: 2 up to 100M cells, 1 above.
     """
+    if backend.name() == backend.LOCAL:  # one device: one model at a time
+        return 1
     floor = 4 if n_cells <= 50_000_000 else 2 if n_cells <= 100_000_000 else 1
     return max(1, min(n_members, max(fit_workers(n_cells), floor)))
 

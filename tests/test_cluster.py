@@ -4,6 +4,7 @@ import argparse
 import json
 import stat
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,9 @@ def test_kubernetes_job_defaults_are_a_plain_gpu_job() -> None:
     assert job["kind"] == "Job" and job["spec"]["backoffLimit"] == 0
     assert pod["restartPolicy"] == "Never"
     assert container["resources"]["limits"]["nvidia.com/gpu"] == "1"
-    assert job["spec"]["activeDeadlineSeconds"] == 8 * 3600
+    # The time limit counts from when the server listens, not from submission.
+    assert "activeDeadlineSeconds" not in job["spec"]
+    assert container["command"][-2:] == ["--stop-after", str(8 * 3600)]
     token = next(e for e in container["env"] if e["name"] == "AUTOFIT_REMOTE_TOKEN")
     assert token["valueFrom"]["secretKeyRef"] == {
         "name": "autofit-serve-abc",
@@ -132,7 +135,14 @@ def test_bad_options_are_refused() -> None:
 
 @pytest.mark.parametrize(
     ("limit", "seconds"),
-    [("90", 5400), ("1:30", 5400), ("8:00:00", 28800), ("2-00:00:00", 172800)],
+    [
+        ("90", 5400),
+        ("1:30", 90),  # minutes:seconds, as sbatch reads it
+        ("8:00:00", 28800),
+        ("2-00:00:00", 172800),
+        ("1-12", 129600),
+        ("1-2:30", 95400),
+    ],
 )
 def test_time_limits(limit: str, seconds: int) -> None:
     assert cluster._seconds(limit) == seconds
@@ -174,3 +184,34 @@ def test_serve_picks_a_free_port_and_writes_its_address(
     assert started.is_set()
     written = json.loads(address.read_text())
     assert written["port"] > 0 and written["host"] and written["model"] == "v3.5"
+
+
+@pytest.mark.parametrize("name", ["Upper", "a;rm -rf ~", "-x", "a_b", "x" * 54])
+def test_names_that_reach_a_shell_are_refused(
+    name: str, capsys: pytest.CaptureFixture
+) -> None:
+    with pytest.raises(SystemExit):
+        cluster._parser().parse_args(["up", "slurm", "--ssh", "h", f"--name={name}"])
+    assert "[a-z0-9-]" in capsys.readouterr().err
+
+
+def test_down_keeps_the_state_when_kubernetes_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOFIT_CLUSTER_DIR", str(tmp_path))
+    server = cluster.Server(name="k", kind="kubernetes", job="k", local_port=9003)
+    cluster.save(server, "t")
+
+    def refuse(*args: object, **kwargs: object) -> str:
+        raise cluster.ClusterError("forbidden")
+
+    monkeypatch.setattr(cluster, "_kubectl", refuse)
+    with pytest.raises(cluster.ClusterError):
+        cluster.down(server)
+    assert cluster.load("k").job == "k"  # `down` can be run again
+
+
+def test_serve_stops_after_its_time() -> None:
+    started = time.monotonic()
+    serve.main(["--host", "127.0.0.1", "--port", "0", "--stop-after", "0.3"])
+    assert time.monotonic() - started < 10

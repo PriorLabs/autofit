@@ -17,10 +17,12 @@ from autofit.core.experiment import new_session
 from autofit.core.metrics import LOWER_IS_BETTER
 from autofit.core.models import (
     MAX_FEATURES_PER_ESTIMATOR,
-    MODEL_NAME,
     N_ESTIMATORS,
     UsageLimitReached,
     get_model,
+)
+from autofit.core.models import (
+    model_name as tabpfn_name,
 )
 from autofit.core.postprocess import describe
 
@@ -733,7 +735,7 @@ def setup_working_directory(
         configs: list[tuple[str, str, dict]] = [
             (
                 "portfolio_preprocess",
-                f"Portfolio: {MODEL_NAME}'s first two preprocessing pipelines "
+                f"Portfolio: {tabpfn_name()}'s first two preprocessing pipelines "
                 "only (none / safepower), "
                 f"{N_ESTIMATORS // len(_PORTFOLIO_PREPROCESS_TRANSFORMS)} estimators "
                 "each.",

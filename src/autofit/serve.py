@@ -26,6 +26,7 @@ import logging
 import os
 import socket
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
@@ -184,10 +185,14 @@ def _check_device(device: str) -> None:
     A GPU this PyTorch has no kernels for (an old one, say) would otherwise fail
     only on the first request.
     """
-    if device in ("auto", "cpu"):
+    if device == "cpu":
         return
     import torch
 
+    if device == "auto":
+        if not torch.cuda.is_available():
+            return
+        device = "cuda"
     (torch.ones(1, device=device) + 1).cpu()
 
 
@@ -205,6 +210,11 @@ def main(argv: list[str] | None = None) -> None:
         "--address-file",
         help="write the host and port the server listens on to this JSON file, "
         "for `autofit-cluster` to connect",
+    )
+    parser.add_argument(
+        "--stop-after",
+        type=float,
+        help="stop, and exit cleanly, this many seconds after it starts listening",
     )
     parser.add_argument("--model", default="v3.5", help="tabpfn ModelVersion")
     parser.add_argument("--device", default="auto", help="cuda, cpu, mps or auto")
@@ -237,6 +247,10 @@ def main(argv: list[str] | None = None) -> None:
         port,
         "required" if token else "off",
     )
+    if args.stop_after:
+        stop = threading.Timer(args.stop_after, server.shutdown)
+        stop.daemon = True
+        stop.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

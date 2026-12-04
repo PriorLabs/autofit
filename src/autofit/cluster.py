@@ -31,6 +31,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import secrets
 import shlex
 import signal
@@ -227,6 +228,7 @@ def up_slurm(args: argparse.Namespace) -> Server:
     _ssh(
         args.ssh,
         f"mkdir -p {shlex.quote(remote_dir)} && chmod 700 {shlex.quote(remote_dir)}"
+        f" && rm -f {shlex.quote(remote_dir)}/{name}.json"
         f" && umask 077 && cat > {shlex.quote(remote_dir)}/{name}.token",
         stdin=token,
     )
@@ -372,6 +374,10 @@ def kubernetes_job(args: argparse.Namespace, name: str) -> dict:
             args.model,
             "--device",
             "cuda" if args.gpus else "cpu",
+            # From when the server listens: a Job's activeDeadlineSeconds would
+            # count the time the pod waits for a node too.
+            "--stop-after",
+            str(_seconds(args.time)),
         ],
         "ports": [{"containerPort": POD_PORT}],
         "env": env,
@@ -429,8 +435,6 @@ def kubernetes_job(args: argparse.Namespace, name: str) -> dict:
         "backoffLimit": 0,
         "template": {"metadata": {"labels": labels}, "spec": pod},
     }
-    if args.time:
-        spec["activeDeadlineSeconds"] = _seconds(args.time)
     metadata: dict = {"name": name, "labels": labels}
     if args.namespace:
         metadata["namespace"] = args.namespace
@@ -548,6 +552,18 @@ def _wait_pod_ready(server: Server, timeout_s: float) -> str:
 # --- common ------------------------------------------------------------------
 
 
+_NAME = re.compile(r"[a-z0-9]([-a-z0-9]{0,51}[a-z0-9])?")
+
+
+def _name(text: str) -> str:
+    """`--name`: it goes into file names, a shell command and Kubernetes names."""
+    if not _NAME.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            "use 1 to 53 of [a-z0-9-], starting and ending with a letter or digit"
+        )
+    return text
+
+
 def _new_name() -> str:
     return f"autofit-serve-{secrets.token_hex(3)}"
 
@@ -559,16 +575,23 @@ def _free_port() -> int:
 
 
 def _seconds(limit: str) -> int:
-    """A SLURM-style time (`[D-]HH:MM:SS`, `HH:MM`, minutes) in seconds."""
-    days, _, clock = limit.rpartition("-")
+    """A time limit in seconds, read as `sbatch --time` reads it.
+
+    `M`, `M:S`, `H:M:S`, `D-H`, `D-H:M` or `D-H:M:S`.
+    """
+    days, dash, clock = limit.partition("-")
+    if not dash:
+        days, clock = "0", limit
     parts = [int(p) for p in clock.split(":")]
-    if len(parts) == 1:
-        seconds = parts[0] * 60
+    if dash:  # after the day: hours, then minutes and seconds
+        h, m, sec = (parts + [0, 0])[:3]
+    elif len(parts) == 1:
+        h, m, sec = 0, parts[0], 0
     elif len(parts) == 2:
-        seconds = parts[0] * 3600 + parts[1] * 60
+        h, m, sec = 0, parts[0], parts[1]
     else:
-        seconds = parts[0] * 3600 + parts[1] * 60 + parts[2]
-    return seconds + int(days or 0) * 86400
+        h, m, sec = parts
+    return int(days) * 86400 + h * 3600 + m * 60 + sec
 
 
 def _start_detached(command: list[str], name: str) -> int:
@@ -592,6 +615,7 @@ def _health(server: Server, timeout_s: float = 10.0) -> dict | None:
             f"{server.url}/v1/health",
             headers={"Authorization": f"Bearer {server.token()}"},
             timeout=timeout_s,
+            trust_env=False,  # the tunnel is on this machine: no proxy
         )
     except httpx.HTTPError:
         return None
@@ -637,10 +661,9 @@ def down(server: Server) -> None:
         )
     else:
         for kind in ("job", "secret"):
-            subprocess.run(
-                [*server.kubectl, "delete", kind, server.job, "--ignore-not-found"],
-                capture_output=True,
-            )
+            # Raises on a failed delete, before `forget`: the state stays, so
+            # `down` can be run again.
+            _kubectl(server.kubectl, "delete", kind, server.job, "--ignore-not-found")
     forget(server)
 
 
@@ -696,7 +719,9 @@ def _parser() -> argparse.ArgumentParser:
 
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument(
-            "--name", help="a name of [a-z0-9-] (default: autofit-serve-XXXXXX)"
+            "--name",
+            type=_name,
+            help="a name of [a-z0-9-] (default: autofit-serve-XXXXXX)",
         )
         p.add_argument("--model", default="v3.5", help="tabpfn ModelVersion")
         p.add_argument("--gpus", type=int, default=1, help="0 runs on CPU")

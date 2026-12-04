@@ -70,6 +70,27 @@ def remote_token() -> str | None:
     return os.environ.get("AUTOFIT_REMOTE_TOKEN", "").strip() or None
 
 
+def remote_model() -> str:
+    """The model version the `autofit-serve` server loaded (its health check).
+
+    Raises:
+        RuntimeError: If the server does not answer with it.
+    """
+    import httpx
+
+    token = remote_token()
+    response = httpx.get(
+        f"{remote_url()}/v1/health",
+        headers={"Authorization": f"Bearer {token}"} if token else {},
+        timeout=10.0,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"autofit-serve at {remote_url()} answered {response.status_code}"
+        )
+    return response.json()["model"]
+
+
 def describe() -> str:
     """One line on where the models run, for the setup check."""
     backend = name()
