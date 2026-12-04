@@ -15,8 +15,14 @@ autofit-cluster up kubernetes --image <registry>/autofit-serve:<tag> \
 
 eval "$(autofit-cluster env)"   # then start Claude Code, or `autofit start`
 autofit-cluster status
+autofit-cluster connect         # after `up` gave up on a queued job, or a dropped tunnel
 autofit-cluster down
 ```
+
+`--time` is how long the server runs. On SLURM it is the job's `--time`; on
+Kubernetes the server stops itself that long after it starts listening
+(`autofit-serve --stop-after`), and the Job's `activeDeadlineSeconds` adds the
+wait for a node (`--timeout`) and ten minutes as a hard stop.
 
 What differs between clusters is an option; `autofit-cluster up slurm --help`
 and `up kubernetes --help` list them.

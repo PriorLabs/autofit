@@ -592,6 +592,32 @@ def test__run_folds_in_parallel__fold_overruns__timeout_and_its_next_api_call_sk
     assert finished.wait(5) and not called.is_set()
 
 
+def test__run_folds_in_parallel__ends_before_the_agents_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Eight folds one at a time get 8 x timeout, but the command running the
+    # experiment ends sooner: the folds stop in time for it to be recorded.
+    import time
+
+    monkeypatch.setattr(evaluate_mod, "fit_workers", lambda n_cells: 1)
+    monkeypatch.setenv(
+        evaluate_mod.EXPERIMENT_DEADLINE_ENV,
+        str(time.time() + evaluate_mod._COMMAND_MARGIN_S + 1.5),
+    )
+
+    def run_fold(train_idx: np.ndarray, val_idx: np.ndarray) -> np.ndarray:
+        time.sleep(0.5)
+        return np.zeros(len(val_idx))
+
+    folds = [(0, i, 8, np.arange(3), np.arange(3)) for i in range(8)]
+    started = time.monotonic()
+    with pytest.raises(evaluate_mod._ExperimentTimeout):
+        evaluate_mod._run_folds_in_parallel(
+            run_fold, folds, n_repeats=1, timeout=60, n_cells=9
+        )
+    assert time.monotonic() - started < 4
+
+
 @pytest.mark.parametrize("stoppable", [True, False])
 def test__run_folds_in_parallel__stop__ends_only_a_stoppable_run(
     monkeypatch: pytest.MonkeyPatch, stoppable: bool

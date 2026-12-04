@@ -80,8 +80,11 @@ def test_kubernetes_job_defaults_are_a_plain_gpu_job() -> None:
     assert pod["restartPolicy"] == "Never"
     assert container["resources"]["limits"]["nvidia.com/gpu"] == "1"
     # The time limit counts from when the server listens, not from submission.
-    assert "activeDeadlineSeconds" not in job["spec"]
     assert container["command"][-2:] == ["--stop-after", str(8 * 3600)]
+    # A hard stop behind it, allowing for the wait for a node.
+    assert job["spec"]["activeDeadlineSeconds"] == (
+        8 * 3600 + cluster.DEFAULT_TIMEOUT_S + 600
+    )
     token = next(e for e in container["env"] if e["name"] == "AUTOFIT_REMOTE_TOKEN")
     assert token["valueFrom"]["secretKeyRef"] == {
         "name": "autofit-serve-abc",
@@ -215,3 +218,41 @@ def test_serve_stops_after_its_time() -> None:
     started = time.monotonic()
     serve.main(["--host", "127.0.0.1", "--port", "0", "--stop-after", "0.3"])
     assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("kind", ["slurm", "kubernetes"])
+def test_connect_replaces_the_old_connection(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOFIT_CLUSTER_DIR", str(tmp_path))
+    server = cluster.Server(
+        name="c", kind=kind, job="c", local_port=9004, ssh="hpc", connect_pid=111
+    )
+    cluster.save(server, "t")
+    killed, started = [], []
+    monkeypatch.setattr(cluster, "_alive", lambda pid: pid == 111)
+    monkeypatch.setattr(cluster.os, "kill", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(
+        cluster, "_wait_slurm_address", lambda s, t: {"host": "node7", "port": 4242}
+    )
+    monkeypatch.setattr(cluster, "_wait_pod_ready", lambda s, t: "c-pod")
+    monkeypatch.setattr(
+        cluster, "_start_detached", lambda cmd, name: started.append(cmd) or 222
+    )
+    monkeypatch.setattr(cluster, "_wait_healthy", lambda s, timeout_s: {})
+
+    cluster.connect(cluster.load("c"), timeout_s=5)
+
+    assert killed == [111] and cluster.load("c").connect_pid == 222
+    expected = "127.0.0.1:9004:node7:4242" if kind == "slurm" else "9004:8765"
+    assert expected in started[0]
+
+
+def test_server_close_does_not_wait_for_a_stuck_fit() -> None:
+    srv = serve._Server(("127.0.0.1", 0), model="v3.5", device="cpu", token=None)
+    release = threading.Event()
+    srv.gpu.submit(release.wait)
+    started = time.monotonic()
+    srv.server_close()
+    assert time.monotonic() - started < 2
+    release.set()

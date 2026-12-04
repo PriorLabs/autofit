@@ -261,21 +261,7 @@ def up_slurm(args: argparse.Namespace) -> Server:
         remote_dir=remote_dir,
     )
     save(server, token)
-    address = _wait_slurm_address(server, args.timeout)
-    tunnel = [
-        "ssh",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ExitOnForwardFailure=yes",
-        "-N",
-        "-L",
-        f"127.0.0.1:{server.local_port}:{address['host']}:{address['port']}",
-        args.ssh,
-    ]
-    server.connect_pid = _start_detached(tunnel, server.name)
-    save(server)
-    _wait_healthy(server, timeout_s=120)
+    connect(server, args.timeout)
     return server
 
 
@@ -301,7 +287,9 @@ def _wait_slurm_address(server: Server, timeout_s: float) -> dict:
         if time.monotonic() > deadline:
             raise ClusterError(
                 f"job {server.job} is {rest.strip()} after {timeout_s:.0f}s; it "
-                f"stays submitted: `autofit-cluster down {server.name}` cancels it"
+                "stays submitted: `autofit-cluster connect "
+                f"{server.name}` waits again, `autofit-cluster down "
+                f"{server.name}` cancels it"
             )
         time.sleep(_POLL_S)
 
@@ -433,6 +421,10 @@ def kubernetes_job(args: argparse.Namespace, name: str) -> dict:
     labels = {"app": "autofit-serve", "autofit-cluster": name}
     spec: dict = {
         "backoffLimit": 0,
+        # A hard stop behind --stop-after, for a server that hangs. Kubernetes
+        # counts it from when the Job starts, including the wait for a node, so
+        # it allows `--timeout` for that wait and ten minutes to start.
+        "activeDeadlineSeconds": _seconds(args.time) + int(args.timeout) + 600,
         "template": {"metadata": {"labels": labels}, "spec": pod},
     }
     metadata: dict = {"name": name, "labels": labels}
@@ -497,16 +489,7 @@ def up_kubernetes(args: argparse.Namespace) -> Server | None:
             f"`autofit-cluster down {name}` deletes its secret"
         )
     print(f"submitted Kubernetes Job {name}; waiting for its pod", file=sys.stderr)
-    pod = _wait_pod_ready(server, args.timeout)
-    forward = [
-        *kubectl,
-        "port-forward",
-        f"pod/{pod}",
-        f"{server.local_port}:{POD_PORT}",
-    ]
-    server.connect_pid = _start_detached(forward, server.name)
-    save(server)
-    _wait_healthy(server, timeout_s=120)
+    connect(server, args.timeout)
     return server
 
 
@@ -544,7 +527,8 @@ def _wait_pod_ready(server: Server, timeout_s: float) -> str:
         if time.monotonic() > deadline:
             raise ClusterError(
                 f"no ready pod for Job {server.job} after {timeout_s:.0f}s; it stays "
-                f"submitted: `autofit-cluster down {server.name}` deletes it"
+                f"submitted: `autofit-cluster connect {server.name}` waits again, "
+                f"`autofit-cluster down {server.name}` deletes it"
             )
         time.sleep(_POLL_S)
 
@@ -605,6 +589,41 @@ def _start_detached(command: list[str], name: str) -> int:
         start_new_session=True,
     )
     return process.pid
+
+
+def connect(server: Server, timeout_s: float) -> None:
+    """Wait until the job listens, connect this machine to it, check it answers.
+
+    `up` ends here, and `autofit-cluster connect` comes back here after `up` gave
+    up waiting for a queued job or the connection dropped. A connection from
+    before is closed first.
+    """
+    if _alive(server.connect_pid):
+        os.kill(server.connect_pid, signal.SIGTERM)
+    if server.kind == "slurm":
+        address = _wait_slurm_address(server, timeout_s)
+        command = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-N",
+            "-L",
+            f"127.0.0.1:{server.local_port}:{address['host']}:{address['port']}",
+            server.ssh,
+        ]
+    else:
+        pod = _wait_pod_ready(server, timeout_s)
+        command = [
+            *server.kubectl,
+            "port-forward",
+            f"pod/{pod}",
+            f"{server.local_port}:{POD_PORT}",
+        ]
+    server.connect_pid = _start_detached(command, server.name)
+    save(server)
+    _wait_healthy(server, timeout_s=120)
 
 
 def _health(server: Server, timeout_s: float = 10.0) -> dict | None:
@@ -797,6 +816,11 @@ def _parser() -> argparse.ArgumentParser:
         "--render", action="store_true", help="print the Job as JSON and start nothing"
     )
 
+    reconnect = sub.add_parser(
+        "connect", help="wait for a started server again and connect to it"
+    )
+    reconnect.add_argument("name", nargs="?", help="default: the one started last")
+    reconnect.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
     for name, text in (
         ("env", "print the variables that point Autofit at a server"),
         ("status", "whether a server's job runs and it answers"),
@@ -821,7 +845,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0
         server = load(args.name)
-        if args.command == "env":
+        if args.command == "connect":
+            connect(server, args.timeout)
+            print(f"{server.name} answers at {server.url}", file=sys.stderr)
+        elif args.command == "env":
             print(env_lines(server))
         elif args.command == "status":
             print(json.dumps(status(server), indent=2))

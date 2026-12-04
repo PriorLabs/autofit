@@ -62,7 +62,8 @@ class _Server(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         super().server_close()
-        self.gpu.shutdown(cancel_futures=True)
+        # Not waiting: a fit that hangs must not keep the server from stopping.
+        self.gpu.shutdown(wait=False, cancel_futures=True)
 
 
 class _Handler(BaseHTTPRequestHandler):

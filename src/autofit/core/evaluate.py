@@ -910,7 +910,8 @@ def _run_folds_in_parallel(
     """Run `run_fold(train_idx, val_idx)` for every fold on a thread pool.
 
     `timeout` bounds one fold, so the experiment gets `timeout` per wave of
-    `fit_workers(n_cells)` folds. Time spent backing off from the API rate limit does
+    `fit_workers(n_cells)` folds, and ends before the agent's command does
+    (`_command_deadline`). Time spent backing off from the API rate limit does
     not count. On an overrun, pending folds are canceled and `_ExperimentTimeout` is
     raised; running folds make no further API call or retry, and the call in
     flight is not waited for. A stop (`hooks.check_stop`) ends it the same way
@@ -919,6 +920,10 @@ def _run_folds_in_parallel(
     hooks.check_stop()  # before any fold calls the API
     workers = min(fit_workers(n_cells), len(folds))
     deadline = time.monotonic() + timeout * math.ceil(len(folds) / workers)
+    # The agent's command ends at a fixed time: past it the experiment leaves no
+    # record, so that bound is not extended for the API's back-off.
+    command = _command_deadline()
+    hard = None if command is None else time.monotonic() + command - time.time()
     executor = ThreadPoolExecutor(max_workers=workers)
     ended = threading.Event()
 
@@ -949,7 +954,7 @@ def _run_folds_in_parallel(
                     f"Fold {fold_idx + 1}/{n_folds} done",
                     flush=True,
                 )
-            if pending and now > deadline:
+            if pending and (now > deadline or (hard is not None and now > hard)):
                 raise _ExperimentTimeout("Experiment exceeded time limit")
             if pending:
                 hooks.check_stop()
