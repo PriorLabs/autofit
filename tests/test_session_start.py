@@ -473,6 +473,67 @@ def test__session_start__two_setups_at_once__one_install(tmp_path: Path) -> None
     assert not (install_dir(root, data) / "installing").exists()
 
 
+def _sleep_doing(folder: Path, script: str) -> None:
+    """A `sleep` in `folder` that runs `script` and returns at once.
+
+    On the setup's PATH it stands for the other setup, which goes on while this
+    one waits: no time passes, so no timing decides the outcome.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "sleep").write_text(f"#!/bin/sh\n{script}\n")
+    (folder / "sleep").chmod(0o755)
+
+
+def test__setup__install_current_marker_not_gone_yet__waits_ready(
+    tmp_path: Path,
+) -> None:
+    # The other setup has written the stamp but not yet removed its marker: this
+    # one waits for the marker, then finds the install ready.
+    home, data = tmp_path / "home", tmp_path / "data"
+    root = checkout(tmp_path / "plugin")
+    log = tmp_path / "uv.log"
+    uv = fake_uv(tmp_path / "uvbin", log)
+    marker = installed(root, data) / "installing"
+    marker.mkdir()
+    (marker / "pid").write_text(f"{os.getpid()}\n")
+    _sleep_doing(uv, f"rm -rf '{marker}'")
+
+    assert _setup(home, data, root, uv) == {"ready": True}
+    assert not log.exists()
+
+
+def test__session_start__waited_for_another_install__leaves_it_as_made(
+    tmp_path: Path,
+) -> None:
+    # A setup that waited for another's install finds it current and leaves it:
+    # no marker of its own and no stamp written again, which a setup beside it
+    # would take for an install still going on.
+    home, data = tmp_path / "home", tmp_path / "data"
+    root = checkout(tmp_path / "plugin")
+    log = tmp_path / "uv.log"
+    uv = fake_uv(tmp_path / "uvbin", log)
+    install = install_dir(root, data)
+    stamp = install / "installed"
+    (install / "installing").mkdir(parents=True)
+    (install / "installing" / "pid").write_text(f"{os.getpid()}\n")
+    # The other setup's install finishes while this one waits; its stamp dated
+    # ahead, so a stamp written again would show.
+    _sleep_doing(
+        uv,
+        f"mkdir -p '{install}/venv/bin'\n"
+        f"cp '{uv}/built/autofit' '{install}/venv/bin/autofit'\n"
+        f"cksum <'{root}/uv.lock' >'{stamp}'\n"
+        f"touch -t 203001010000 '{stamp}'\n"
+        f"rm -rf '{install}/installing'",
+    )
+
+    assert _start(home, data, root=root, uv=uv) == ""
+
+    assert stamp.stat().st_mtime == time.mktime((2030, 1, 1, 0, 0, 0, 0, 0, -1))
+    assert not log.exists()
+    assert not (install / "installing").exists()
+
+
 def test__setup__a_marker_left_behind__installs_and_leaves_none(tmp_path: Path) -> None:
     # A setup that died mid-install leaves `installing` behind; one older than 5
     # minutes is taken over, the install made, and the marker gone after.

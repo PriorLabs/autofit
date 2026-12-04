@@ -19,5 +19,13 @@ ready() { ! outdated && ! installing; }
 
 if [ "${1:-}" != --check ]; then
     AUTOFIT_SETUP_BY=mod sh "$(dirname "$0")/session_start.sh" </dev/null >/dev/null
+    # A setup beside this one that looked just before the install was done can
+    # take the marker a moment after, find the install current and let it go:
+    # its marker is no install, so it is waited out (up to 5 s).
+    waited=0
+    while ! outdated && installing && [ "$waited" -lt 50 ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
 fi
 if ready; then echo '{"ready": true}'; else echo '{"ready": false}'; fi
