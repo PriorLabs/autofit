@@ -208,7 +208,7 @@ def test__setup_working_directory__model_facts__come_from_models(
     import autofit.core.prompt as prompt
 
     _capture_portfolio(monkeypatch)
-    monkeypatch.setattr(prompt, "MODEL_NAME", "TabPFN-9")
+    monkeypatch.setattr(prompt, "tabpfn_name", lambda: "TabPFN-9")
     monkeypatch.setattr(prompt, "N_ESTIMATORS", 8)
     monkeypatch.setattr(prompt, "MAX_FEATURES_PER_ESTIMATOR", 768)
     X = pd.DataFrame({"num": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]})

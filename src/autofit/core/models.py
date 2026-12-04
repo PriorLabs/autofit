@@ -22,6 +22,8 @@ from tabpfn_client import TabPFNClassifier, TabPFNRegressor
 from tabpfn_client import options as tabpfn_client_options
 from tabpfn_client.errors import RetryableServerError
 
+from autofit import backend
+from autofit.core import open_models
 from autofit.prerequisites import (
     NO_TOKEN,
     TOKEN_NOT_VALID,
@@ -37,8 +39,24 @@ T = TypeVar("T")
 # built from these; the guidance and the skill state them in prose, and a test
 # checks that they agree.
 #
-# The model's name, as the agent and the user read it.
 MODEL_NAME = "TabPFN-4"
+
+
+def model_name() -> str:
+    """The model the experiments run on, as the agent and the user read it.
+
+    `MODEL_NAME` through the API; on the open-weights backends the version that
+    runs (`autofit.backend`): for `remote`, the one the server says it loaded.
+    """
+    if backend.is_api():
+        return MODEL_NAME
+    if backend.name() == backend.LOCAL:
+        version = backend.local_model()
+    else:
+        version = backend.remote_model()
+    return f"TabPFN-{version.removeprefix('v')} (open weights)"
+
+
 # Vanilla checkpoint: `paper_version=True` turns off the server-side
 # preprocessing and text systems, so the agent's pipeline owns all feature work.
 MODEL_PATH = "v4_default"
@@ -492,10 +510,48 @@ class _TabPFNRegressor(
         return list(_TABPFN_REGRESSOR_INIT_PARAMS) + [*_AUTOFIT_PARAMS, "output_type"]
 
 
+class _LocalTabPFNClassifier(
+    _RowWeightsMixin, open_models._ClassifierMixin, open_models._Local
+):
+    """Open-weights TabPFN classifier fitted on this machine (`local` backend)."""
+
+
+class _LocalTabPFNRegressor(
+    _RowWeightsMixin, open_models._RegressorMixin, open_models._Local
+):
+    """Open-weights TabPFN regressor fitted on this machine (`local` backend)."""
+
+
+class _RemoteTabPFNClassifier(
+    _RowWeightsMixin, open_models._ClassifierMixin, open_models._Remote
+):
+    """Open-weights TabPFN classifier on an `autofit-serve` server (`remote`)."""
+
+
+class _RemoteTabPFNRegressor(
+    _RowWeightsMixin, open_models._RegressorMixin, open_models._Remote
+):
+    """Open-weights TabPFN regressor on an `autofit-serve` server (`remote`)."""
+
+
 MODEL_REGISTRY: dict[str, type] = {
     "tabpfn": _TabPFNClassifier,
     "tabpfn-regressor": _TabPFNRegressor,
 }
+# The same names on the other backends (`autofit.backend`).
+_BACKEND_REGISTRY: dict[str, dict[str, type]] = {
+    backend.API: MODEL_REGISTRY,
+    backend.LOCAL: {
+        "tabpfn": _LocalTabPFNClassifier,
+        "tabpfn-regressor": _LocalTabPFNRegressor,
+    },
+    backend.REMOTE: {
+        "tabpfn": _RemoteTabPFNClassifier,
+        "tabpfn-regressor": _RemoteTabPFNRegressor,
+    },
+}
+# Parameters the open-weights estimators take themselves; the rest go to TabPFN.
+_OPEN_PARAMS = (*_AUTOFIT_PARAMS, "output_type")
 
 
 def model_names() -> list[str]:
@@ -504,8 +560,8 @@ def model_names() -> list[str]:
 
 
 def allowed_model_classes() -> tuple[type, ...]:
-    """Allowed final-estimator classes."""
-    return tuple(MODEL_REGISTRY.values())
+    """Allowed final-estimator classes, on this process's backend."""
+    return tuple(_BACKEND_REGISTRY[backend.name()].values())
 
 
 def _sample_seed() -> int:
@@ -561,7 +617,9 @@ def _check_fixed_settings(kwargs: dict) -> None:
         )
 
 
-def get_model(name: str, **kwargs) -> _TabPFNClassifier | _TabPFNRegressor:
+def get_model(
+    name: str, **kwargs
+) -> _TabPFNClassifier | _TabPFNRegressor | open_models._OpenTabPFN:
     """Instantiate an allowed model by name with optional hyperparameters.
 
     categorical_features (a list of column names) marks which columns TabPFN
@@ -584,8 +642,12 @@ def get_model(name: str, **kwargs) -> _TabPFNClassifier | _TabPFNRegressor:
     kwargs.setdefault("random_state", _sample_seed())
     kwargs.setdefault("softmax_temperature", 1.0)
     kwargs.setdefault("average_before_softmax", True)
-    kwargs["model_path"] = MODEL_PATH
-    kwargs["paper_version"] = True
     kwargs["ignore_pretraining_limits"] = True
     _disable_tabpfn_feature_expansion(kwargs)
+    if not backend.is_api():
+        own = {k: kwargs.pop(k) for k in _OPEN_PARAMS if k in kwargs}
+        cls = _BACKEND_REGISTRY[backend.name()][name]
+        return cls(**own, tabpfn_params=kwargs)
+    kwargs["model_path"] = MODEL_PATH
+    kwargs["paper_version"] = True
     return MODEL_REGISTRY[name](**kwargs)

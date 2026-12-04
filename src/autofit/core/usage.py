@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from autofit import backend
 from autofit.core.models import MODEL_PATH, N_ESTIMATORS, _authorize
 from autofit.core.server_cv import _within
 
@@ -35,7 +36,13 @@ class TokensLeft:
 
 
 def _ask(call: Callable[[], Any]) -> Any:
-    """`call()` with the token, or None on any error or after `_TIMEOUT_S`."""
+    """`call()` with the token, or None on any error or after `_TIMEOUT_S`.
+
+    None without a call off the TabPFN API (`autofit.backend`): open-weights
+    models take no tokens.
+    """
+    if not backend.is_api():
+        return None
     try:
         _authorize()
         return _within(_TIMEOUT_S, call)

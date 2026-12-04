@@ -656,8 +656,11 @@ class Host:
         (`_pause_at_limit`). A refused baseline is the failed baseline's to
         report, and once the budget is used up the fit ends on it anyway.
         """
+        from autofit import backend
         from autofit.core.models import UsageLimitReached
 
+        if not backend.is_api():
+            return  # open weights take no tokens
         n = progress.n_done
         with self.lock:
             if (
@@ -1401,7 +1404,12 @@ class Host:
 
     @staticmethod
     def _check_agent(config: dict) -> None:
-        """Claude Code is there, the agent's model and effort exist, and a token."""
+        """Claude Code is there, the agent's model and effort exist, and the models.
+
+        Through the TabPFN API that needs a token; the open-weights backends need
+        their own setup (`autofit.backend.problem`).
+        """
+        from autofit import backend
         from autofit.core.agent import effort_level, model_id
         from autofit.prerequisites import (
             NO_TOKEN,
@@ -1415,8 +1423,13 @@ class Host:
             model_id(config.get("model"))
             effort_level(config.get("effort"))
             resolve_claude_executable()
+            backend_problem = backend.problem()
         except (ValueError, RuntimeError) as e:
             raise CommandError(str(e)) from None
+        if backend_problem:
+            raise CommandError(backend_problem)
+        if not backend.is_api():
+            return  # open weights: no TabPFN API token needed
         token = tabpfn_token()
         if token is None:
             raise CommandError(NO_TOKEN)

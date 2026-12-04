@@ -47,6 +47,13 @@ TabPFN = "https://docs.priorlabs.ai"
 [project.scripts]
 autofit = "autofit.session.cli:main"
 autofit-mcp = "autofit.session.mcp_server:main"
+autofit-serve = "autofit.serve:main"
+autofit-cluster = "autofit.cluster:main"
+
+[project.optional-dependencies]
+# Open-weights TabPFN for AUTOFIT_BACKEND=local and the `autofit-serve` server
+# of AUTOFIT_BACKEND=remote (`autofit.backend`). The remote client needs neither.
+open-weights = ["tabpfn>=10.3"]
 
 [dependency-groups]
 dev = [

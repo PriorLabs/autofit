@@ -200,7 +200,53 @@ model's path is `model_path` in `autofit status --json` and `autofit results`.
 | `AUTOFIT_SESSION_ROOT` | Where sessions are stored (default `~/.autofit/sessions`) |
 | `AUTOFIT_BASH_TIMEOUT_SECONDS` | Time limit for one agent command (default 3600) |
 | `AUTOFIT_SERVER_CV` | Set to `0` to score each fold with separate API calls instead of one job per experiment |
-| `AUTOFIT_FOLD_WORKERS` | Folds fitted at once when each fold makes its own API calls (default 8; fewer on large tables) |
+| `AUTOFIT_FOLD_WORKERS` | Folds fitted at once when each fold makes its own API calls (default 8, 1 with `AUTOFIT_BACKEND=local`; fewer on large tables) |
+| `AUTOFIT_BACKEND` | Where the models run: `api` (default, TabPFN-4 through the TabPFN API), `local` or `remote` (open-weights TabPFN, see below) |
+| `AUTOFIT_LOCAL_MODEL` | The open-weights version for `local` (default `v3.5`; any version the `tabpfn` package knows) |
+| `AUTOFIT_REMOTE_URL`, `AUTOFIT_REMOTE_TOKEN` | The `autofit-serve` server for `remote`, and its shared secret |
+
+### Open-weights models: on this machine or on a GPU server
+
+By default every model is TabPFN-4 through the TabPFN API. With `AUTOFIT_BACKEND`
+the experiments use an open-weights TabPFN from the
+[`tabpfn` package](https://github.com/PriorLabs/TabPFN) instead (TabPFN-3.5 by
+default), under its own licence, which the package asks you to accept once. No
+TabPFN API token is needed, no tokens are counted, and the rows stay on your
+machines. Scores are not comparable with sessions on TabPFN-4.
+
+- `local`: the model runs in Autofit's own process, on CUDA, Apple MPS or the
+  CPU. Install the package into Autofit's environment
+  (`uv pip install "autofit[open-weights]"`, or `uv pip install tabpfn`). Folds
+  run one at a time (`AUTOFIT_FOLD_WORKERS` changes it).
+- `remote`: the model runs on a GPU server with `autofit-serve`, and Autofit, its
+  agent and your data stay where you start the session. Each prediction sends
+  the fold's training rows and the rows to predict (float arrays, no pickles);
+  the server fits, predicts and keeps nothing. Requests run one at a time per
+  server.
+
+```bash
+# On the GPU machine (installed with the `open-weights` extra)
+export AUTOFIT_REMOTE_TOKEN=$(openssl rand -hex 32)
+autofit-serve --port 8765 --model v3.5
+
+# Where Autofit runs; set it in the shell you start Claude Code from
+export AUTOFIT_BACKEND=remote
+export AUTOFIT_REMOTE_URL=http://gpu-host:8765   # or an SSH tunnel to it
+export AUTOFIT_REMOTE_TOKEN=<the same secret>
+```
+
+On a SLURM or Kubernetes cluster, `autofit-cluster` starts the server as a job,
+connects to it and prints the variables (`deploy/README.md`):
+
+```bash
+autofit-cluster up slurm --ssh hpc --partition gpu --setup 'conda activate autofit-serve'
+eval "$(autofit-cluster env)"
+autofit-cluster down
+```
+
+Without a token the server listens on 127.0.0.1 only; reach it through an SSH
+tunnel (`ssh -N -L 8765:<node>:8765 <login-host>`). `/af doctor` checks that
+the backend is set up.
 
 ## Troubleshooting
 

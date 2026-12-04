@@ -35,7 +35,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
 
-from autofit import diffs, hooks
+from autofit import backend, diffs, hooks
 from autofit.core import pickling, server_cv
 from autofit.core.data import load_data
 from autofit.core.ensemble import greedy_ensemble
@@ -849,9 +849,12 @@ def fit_workers(n_cells: int) -> int:
     Each fit waits on TabPFN API calls, not local compute, so a small table runs
     `AUTOFIT_FOLD_WORKERS` (default 8) of them together. Every one holds copies
     of the table, so the count falls with its size: 8 up to 5M cells, 4 at 10M,
-    one from 40M.
+    one from 40M. The open-weights backends fit one model at a time (`local` on
+    this machine's one device, `remote` behind the server's queue), so their
+    default is 1: the fold deadline below counts waves of this width.
     """
-    cap = int(os.environ.get("AUTOFIT_FOLD_WORKERS", "8"))
+    default = "8" if backend.is_api() else "1"
+    cap = int(os.environ.get("AUTOFIT_FOLD_WORKERS", default))
     return max(1, min(cap, _CELLS_PER_WORKER // max(n_cells, 1)))
 
 
@@ -869,6 +872,8 @@ def predict_workers(n_cells: int, n_members: int) -> int:
     Each member holds about three copies of the table while it predicts, so the
     floor falls with size: 2 up to 100M cells, 1 above.
     """
+    if backend.name() == backend.LOCAL:  # one device: one model at a time
+        return 1
     floor = 4 if n_cells <= 50_000_000 else 2 if n_cells <= 100_000_000 else 1
     return max(1, min(n_members, max(fit_workers(n_cells), floor)))
 
@@ -905,7 +910,8 @@ def _run_folds_in_parallel(
     """Run `run_fold(train_idx, val_idx)` for every fold on a thread pool.
 
     `timeout` bounds one fold, so the experiment gets `timeout` per wave of
-    `fit_workers(n_cells)` folds. Time spent backing off from the API rate limit does
+    `fit_workers(n_cells)` folds, and ends before the agent's command does
+    (`_command_deadline`). Time spent backing off from the API rate limit does
     not count. On an overrun, pending folds are canceled and `_ExperimentTimeout` is
     raised; running folds make no further API call or retry, and the call in
     flight is not waited for. A stop (`hooks.check_stop`) ends it the same way
@@ -914,6 +920,10 @@ def _run_folds_in_parallel(
     hooks.check_stop()  # before any fold calls the API
     workers = min(fit_workers(n_cells), len(folds))
     deadline = time.monotonic() + timeout * math.ceil(len(folds) / workers)
+    # The agent's command ends at a fixed time: past it the experiment leaves no
+    # record, so that bound is not extended for the API's back-off.
+    command = _command_deadline()
+    hard = None if command is None else time.monotonic() + command - time.time()
     executor = ThreadPoolExecutor(max_workers=workers)
     ended = threading.Event()
 
@@ -944,7 +954,7 @@ def _run_folds_in_parallel(
                     f"Fold {fold_idx + 1}/{n_folds} done",
                     flush=True,
                 )
-            if pending and now > deadline:
+            if pending and (now > deadline or (hard is not None and now > hard)):
                 raise _ExperimentTimeout("Experiment exceeded time limit")
             if pending:
                 hooks.check_stop()
