@@ -118,6 +118,7 @@ def test__steer__fitted_session_without_host__note_for_the_next_round(
     status = control.status(sid, session_root=root)
     more = control.continue_fit(sid, 1, session_root=root)
     control.wait(sid, timeout_s=120, poll_s=0.2, every=0, session_root=root)
+    _until(lambda: read_meta(started["session_dir"])["pid"] is None)
     context = (Path(started["session_dir"]) / "work" / "context.md").read_text()
     rates = churn_csv(tmp_path / "rates.csv", n=50)
     own = Path(started["session_dir"]) / "work" / "train.py"
@@ -186,6 +187,83 @@ def test__path_warnings__home_relative_quoted_paths_and_folders(
         "folder. To use it, a session takes lookup tables only when it starts: "
         "start a new session with the CSVs in it the agent needs as lookup tables "
         "(`tables`, CLI `--table NAME=PATH`)."
+    )
+
+
+def test__path_warnings__bare_names_missing_paths_and_urls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "notes.md").write_text("what the columns mean")
+    (tmp_path / "project" / "train.py").write_text("")
+    session = tmp_path / "sessions" / "abc123"
+    (session / "work").mkdir(parents=True)
+    (session / "work" / "train.py").write_text("")  # the agent's own
+    missing = tmp_path / "gone" / "orig.csv"
+
+    warnings = control._path_warnings(
+        [
+            "see notes.md, `notes.md` and train.py; e.g. sklearn.base or 3.5",
+            f"the original is {missing}, not /gone, /af or https://example.com/x.csv",
+            "-" * 100_000,  # no match starts inside a run of dashes
+        ],
+        session,
+        given=[],
+        phase="later",
+    )
+
+    notes = (tmp_path / "project" / "notes.md").resolve()
+    assert warnings == [
+        f"The agent cannot read {notes}: it reads only files in its session folder. "
+        "To use it, put what the agent needs from it in a steer.",
+        f"{missing.resolve()} does not exist, and the agent reads only files in its "
+        "session folder: check the path.",
+    ]
+
+
+def test__session_path_warnings__files_the_session_copied__not_warned(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from autofit.session import sessions
+
+    metric = tmp_path / "metric.py"
+    metric.write_text("")
+    other = tmp_path / "other.py"
+    other.write_text("")
+    session = tmp_path / "sessions" / "abc123"
+    (session / "work").mkdir(parents=True)
+    sessions.write_meta(session, {"data": {"copied": [str(metric)]}})
+    info = SimpleNamespace(session_id="abc123", session_dir=str(session))
+
+    warnings = control._session_path_warnings([f"see {metric} and {other}"], info)
+
+    assert len(warnings) == 1 and f"cannot read {other.resolve()}:" in warnings[0]
+
+
+def test__decide__edit_naming_a_file_the_agent_cannot_read__warned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from autofit.session import sessions
+
+    notes = tmp_path / "notes.md"
+    notes.write_text("")
+    session = tmp_path / "sessions" / "abc123"
+    (session / "work").mkdir(parents=True)
+    info = SimpleNamespace(session_id="abc123", session_dir=str(session))
+    monkeypatch.setattr(sessions, "find_target", lambda ref, root: info)
+    monkeypatch.setattr(control, "_command", lambda *a, **kw: {"experiment": "002_x"})
+
+    out = control.decide(None, "edit", f"use the bins in {notes}")
+
+    assert len(out["warnings"]) == 1
+    assert f"cannot read {notes.resolve()}:" in out["warnings"][0]
+    assert out["text"] == (
+        f"Sent 002_x back to the agent with your changes. {out['warnings'][0]}"
     )
 
 
@@ -565,6 +643,8 @@ def test__start__context_names_files_the_agent_cannot_read__warnings(
         f"The agent cannot read {(tmp_path / 'data' / 'notes.md').resolve()}: it "
         "reads only files in its session folder. To use it, put what the agent "
         "needs from it in the context or a steer.",
+        f"{(tmp_path / 'missing.csv').resolve()} does not exist, and the agent "
+        "reads only files in its session folder: check the path.",
     ]
     assert started["text"].endswith(" ".join(started["warnings"]))
 

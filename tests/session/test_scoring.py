@@ -34,15 +34,21 @@ def fitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def fitted_with_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A fitted churn session with an `orders` lookup table; returns its directory."""
+    """A fitted churn session with `orders` joined on `customer_id`; its dir."""
     orders = orders_csv(tmp_path / "orders.csv")
-    return _fit_session(tmp_path, monkeypatch, tables={"orders": str(orders)})
+    return _fit_session(
+        tmp_path,
+        monkeypatch,
+        tables={"orders": str(orders)},
+        table_keys={"orders": "customer_id"},
+    )
 
 
 def _fit_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     tables: dict[str, str] | None = None,
+    table_keys: dict[str, str] | None = None,
 ) -> Path:
     for key, value in fake_env(tmp_path).items():
         monkeypatch.setenv(key, value)
@@ -55,7 +61,8 @@ def _fit_session(
             {
                 "type": "fit",
                 "data": {"csv": str(csv), "target": "churn"}
-                | ({"tables": tables} if tables else {}),
+                | ({"tables": tables} if tables else {})
+                | ({"table_keys": table_keys} if table_keys else {}),
                 "config": CONFIG,
             },
         )
@@ -185,7 +192,9 @@ def test__predict_and_score__new_lookup_tables__swapped_in_none_keeps_the_fit_on
     assert out["rows"] == 50 and predict_swaps
     assert len(swapped) > len(predict_swaps)  # the score swapped them in too
     assert all(list(s) == ["orders"] and s["orders"].equals(orders) for s in swapped)
+    # Plain TabPFN reads the main table alone, keys or not.
     assert scored["rows"] == 50 and 0 <= scored["autofit"] <= 1
+    assert 0 <= scored["tabpfn"] <= 1
 
 
 def test__predict_csv__lookup_tables_not_as_fit__refused(

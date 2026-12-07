@@ -350,6 +350,11 @@ def start(
     lookup = {name: str(_csv_file(path)) for name, path in (tables or {}).items()}
     test_rows = str(_csv_file(test_set)) if test_set else None
     earlier = _earlier_scripts(scripts or [])
+    copied = [
+        str(Path(f).expanduser().resolve())
+        for f in [(config or {}).get("metric_file"), *(scripts or [])]
+        if f
+    ]
     # The settings are checked by the host (`Host._check_fit`).
     root = Path(session_root or sessions.default_root()).expanduser()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -375,7 +380,10 @@ def start(
                 | ({"drop": list(drop_columns)} if drop_columns else {})
                 | ({"tables": lookup} if lookup else {})
                 | ({"table_keys": dict(table_keys)} if table_keys else {})
-                | ({"test_set": test_rows} if test_rows else {}),
+                | ({"test_set": test_rows} if test_rows else {})
+                # Files the session keeps a copy of, so a later note naming one
+                # is not warned about.
+                | ({"copied": copied} if copied else {}),
                 "config": config or {},
                 "context": context,
                 "scripts": earlier,
@@ -429,8 +437,7 @@ def start(
     claude = _claude_line(started.get("claude_account"), model)
     if claude:
         text += " " + claude
-    given = [csv, *lookup.values(), test_rows, (config or {}).get("metric_file")]
-    given += list(scripts or [])
+    given = [csv, *lookup.values(), test_rows, *copied]
     warnings = _path_warnings(
         [context], session_dir, given=given, phase="start", tables=lookup
     )
@@ -557,42 +564,53 @@ def steer(
     }
 
 
-# A path the user wrote, not part of a word (`and/or`, `km/h`): absolute (`/...`,
-# `~/...`) or relative with a folder in it (`./ref.csv`, `data/ref.csv`); in quotes
-# or backticks it may hold spaces. A bare file name is left out: the agent's folder
-# has files of its own by such names (`train.csv`).
+# A path the user wrote, not part of a word (`and/or`, `km/h`) or a URL: absolute
+# (`/...`, `~/...`), relative with a folder in it (`./ref.csv`, `data/ref.csv`; in
+# quotes or backticks it may hold spaces), or a bare file name with an extension
+# (`notes.md`).
 _STEM = r"(?:(?:~|\.{1,2})?/|[\w.-]+/)"
 _PATH = re.compile(
     rf"""[`'"]({_STEM}[^`'"\n]+)[`'"]"""
-    rf"""|(?<![\w.~/])({_STEM}[^\s'"`<>|;,()\[\]{{}}]+)"""
+    rf"""|(?<![\w.~/:-])({_STEM}[^\s'"`<>|;,()\[\]{{}}]+)"""
+    r"""|(?<![\w.~/:-])([\w-][\w.-]*\.[A-Za-z]\w{0,7})(?![\w/])"""
 )
 
 
 def _paths_out_of_reach(
     texts: list[str | None], session_dir: Path, *, given: list[object]
-) -> list[Path]:
-    """Existing files and folders the texts name that the agent cannot read.
+) -> list[tuple[Path, bool]]:
+    """Files and folders the texts name that the agent cannot read: (path, exists).
 
     The agent reads only its session's `work` folder. A relative path is read
-    from the caller's folder (`$CLAUDE_PROJECT_DIR`, else the current one). Paths
-    the session was given as its data (`given`: the CSV, its lookup tables, ...)
-    are left out: the session holds a copy of each.
+    from the caller's folder (`$CLAUDE_PROJECT_DIR`, else the current one), and
+    named only if it exists there; a bare file name also only if the agent has
+    no file by that name (`train.csv`). An absolute path that does not exist is
+    named too. Paths the session was given (`given`: the CSV, its lookup tables,
+    ...) are left out: the session holds a copy of each.
     """
-    inside = (Path(session_dir) / "work").resolve()
+    work = Path(session_dir) / "work"
+    inside = work.resolve()
     base = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd())
     skip = {Path(str(g)).expanduser().resolve() for g in given if g}
-    found: dict[Path, None] = {}
+    found: dict[Path, bool] = {}
     for text in texts:
         for match in _PATH.finditer(text or ""):
-            raw = (match.group(1) or match.group(2)).rstrip(".:!?")
+            quoted, plain, bare = match.groups()
+            raw = (quoted or plain or bare).rstrip(".:!?")
             try:
                 path = (base / Path(raw).expanduser()).resolve()
                 exists = path.exists()
+                own = bool(bare) and any(
+                    (folder / raw).exists() for folder in (work, work / "data")
+                )
             except (OSError, RuntimeError):
                 continue
-            if exists and not path.is_relative_to(inside) and path not in skip:
-                found[path] = None
-    return list(found)
+            absolute = raw.startswith(("/", "~/"))
+            if own or path in skip or path.is_relative_to(inside):
+                continue
+            if exists or (absolute and Path(raw).suffix and path.parent != path):
+                found[path] = exists
+    return list(found.items())
 
 
 def _table_name(path: Path, taken: set[str]) -> str:
@@ -627,7 +645,13 @@ def _path_warnings(
     """
     warnings = []
     names = set(tables or {})
-    for path in _paths_out_of_reach(texts, session_dir, given=given):
+    for path, exists in _paths_out_of_reach(texts, session_dir, given=given):
+        if not exists:
+            warnings.append(
+                f"{path} does not exist, and the agent reads only files in its "
+                "session folder: check the path."
+            )
+            continue
         if path.is_dir():
             how = (
                 "the CSVs in it the agent needs as lookup tables (`tables`, CLI "
@@ -669,7 +693,7 @@ def _session_path_warnings(
         return []
     data = sessions.read_meta(info.session_dir).get("data") or {}
     given = [data.get("csv"), *(data.get("tables") or {}).values()]
-    given.append(data.get("test_set"))
+    given += [data.get("test_set"), *(data.get("copied") or [])]
     return _path_warnings(
         texts,
         Path(info.session_dir),
@@ -913,6 +937,7 @@ def decide(
     )
     name = event.get("experiment")
     paused = steering.read_control(Path(info.session_dir) / "work").get("paused")
+    warnings = _session_path_warnings([text] if action == "edit" else [], info)
     said = {
         "approve": f"Approved {name}: it runs "
         + ("once you resume." if paused else "now."),
@@ -924,7 +949,8 @@ def decide(
         "experiment": name,
         "action": action,
         "via": via,
-        "text": said.get(action, f"{action}: {name}"),
+        "warnings": warnings,
+        "text": " ".join([said.get(action, f"{action}: {name}"), *warnings]),
     }
 
 

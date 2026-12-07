@@ -522,10 +522,9 @@ def _build_table_roles(
 
 
 def _build_multi_table_section(
-    extra_tables: dict[str, pd.DataFrame], join_keys: dict[str, str] | None = None
+    extra_tables: dict[str, pd.DataFrame], join_keys: dict[str, str]
 ) -> str:
     """Build the multi-table guidance section for program.md."""
-    join_keys = join_keys or {}
     table_names = ", ".join(f"`{n}`" for n in extra_tables)
     key = next(iter(join_keys.values()), "key")
     return (
@@ -676,6 +675,10 @@ def setup_working_directory(
     }
     if test_set:
         cv_config["test_set"] = True
+    if extra_tables:
+        # The tables' join keys are locked too: a keyed table passed whole lets
+        # a fold's steps see the validation rows' entities.
+        cv_config["join_keys"] = dict(table_keys or {})
     cv_args = f"    single_fold={single_fold},\n" + (
         "    # The folds come from the data's `fold` column."
         if predefined
@@ -738,11 +741,7 @@ def setup_working_directory(
             "first_extra_name": first_extra_name,
             "extra_table_loads": "\n".join(load_lines),
             "extra_tables_dict": "{" + ", ".join(dict_items) + "}",
-            "join_keys_dict": "{"
-            + ", ".join(
-                f"{_literal(n)}: {_literal(k)}" for n, k in (table_keys or {}).items()
-            )
-            + "}",
+            "join_keys_dict": json.dumps(table_keys or {}),
         }
 
     def train_py(
@@ -971,7 +970,7 @@ def setup_working_directory(
 
     multi_table_section = ""
     if extra_tables:
-        multi_table_section = _build_multi_table_section(extra_tables, table_keys)
+        multi_table_section = _build_multi_table_section(extra_tables, table_keys or {})
 
     datetime_section = _build_datetime_section(datetime_columns)
 

@@ -566,7 +566,6 @@ class Autofit(BaseEstimator):
             self._extra_fit_allnull_ = {}
             self.datetime_columns_ = {"train.csv": _datetime_columns(X)}
             X = X.reset_index(drop=True)
-        check_table_keys(X, self.extra_tables_, self.table_keys)
 
         if isinstance(y, pd.DataFrame):
             y = y.reset_index(drop=True)
@@ -598,6 +597,8 @@ class Autofit(BaseEstimator):
             self.shuffle_idx_ = None
 
         X = canonical_frame(X)
+        # Both sides as the agent reads them, after the CSV codec.
+        check_table_keys(X, self.extra_tables_, self.table_keys)
         X_features, _ = _extract_fold_column(X)
         self._fit_dtypes_ = dict(X_features.dtypes)
         self._fit_allnull_columns_ = _allnull_columns(X_features)

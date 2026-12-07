@@ -78,6 +78,20 @@ def test__prepare_data__table_keys_without_lookup_tables__refused() -> None:
         af._prepare_data(X, pd.Series([0, 1], name="y"))
 
 
+def test__prepare_data__keys_the_csv_codec_reads_as_numbers__accepted() -> None:
+    """Both tables are compared as the agent reads them: "001" is 1 in each."""
+    af = Autofit(task="classification", shuffle=False, table_keys={"orders": "id"})
+    X = pd.DataFrame({"id": ["001", "002"] * 3, "a": range(6)})
+    orders = pd.DataFrame({"id": ["001", "001", "002"], "v": [1.0, 2.0, 3.0]})
+
+    X_prepared, _, _ = af._prepare_data(
+        {"train": X, "orders": orders}, pd.Series([0, 1] * 3, name="y")
+    )
+
+    assert list(X_prepared["id"]) == [1, 2] * 3
+    assert list(af.extra_tables_["orders"]["id"]) == [1, 1, 2]
+
+
 @pytest.mark.parametrize("column_name", [None, np.nan, ""])
 def test__prepare_data__unnamed_target_column_in_X__raises_collision(
     column_name: object,

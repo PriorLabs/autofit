@@ -240,6 +240,7 @@ def _baseline_model(model: object, X: pd.DataFrame, y: pd.Series) -> object:
     with open(Path(record["dir"]) / "pipeline.pkl", "rb") as f:
         pipeline = cloudpickle.load(f)  # written by the session's own loop
     base = copy.copy(model)
+    base.table_keys = None  # plain TabPFN reads the main table alone
     X_prepared, y_prepared, _ = base._prepare_data(X, y)
     X_fit, y_fit = base._prepare_for_model(X_prepared, y_prepared)
     base.best_pipeline_ = clone(pipeline).fit(X_fit, y_fit)

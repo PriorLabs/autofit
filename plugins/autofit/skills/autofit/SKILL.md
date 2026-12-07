@@ -1015,9 +1015,10 @@ message that is meant for Autofit's agent as steering, and pass it on.
 Pass the user's words on faithfully; do not add ideas of your own unless they
 ask you for suggestions. When a tool answers that it could not act now (the agent
 has finished, the session is retraining), tell the user what happened instead
-(for example: saved as a note for the next round). When `steer_session` or
-`continue_session` returns `warnings`, the message names a file the agent cannot
-read: say so, and offer what the warning says.
+(for example: saved as a note for the next round). When `steer_session`,
+`continue_session` or an `edit` with `decide_experiment` returns `warnings`, the
+message names a file the agent cannot read, or one that does not exist: say so,
+and offer what the warning says.
 
 The agent answers each message in a sentence or two: whether it will act on it,
 or why not. `messages` in `session_status` (and in what `autofit wait` returns)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -80,7 +81,7 @@ def test__setup_working_directory__keyed_and_reference_tables__named_as_such(
     monkeypatch.setattr(prompt, "evaluate", lambda *a, **k: {"metrics": {"score": 0.5}})
     monkeypatch.setattr(prompt, "get_model", lambda name, **kwargs: "sentinel-model")
     X = pd.DataFrame({"customer": [1, 2], "age": [30, 40]})
-    prompt.setup_working_directory(
+    session_dir, _ = prompt.setup_working_directory(
         tmp_path,
         X,
         pd.Series([0, 1]),
@@ -99,6 +100,8 @@ def test__setup_working_directory__keyed_and_reference_tables__named_as_such(
     assert "- `orders` joins to the rows on `customer`." in program
     assert "- `original` has no key: reference rows" in program
     assert "join_keys=join_keys" in program
+    locked = json.loads((Path(session_dir) / "_cv_config.json").read_text())
+    assert locked["join_keys"] == {"orders": "customer"}
 
 
 def test__check_table_keys__key_missing_or_table_unknown__refused() -> None:
