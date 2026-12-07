@@ -1,27 +1,29 @@
 # Autofit
 
-Autofit by Prior Labs is a Claude Code plugin that builds strong models for
-tabular prediction problems, such as churn, demand, delivery times, conversion
-or pricing. It builds on [TabPFN](https://priorlabs.ai), a foundation model for
-tabular data.
+**A data science agent for better predictions with TabPFN, the tabular
+foundation model.**
+
+Autofit by Prior Labs is an open-source Claude Code plugin for prediction
+problems on tables, such as churn, demand, delivery times, conversion or
+pricing. [TabPFN](https://docs.priorlabs.ai/overview) is Prior Labs' foundation
+model for tabular data: it gives strong predictions on a new table in one pass,
+with no training on your data and no hyperparameter tuning.
 
 ## How it works
 
-You point Claude Code at a table and say what to predict. Autofit sets up the
-metric and the validation with you and scores plain TabPFN as a baseline. Then
-an agent runs experiments to beat it, one idea at a time: features from domain
-knowledge, dates and group statistics, TabPFN's settings. Every experiment is
-scored on the same validation rows, fixed before the first one runs. The best
-experiments are combined into an ensemble, and you get a fitted model, a report
-and commands to predict new rows.
+Give Claude Code a CSV and say what to predict. Autofit sets up the metric and
+the validation with you and scores plain TabPFN as a baseline. Then an agent
+runs experiments to beat it, one idea at a time: features from what you know
+about the data, lookups into other tables, target transformations and TabPFN
+settings. Every experiment is scored on the same validation rows, fixed before
+the first one runs. The best experiments are blended into an ensemble, and you
+get a model you can use, a report and commands to predict new rows.
 
 The run happens in the background. A sidebar lists every experiment with its
 score, you can steer the agent in the chat, and you can approve each experiment
 before it runs.
 
-<p align="center">
-  <img src="plugins/autofit/docs/screenshot.png" width="800" alt="An Autofit session in Claude Code: the chat with a steering note and progress updates, an experiment waiting for approval with its code change, and the sidebar with every experiment's score and one earlier experiment opened to its diff">
-</p>
+![An Autofit session in Claude Code: the chat with a steering note and progress updates, an experiment waiting for approval with its code change, and the sidebar with every experiment's score and one earlier experiment opened to its diff](plugins/autofit/docs/screenshot.png)
 
 ## Install
 
