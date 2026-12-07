@@ -246,7 +246,7 @@ finding.
   - A picker with several questions ends on "Submit answers".
 - Gray text in the prompt (`❯ try …`) is Claude Code's suggestion, not input.
 - Screen text loses colors, so a dimmed (inert) button reads like a live one.
-  Check `hooks/register.ts` before calling one a finding.
+  Check `plugins/autofit/hooks/register.ts` before calling one a finding.
 - `/af` commands are typed like messages (`say`).
 - The fullscreen sidebar can hold the keyboard. `/af` opens it focused, and
   `tail` then shows its hint (`tab moves · enter presses · … · esc back`). While

@@ -41,8 +41,8 @@ import {
   vsBaseline,
   waitReturns,
   wrapRows,
-} from '../../hooks/register'
-import type { Brief, Experiment, Layout, Setup, Status, Use } from '../../hooks/register'
+} from '../../plugins/autofit/hooks/register'
+import type { Brief, Experiment, Layout, Setup, Status, Use } from '../../plugins/autofit/hooks/register'
 
 const SESSION = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const
 

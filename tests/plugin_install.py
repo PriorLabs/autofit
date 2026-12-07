@@ -6,7 +6,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
+# The repository, and the plugin folder in it as Claude Code loads it.
 ROOT = Path(__file__).parents[1]
+PLUGIN = ROOT / "plugins" / "autofit"
 SCRIPTS = ("install.sh", "autofit.sh", "session_start.sh", "mcp_server.sh", "setup.sh")
 
 
@@ -14,8 +16,8 @@ def checkout(folder: Path) -> Path:
     """A plugin folder with the plugin's scripts and lock: a checkout of its own."""
     (folder / "hooks").mkdir(parents=True)
     for name in SCRIPTS:
-        shutil.copy2(ROOT / "hooks" / name, folder / "hooks" / name)
-    shutil.copy2(ROOT / "uv.lock", folder / "uv.lock")
+        shutil.copy2(PLUGIN / "hooks" / name, folder / "hooks" / name)
+    shutil.copy2(PLUGIN / "uv.lock", folder / "uv.lock")
     (folder / "src").mkdir()
     return folder
 

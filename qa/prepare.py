@@ -52,13 +52,15 @@ from fetch import MANIFEST, cache_dir, fetch  # noqa: E402
 from kaggle import leaderboard_path  # noqa: E402
 
 QA = Path(__file__).resolve().parent
-PACKAGE = QA.parent
+# The plugin folder that `--plugin-dir` loads.
+PACKAGE = QA.parent / "plugins" / "autofit"
 SCENARIOS = QA / "scenarios"
 KAGGLE = QA / "kaggle"
 KAGGLE_NOTES = KAGGLE / "notes"
 PERMISSIONS = {"auto": "auto", "default": "default", "bypass": "bypassPermissions"}
 # The smallest pane: the sidebar opens and docks on its own only from 144 columns
-# (hooks/register.ts); 40 rows keep a picker and the sidebar's experiments readable.
+# (plugins/autofit/hooks/register.ts); 40 rows keep a picker and the sidebar's
+# experiments readable.
 COLUMNS = 144
 ROWS = 40
 LOGIN_TOKEN_FILE = "~/.autofit/login_token"  # moved by AUTOFIT_LOGIN_TOKEN_FILE
@@ -332,9 +334,10 @@ def output(*command: str) -> str | None:
 def clean_path() -> str:
     """PATH without another Autofit on it.
 
-    `uv run` puts this checkout's venv first, and the orchestrator's Claude Code
-    adds an installed Autofit plugin's `bin`. Either would let the Claude under
-    test run an `autofit` other than the one its `--plugin-dir` install provides.
+    `uv run` with the project set (`UV_PROJECT=plugins/autofit`) puts this
+    checkout's venv first, and the orchestrator's Claude Code adds an installed
+    Autofit plugin's `bin`. Either would let the Claude under test run an
+    `autofit` other than the one its `--plugin-dir` install provides.
     """
     venv = os.environ.get("VIRTUAL_ENV")
     keep = [

@@ -147,12 +147,14 @@ else
 fi
 
 # The installs of folders that are gone (an update moved the plugin, or a checkout
-# was removed), unless something still runs from them or installs them.
+# was removed) or no longer a plugin folder, without the uv.lock an install comes
+# from (the plugin moved within a checkout), unless something still runs from them
+# or installs them.
 for kept in "$data"/installs/*/root; do
     [ -f "$kept" ] || continue
     folder="$(cat "$kept")"
     gone="$(dirname "$kept")"
-    if [ -n "$folder" ] && [ ! -d "$folder" ] && ! installing "$gone" &&
+    if [ -n "$folder" ] && [ ! -f "$folder/uv.lock" ] && ! installing "$gone" &&
         ! runs_from "$gone"; then
         rm -rf "$gone"
     fi

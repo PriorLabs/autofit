@@ -954,7 +954,7 @@ def test__autofit_sh__checkout_behind_a_symlink__same_install_as_the_launch(
     tmp_path: Path,
 ) -> None:
     link = tmp_path / "checkout"
-    link.symlink_to(prepare.PACKAGE)
+    link.symlink_to(prepare.QA.parent)
     config = tmp_path / "config"
     data = config / "plugins" / "data" / "autofit-inline"
     # The install the Claude under test gets: keyed on `--plugin-dir`, which

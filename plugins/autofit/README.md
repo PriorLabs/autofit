@@ -255,7 +255,7 @@ The same engine is available as a command line tool, an MCP server and a Python
 package. The agent itself always runs in Claude Code.
 
 ```bash
-uv tool install --exclude-newer "2 days" git+https://github.com/PriorLabs/autofit
+uv tool install --exclude-newer "2 days" "git+https://github.com/PriorLabs/autofit#subdirectory=plugins/autofit"
 autofit login                       # sign in to the TabPFN API in a browser
 autofit start churn.csv --target churn
 autofit status

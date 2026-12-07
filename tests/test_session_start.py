@@ -17,13 +17,13 @@ from pathlib import Path
 import pytest
 
 from autofit.prerequisites import MIN_UV
-from tests.plugin_install import ROOT, checkout, fake_uv, install_dir, installed
+from tests.plugin_install import PLUGIN, checkout, fake_uv, install_dir, installed
 
 
 def _start(
     home: Path,
     data: Path,
-    root: Path = ROOT,
+    root: Path = PLUGIN,
     env_file: Path | None = None,
     uv: Path | None = None,
     shell_token: str = "",
@@ -118,6 +118,25 @@ def test__session_start__a_checkout_removed__its_install_removed_too(
     _start(home, data, root=kept)
 
     assert not gone_install.exists()
+    assert (install_dir(kept, data) / "venv" / "bin" / "autofit").exists()
+
+
+def test__session_start__a_folder_no_longer_the_plugin__its_install_removed(
+    tmp_path: Path,
+) -> None:
+    # A checkout loaded before the plugin moved into a subfolder of it: the folder
+    # stays, the plugin (and its uv.lock) is gone from it.
+    home, data = tmp_path / "home", tmp_path / "autofit-inline"
+    kept, moved = checkout(tmp_path / "kept"), checkout(tmp_path / "moved")
+    installed(kept, data)
+    moved_install = installed(moved, data)
+    (moved_install / "root").write_text(f"{moved}\n")
+    (moved / "uv.lock").unlink()
+
+    _start(home, data, root=kept)
+
+    assert moved.is_dir()
+    assert not moved_install.exists()
     assert (install_dir(kept, data) / "venv" / "bin" / "autofit").exists()
 
 
@@ -227,10 +246,10 @@ def test__session_start__uv_older_than_the_minimum__no_install_the_fix(
 
 
 def test__uv_minimum__the_hook_and_doctor_match_pyproject() -> None:
-    required = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["uv"][
+    required = tomllib.loads((PLUGIN / "pyproject.toml").read_text())["tool"]["uv"][
         "required-version"
     ]
-    hook = (ROOT / "hooks" / "session_start.sh").read_text()
+    hook = (PLUGIN / "hooks" / "session_start.sh").read_text()
 
     assert required == ">=" + ".".join(map(str, MIN_UV))
     assert f"\nmin_uv={required.removeprefix('>=')}\n" in hook
@@ -278,7 +297,7 @@ def test__session_start__conversation_then_clear__the_current_one_kept(
     # The MCP server keeps the conversation id it started with; /clear or a
     # resume runs this hook again with the conversation Claude Code is in now.
     home, data = tmp_path / "home", tmp_path / "data"
-    installed(ROOT, data)
+    installed(PLUGIN, data)
     gone = data / "conversations" / str(_dead_pid())
     gone.parent.mkdir(parents=True)
     gone.write_text("cccccccc-old\n")
@@ -297,11 +316,11 @@ def test__session_start__conversation_then_clear__the_current_one_kept(
 def test__mcp_server__marked_as_the_plugins(tmp_path: Path) -> None:
     # Its check_setup then names /af login, not `autofit login` in a shell.
     data = tmp_path / "data"
-    server = installed(ROOT, data) / "venv" / "bin" / "autofit-mcp"
+    server = installed(PLUGIN, data) / "venv" / "bin" / "autofit-mcp"
     server.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_VIA_PLUGIN"\n')
 
     marked = subprocess.run(
-        ["sh", str(ROOT / "hooks" / "mcp_server.sh"), str(ROOT), str(data)],
+        ["sh", str(PLUGIN / "hooks" / "mcp_server.sh"), str(PLUGIN), str(data)],
         env={"PATH": os.environ["PATH"]},
         capture_output=True,
         text=True,
@@ -318,13 +337,13 @@ def test__mcp_server__told_where_its_claude_codes_conversation_is_kept(
     # The server's parent is Claude Code: the launcher's own parent, whose id the
     # session-start hook names the file by (its $CLAUDE_PID).
     data = tmp_path / "data"
-    server = installed(ROOT, data) / "venv" / "bin" / "autofit-mcp"
+    server = installed(PLUGIN, data) / "venv" / "bin" / "autofit-mcp"
     server.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_CONVERSATION_FILE"\n')
     server.chmod(0o755)
-    script = ROOT / "hooks" / "mcp_server.sh"
+    script = PLUGIN / "hooks" / "mcp_server.sh"
 
     told = subprocess.run(
-        ["sh", str(script), str(ROOT), str(data)],
+        ["sh", str(script), str(PLUGIN), str(data)],
         env={"PATH": os.environ["PATH"], "CLAUDE_PID": "4242"},
         capture_output=True,
         text=True,
@@ -332,7 +351,7 @@ def test__mcp_server__told_where_its_claude_codes_conversation_is_kept(
         timeout=10,
     ).stdout
     by_parent = subprocess.run(
-        ["sh", "-c", f'sh "{script}" "{ROOT}" "{data}"; echo " $$"'],
+        ["sh", "-c", f'sh "{script}" "{PLUGIN}" "{data}"; echo " $$"'],
         env={"PATH": os.environ["PATH"]},
         capture_output=True,
         text=True,
@@ -346,7 +365,7 @@ def test__mcp_server__told_where_its_claude_codes_conversation_is_kept(
 
 def test__session_start__no_claude_pid__no_conversation_kept(tmp_path: Path) -> None:
     home, data = tmp_path / "home", tmp_path / "data"
-    installed(ROOT, data)
+    installed(PLUGIN, data)
 
     _start(home, data, conversation="aaaaaaaa-start")
 
@@ -362,25 +381,25 @@ def test__session_start__a_token_or_none__says_nothing_of_it(
     # No token is not the hook's to name: the mod's line under the prompt asks to
     # sign in (/af login), and Claude signs the user in on first use.
     home, data = tmp_path / "home", tmp_path / "data"
-    installed(ROOT, data)
+    installed(PLUGIN, data)
 
     assert "token" not in _start(home, data, shell_token=shell).lower()
 
 
 def test__mcp_server__the_users_tabpfn_token_and_nothing_else(tmp_path: Path) -> None:
     # No plugin setting: the server gets the environment Claude Code started in.
-    mcp = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["autofit"]
+    mcp = json.loads((PLUGIN / ".mcp.json").read_text())["mcpServers"]["autofit"]
     assert "env" not in mcp
     assert "userConfig" not in json.loads(
-        (ROOT / ".claude-plugin" / "plugin.json").read_text()
+        (PLUGIN / ".claude-plugin" / "plugin.json").read_text()
     )
     data = tmp_path / "data"
-    server = installed(ROOT, data) / "venv" / "bin" / "autofit-mcp"
+    server = installed(PLUGIN, data) / "venv" / "bin" / "autofit-mcp"
     server.write_text('#!/bin/sh\nprintf "%s" "$TABPFN_TOKEN"\n')
     server.chmod(0o755)
 
     run = subprocess.run(
-        ["sh", str(ROOT / "hooks" / "mcp_server.sh"), str(ROOT), str(data)],
+        ["sh", str(PLUGIN / "hooks" / "mcp_server.sh"), str(PLUGIN), str(data)],
         env={"PATH": os.environ["PATH"], "TABPFN_TOKEN": "from-shell"},
         check=True,
         capture_output=True,
@@ -573,15 +592,15 @@ def test__setup__its_setup_killed_mid_install__taken_over_at_once(
 
 def test__setup__its_setup_still_running__not_ready(tmp_path: Path) -> None:
     home, data = tmp_path / "home", tmp_path / "data"
-    marker = installed(ROOT, data) / "installing"
+    marker = installed(PLUGIN, data) / "installing"
     marker.mkdir()
     with subprocess.Popen(["sleep", "60"]) as setup:
         (marker / "pid").write_text(f"{setup.pid}\n")
         try:
-            running = _setup(home, data, ROOT, tmp_path / "no-uv", "--check")
+            running = _setup(home, data, PLUGIN, tmp_path / "no-uv", "--check")
         finally:
             setup.kill()
-    gone = _setup(home, data, ROOT, tmp_path / "no-uv", "--check")
+    gone = _setup(home, data, PLUGIN, tmp_path / "no-uv", "--check")
 
     assert running == {"ready": False}
     assert gone == {"ready": True}
@@ -590,14 +609,14 @@ def test__setup__its_setup_still_running__not_ready(tmp_path: Path) -> None:
 @pytest.mark.parametrize("owners", ["setup gone, its sync running", "another user's"])
 def test__setup__a_marker_still_owned__not_ready(tmp_path: Path, owners: str) -> None:
     home, data = tmp_path / "home", tmp_path / "data"
-    marker = installed(ROOT, data) / "installing"
+    marker = installed(PLUGIN, data) / "installing"
     marker.mkdir()
     with subprocess.Popen(["sleep", "60"]) as sync:
         # pid 1 is root's: `kill -0` on it fails as it would on a dead one.
         pids = [_dead_pid(), sync.pid] if owners.startswith("setup") else [1]
         (marker / "pid").write_text("".join(f"{pid}\n" for pid in pids))
         try:
-            assert _setup(home, data, ROOT, tmp_path / "no-uv", "--check") == {
+            assert _setup(home, data, PLUGIN, tmp_path / "no-uv", "--check") == {
                 "ready": False
             }
         finally:

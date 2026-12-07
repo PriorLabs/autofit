@@ -18,10 +18,10 @@ from autofit.core.models import (
     N_ESTIMATORS,
 )
 from autofit.core.prompt import _PORTFOLIO_PREPROCESS_TRANSFORMS
+from tests.plugin_install import PLUGIN, ROOT
 
-ROOT = Path(__file__).parents[1]
-GUIDANCE = ROOT / "src" / "autofit" / "core" / "guidance" / "tabpfn.md"
-SKILL = ROOT / "skills" / "autofit" / "SKILL.md"
+GUIDANCE = PLUGIN / "src" / "autofit" / "core" / "guidance" / "tabpfn.md"
+SKILL = PLUGIN / "skills" / "autofit" / "SKILL.md"
 LARGE_SCENARIO = ROOT / "qa" / "scenarios" / "large.md"
 
 _N = r"(\d[\d,]*)"

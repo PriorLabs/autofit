@@ -5,8 +5,9 @@
 #   qa/autofit.sh run/smoke status --json --all     # `-s` defaults to the newest session
 #
 # Uses this checkout's own install, the one its `--plugin-dir` sessions run
-# (hooks/install.sh in the data folder `autofit-inline`), so it runs the same code
-# as the Claude under test even when other checkouts are open. `AUTOFIT` overrides it.
+# (plugins/autofit/hooks/install.sh in the data folder `autofit-inline`), so it
+# runs the same code as the Claude under test even when other checkouts are open.
+# `AUTOFIT` overrides it.
 set -eu
 
 folder="$(cd "${1:?scenario folder}" && pwd)"
@@ -15,9 +16,9 @@ export AUTOFIT_SESSION_ROOT="$folder/sessions"
 # Reports and live pages go where the Claude under test writes its own: its
 # working folder (qa/prepare.py), not the folder this runs from.
 export CLAUDE_PROJECT_DIR="$folder/user/project"
-# The checkout without symlinks, as qa/prepare.py passes it to `--plugin-dir`: the
-# install is keyed on that path, so both must spell it the same.
-root="$(cd "$(dirname "$0")/.." && pwd -P)"
+# The checkout's plugin folder without symlinks, as qa/prepare.py passes it to
+# `--plugin-dir`: the install is keyed on that path, so both must spell it the same.
+root="$(cd "$(dirname "$0")/../plugins/autofit" && pwd -P)"
 data="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/data/autofit-inline"
 . "$root/hooks/install.sh"
 autofit="${AUTOFIT:-$venv/bin/autofit}"

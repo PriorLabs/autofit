@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "autofit",
-      "source": "./",
+      "source": "./plugins/autofit",
       "description": "Autofit: an agent that improves on TabPFN for one table, followed and steered from Claude Code.",
       "license": "Apache-2.0"
     }
