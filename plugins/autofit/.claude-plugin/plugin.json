@@ -1,15 +1,20 @@
 {
   "name": "autofit",
+  "displayName": "Autofit by Prior Labs",
   "version": "0.1.1",
   "license": "Apache-2.0",
-  "description": "Autofit by Prior Labs: an agent that helps you build strong tabular prediction models on top of TabPFN. It scores each experiment on locked cross-validation folds and ensembles the best, with a sidebar, an approval card and /af to follow and steer it.",
+  "description": "A data science agent for better predictions with TabPFN, the tabular foundation model, with guardrails on every experiment and a ready pipeline at the end.",
   "author": {
     "name": "Prior Labs",
     "url": "https://priorlabs.ai"
   },
-  "homepage": "https://priorlabs.ai",
+  "homepage": "https://docs.priorlabs.ai/autofit",
   "repository": "https://github.com/PriorLabs/autofit",
   "privacyPolicyUrl": "https://priorlabs.ai/privacy-policy",
+  "termsOfServiceUrl": "https://priorlabs.ai/general-terms-and-conditions",
+  "documentationUrl": "https://docs.priorlabs.ai/autofit",
+  "supportUrl": "https://github.com/PriorLabs/autofit/issues",
+  "icon": "./.claude-plugin/icon.png",
   "keywords": [
     "tabpfn",
     "tabular",
@@ -23,6 +28,7 @@
       "api.anthropic.com",
       "storage.googleapis.com",
       "docs.priorlabs.ai",
+      "platform.priorlabs.ai",
       "pypi.org",
       "files.pythonhosted.org"
     ]
