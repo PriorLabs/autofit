@@ -1,7 +1,7 @@
 {
   "name": "autofit",
   "displayName": "Autofit by Prior Labs",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "Apache-2.0",
   "description": "A data science agent for better predictions with TabPFN, the tabular foundation model, with guardrails on every experiment and a ready pipeline at the end.",
   "author": {
