@@ -1460,6 +1460,7 @@ def test__fit__lookup_tables__given_to_the_agent_kept_and_continued_with(
                 "csv": str(csv),
                 "target": "churn",
                 "tables": {"orders": str(orders)},
+                "table_keys": {"orders": "customer_id"},
             },
             "config": CONFIG,
         },
@@ -1481,9 +1482,14 @@ def test__fit__lookup_tables__given_to_the_agent_kept_and_continued_with(
     assert list(X) == ["train", "orders"] and "churn" not in X["train"].columns
     work = harness.host.work_dir
     assert (work / "data" / "orders.csv").is_file()
-    assert "orders" in (work / "program.md").read_text()
+    assert (
+        "- `orders` joins to the rows on `customer_id`."
+        in (work / "program.md").read_text()
+    )
+    assert 'join_keys = {"orders": "customer_id"}' in (work / "train.py").read_text()
     meta = read_meta(harness.host.session_dir)
     assert meta["data"]["tables"] == {"orders": str(orders)}
+    assert meta["data"]["table_keys"] == {"orders": "customer_id"}
     assert setup_line(meta).endswith(" · with orders")
 
 
@@ -1508,6 +1514,42 @@ def test__fit__lookup_table_names_the_agent_cannot_use__fit_error(
         {
             "type": "fit",
             "data": {"csv": str(csv), "target": "churn", "tables": tables},
+            "config": CONFIG,
+        },
+    )
+
+    assert reply["type"] == "fit.error" and message in reply["message"]
+
+
+@pytest.mark.parametrize(
+    ("keys", "drop", "message"),
+    [
+        ({"orders": "client"}, None, "join key 'client' of table 'orders' is not"),
+        ({"orders": "customer_id"}, ["customer_id"], "not a column of the main"),
+        ({"shipments": "customer_id"}, None, "'shipments', which is not a lookup"),
+        (["customer_id"], None, "table_keys must map table names to columns"),
+    ],
+)
+def test__fit__join_keys_that_do_not_join__fit_error(
+    harness: HostHarness,
+    tmp_path: Path,
+    keys: object,
+    drop: list[str] | None,
+    message: str,
+) -> None:
+    csv = churn_csv(tmp_path / "churn.csv", ids=True)
+    orders = orders_csv(tmp_path / "orders.csv")
+
+    reply = harness.request(
+        {
+            "type": "fit",
+            "data": {
+                "csv": str(csv),
+                "target": "churn",
+                "tables": {"orders": str(orders)},
+                "table_keys": keys,
+            }
+            | ({"drop": drop} if drop else {}),
             "config": CONFIG,
         },
     )

@@ -473,6 +473,8 @@ def test__table__start_predict_and_score__by_name_to_control(
     def called(name: str) -> object:
         def run(*args: object, **kwargs: object) -> dict:
             seen[name] = kwargs["tables"]
+            if name == "start":
+                seen["keys"] = kwargs["table_keys"]
             return {"session_id": "abc123", "text": "Done."}
 
         return run
@@ -480,9 +482,10 @@ def test__table__start_predict_and_score__by_name_to_control(
     for name in ("start", "predict", "score"):
         monkeypatch.setattr(control, name, called(name))
     tables = ["--table", "orders=o.csv", "--table", "events=e.csv"]
+    keys = ["--table-key", "orders=customer_id"]
 
     codes = [
-        main(["start", "x.csv", "--target", "y", *tables, "--json"]),
+        main(["start", "x.csv", "--target", "y", *tables, *keys, "--json"]),
         main(["predict", "-s", "abc123", "new.csv", *tables, "--json"]),
         main(["score", "-s", "abc123", "test.csv", "--json"]),
         main(["start", "x.csv", "--target", "y", *tables, *tables[:2]]),
@@ -490,11 +493,16 @@ def test__table__start_predict_and_score__by_name_to_control(
 
     assert codes[:3] == [0, 0, 0] and codes[3] != 0
     assert seen["start"] == {"orders": "o.csv", "events": "e.csv"}
+    assert seen["keys"] == {"orders": "customer_id"}
     assert seen["predict"] == {"orders": "o.csv", "events": "e.csv"}
     assert seen["score"] is None
     assert "--table orders given more than once" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         main(["start", "x.csv", "--target", "y", "--table", "orders.csv"])
+    with pytest.raises(SystemExit):
+        main(["start", "x.csv", "--target", "y", "--table-key", "customer_id"])
+    assert main(["start", "x.csv", "--target", "y", *keys, *keys]) != 0
+    assert "--table-key orders given more than once" in capsys.readouterr().err
 
 
 def test__single__on_and_off__to_control_ensemble_and_shown_in_status(

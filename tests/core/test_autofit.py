@@ -543,7 +543,12 @@ def test__load_and_retrain__new_lookup_tables__retrain_builds_features_from_them
         tmp_path / "001_baseline",
         Pipeline(
             [
-                ("lookup", _LookupTotal(extra_tables=session_tables, join_key="id")),
+                (
+                    "lookup",
+                    _LookupTotal(
+                        extra_tables=session_tables, join_keys={"lookup": "id"}
+                    ),
+                ),
                 ("model", DummyClassifier()),
             ]
         ),

@@ -313,6 +313,7 @@ def start(
     drop_columns: list[str] | None = None,
     scripts: list[str] | None = None,
     tables: dict[str, str | Path] | None = None,
+    table_keys: dict[str, str] | None = None,
     test_set: str | Path | None = None,
     session_root: str | Path | None = None,
     report_dir: str | Path | None = None,
@@ -326,8 +327,12 @@ def start(
     (beginner, intermediate or expert) is how much machine learning the user
     knows: it sets how much the agent explains. `drop_columns` are removed from the
     data before anything runs, the baseline included. `tables` are lookup tables
-    by name and CSV path, such as the orders of each customer: the agent's code
-    joins them to the rows. `test_set` is a fixed test set: a CSV of the rows to
+    by name and CSV path: rows that join to the main rows by a key, such as the
+    orders of each customer, or reference rows with no key, such as the original
+    dataset a synthetic table was made from. The agent reads no other file.
+    `table_keys` gives the column each keyed table joins on: the agent's steps
+    get only the rows of the entities they transform, while a table without one
+    reaches them whole. `test_set` is a fixed test set: a CSV of the rows to
     predict, with the training columns and no target; the steps of each
     experiment may then use the rows to predict in `fit()` (`unlabeled_rows`), and
     the final model is fit with it. `scripts` are earlier
@@ -337,6 +342,9 @@ def start(
     (default: the Claude Code project, `$CLAUDE_PROJECT_DIR`, else the current
     folder), and to the session folder as `report.html`. A start the host refuses
     (bad data or settings) leaves no session behind.
+
+    `warnings` names the files and folders `context` points to outside the
+    session folder, which the agent cannot read, with how to pass them instead.
     """
     csv = _csv_file(data)
     lookup = {name: str(_csv_file(path)) for name, path in (tables or {}).items()}
@@ -366,6 +374,7 @@ def start(
                 "data": {"csv": str(csv), "target": target}
                 | ({"drop": list(drop_columns)} if drop_columns else {})
                 | ({"tables": lookup} if lookup else {})
+                | ({"table_keys": dict(table_keys)} if table_keys else {})
                 | ({"test_set": test_rows} if test_rows else {}),
                 "config": config or {},
                 "context": context,
@@ -394,8 +403,15 @@ def start(
         f"Started session {session_id} on {rows} rows and {_count(features, 'feature')}"
     )
     if table_rows:
+        keys = table_keys or {}
         text += ", with " + ", ".join(
-            f"{name} ({_count(n, 'row')})" for name, n in table_rows.items()
+            f"{name} ({_count(n, 'row')}, "
+            + (
+                f"joined on {keys[name]})"
+                if name in keys
+                else "reference rows used whole: no join key)"
+            )
+            for name, n in table_rows.items()
         )
     text += "; it runs in the background"
     text += (
@@ -413,6 +429,13 @@ def start(
     claude = _claude_line(started.get("claude_account"), model)
     if claude:
         text += " " + claude
+    given = [csv, *lookup.values(), test_rows, (config or {}).get("metric_file")]
+    given += list(scripts or [])
+    warnings = _path_warnings(
+        [context], session_dir, given=given, phase="start", tables=lookup
+    )
+    if warnings:
+        text += " " + " ".join(warnings)
     return {
         "session_id": session_id,
         "session_dir": str(session_dir),
@@ -421,8 +444,10 @@ def start(
         "rows": rows,
         "features": features,
         "tables": table_rows,
+        "table_keys": dict(table_keys or {}),
         "config": started.get("config"),
         "tabpfn": tabpfn,
+        "warnings": warnings,
         "text": text,
     }
 
@@ -509,18 +534,141 @@ def steer(
     via: str | None = None,
     session_root: str | Path | None = None,
 ) -> dict:
-    """Send the agent an instruction; after the fit, a note for the next round."""
+    """Send the agent an instruction; after the fit, a note for the next round.
+
+    `warnings` names the files and folders `text` points to outside the session
+    folder, which the agent cannot read.
+    """
     info = sessions.find_target(ref, session_root)
     event = _command(info, {"type": "steer", "text": text, "via": via})
     via, reason = event.get("via"), event.get("reason") or None
+    warnings = _session_path_warnings([text], info)
+    said = (
+        "Sent to the agent; it reads it after its current step."
+        if via == "steer"
+        else _noted(reason)
+    )
     return {
         "session_id": info.session_id,
         "delivered": via,
         "reason": reason,
-        "text": "Sent to the agent; it reads it after its current step."
-        if via == "steer"
-        else _noted(reason),
+        "warnings": warnings,
+        "text": " ".join([said, *warnings]),
     }
+
+
+# A path the user wrote: `/...` or `~/...`, not part of a word (`and/or`, `km/h`);
+# in quotes or backticks it may hold spaces.
+_PATH = re.compile(
+    r"""[`'"](~?/[^`'"\n]+)[`'"]|(?<![\w.~/])(~?/[^\s'"`<>|;,()\[\]{}]+)"""
+)
+
+
+def _paths_out_of_reach(
+    texts: list[str | None], session_dir: Path, *, given: list[object]
+) -> list[Path]:
+    """Existing files and folders the texts name outside the session folder.
+
+    The agent reads only its session's own folder. Paths the session was given
+    as its data (`given`: the CSV, its lookup tables, ...) are left out: the
+    session holds a copy of each.
+    """
+    inside = Path(session_dir).resolve()
+    skip = {Path(str(g)).expanduser().resolve() for g in given if g}
+    found: list[Path] = []
+    for text in texts:
+        for match in _PATH.finditer(text or ""):
+            raw = (match.group(1) or match.group(2)).rstrip(".:!?")
+            try:
+                path = Path(raw).expanduser().resolve()
+                exists = path.exists()
+            except (OSError, RuntimeError):
+                continue
+            if (
+                not exists
+                or path == Path(path.anchor)
+                or path.is_relative_to(inside)
+                or path in skip
+                or path in found
+            ):
+                continue
+            found.append(path)
+    return found
+
+
+def _table_name(path: Path) -> str:
+    """A lookup table name for a CSV: its file name made an identifier."""
+    name = re.sub(r"\W+", "_", path.stem).strip("_").lower()
+    return name if name.isidentifier() and name != "train" else "reference"
+
+
+def _path_warnings(
+    texts: list[str | None],
+    session_dir: Path,
+    *,
+    given: list[object],
+    phase: str,
+    tables: dict[str, str] | None = None,
+) -> list[str]:
+    """What to tell the user about each path in `texts` the agent cannot read.
+
+    `phase` is `start` (the session has just started from `texts`) or `later`
+    (a steer or a note of a session that has started already): a session takes
+    lookup tables only when it starts.
+    """
+    warnings = []
+    names = set(tables or {})
+    for path in _paths_out_of_reach(texts, session_dir, given=given):
+        if path.is_dir():
+            how = (
+                "the CSVs in it the agent needs as lookup tables (`tables`, CLI "
+                "`--table NAME=PATH`)"
+            )
+        elif path.suffix.lower() == ".csv":
+            name = _table_name(path)
+            if name in names:
+                name = f"{name}_2"
+            how = (
+                f'it as a lookup table (`tables`: {{"{name}": "{path}"}}, CLI '
+                f"`--table {name}={path}`), with the column it joins on in "
+                "`table_keys` if it joins to the rows"
+            )
+        else:
+            where = "the context or a steer" if phase == "start" else "a steer"
+            warnings.append(
+                f"The agent cannot read {path}: it reads only files in its session "
+                f"folder. To use it, put what the agent needs from it in {where}."
+            )
+            continue
+        todo = (
+            f"stop this session and start one with {how}"
+            if phase == "start"
+            else f"a session takes lookup tables only when it starts: start a "
+            f"new session with {how}"
+        )
+        warnings.append(
+            f"The agent cannot read {path}: it reads only files in its session "
+            f"folder. To use it, {todo}."
+        )
+    return warnings
+
+
+def _session_path_warnings(
+    texts: list[str | None], info: sessions.SessionInfo
+) -> list[str]:
+    """`_path_warnings` for texts sent to a session that has started."""
+    if not any(texts):
+        return []
+    data = sessions.read_meta(info.session_dir).get("data") or {}
+    given = [data.get("csv"), *(data.get("tables") or {}).values()]
+    given.append(data.get("test_set"))
+    return _path_warnings(
+        texts,
+        Path(info.session_dir),
+        given=given,
+        phase="later",
+        tables=data.get("tables"),
+    )
 
 
 def _noted(reason: str | None) -> str:
@@ -592,7 +740,8 @@ def continue_fit(
     had left, a finished one runs 5 more, and one whose final model failed after
     the whole budget scored is rebuilt from its experiments, with no new one.
     `model` and `effort` change the agent's from this round on; None keeps the
-    session's.
+    session's. `warnings` names the files and folders the notes point to outside
+    the session folder, which the agent cannot read.
     """
     if iterations is not None and (not isinstance(iterations, int) or iterations < 1):
         raise ValueError(f"iterations must be at least 1, not {iterations!r}")
@@ -627,6 +776,9 @@ def continue_fit(
         if event.get("model"):
             effort = event.get("effort")
             text += f" The agent runs on {event['model']}, effort {effort}."
+    warnings = _session_path_warnings(notes or [], info)
+    if warnings:
+        text += " " + " ".join(warnings)
     return {
         "session_id": info.session_id,
         "state": "fitting",
@@ -638,6 +790,7 @@ def continue_fit(
         # Not `model`: elsewhere that is the fitted model's file.
         "agent_model": event.get("model"),
         "agent_effort": event.get("effort"),
+        "warnings": warnings,
         "text": text,
     }
 

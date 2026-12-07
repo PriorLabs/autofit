@@ -155,14 +155,23 @@ def _table(text: str) -> tuple[str, str]:
     return name, path
 
 
-def _tables(pairs: list[tuple[str, str]] | None) -> dict[str, str] | None:
-    """The `--table` options by name; a name given twice is an error."""
+def _table_key(text: str) -> tuple[str, str]:
+    name, sep, column = text.partition("=")
+    if not sep or not name or not column:
+        raise argparse.ArgumentTypeError("NAME=COLUMN, such as orders=customer_id")
+    return name, column
+
+
+def _tables(
+    pairs: list[tuple[str, str]] | None, option: str = "--table"
+) -> dict[str, str] | None:
+    """The `--table` or `--table-key` options by name; a name twice is an error."""
     if not pairs:
         return None
     names = [name for name, _ in pairs]
     twice = sorted({n for n in names if names.count(n) > 1})
     if twice:
-        raise ValueError(f"--table {', '.join(twice)} given more than once")
+        raise ValueError(f"{option} {', '.join(twice)} given more than once")
     return dict(pairs)
 
 
@@ -226,6 +235,7 @@ def _run(args: argparse.Namespace) -> dict | list:
             drop_columns=args.drop,
             scripts=args.script,
             tables=_tables(args.table),
+            table_keys=_tables(args.table_key, "--table-key"),
             test_set=args.test_set,
             session_root=root,
         )
@@ -795,9 +805,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_tables(
         start,
-        "a lookup table the rows join to, such as orders=orders.csv; the name "
-        "is a Python identifier, not train, a keyword or a builtin; repeat for "
-        "more",
+        "an extra CSV for the agent, which reads no other file: rows that join "
+        "to the main rows by a key (orders=orders.csv) or reference rows with no "
+        "key; the name is a Python identifier, not train, a keyword or a "
+        "builtin; repeat for more",
+    )
+    start.add_argument(
+        "--table-key",
+        action="append",
+        type=_table_key,
+        metavar="NAME=COLUMN",
+        help="the column a --table joins to the rows on, such as "
+        "orders=customer_id; a table without one is reference rows, used whole; "
+        "repeat for more",
     )
     start.add_argument(
         "--script",

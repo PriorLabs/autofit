@@ -158,6 +158,20 @@ that need pandas (duplicates, ids, column kinds), use Autofit's own Python,
 `autofit-python` (on PATH next to `autofit`): the system Python may not have
 pandas. With several tables, look at each of them ("Lookup tables" below).
 
+Autofit's agent reads only the files of its own session folder. When the user's
+words point it at a file (the request, their notes, a `competition-notes.md`),
+bring the file in yourself, without asking, and show it in the summary:
+
+- a CSV: a lookup table ("Lookup tables" below), named after its file, with its
+  key or as reference rows. The `context` names it by that name, never by its
+  path;
+- a Parquet or Excel file: a CSV copy next to it (`<name>.csv`; never overwrite
+  a file), then the same;
+- any other file (a data dictionary, a write-up): read it and put what the
+  agent needs from it in the `context`.
+
+Leave no path in the `context`: the agent cannot open it.
+
 Ask the setup questions below before every new session. Skip them only when the
 user said so in this conversation ("go", "just run it", "use the defaults"); then
 take the defaults and go straight to the summary ("Confirm before you start"),
@@ -608,18 +622,28 @@ Say it at the Budget question, in the question and its options' descriptions
 ### Lookup tables
 
 When the user gives several tables, one is the main table: one row per
-prediction, with the target. The others are lookup tables whose rows join to it
-by a key, often several rows per key (each customer's orders, each patient's
-visits). Pass them as `tables` (CLI: `--table orders=orders.csv`); do not join
-them into one CSV yourself. Autofit's agent writes the join and the features
-built from it (counts, sums, the latest value), and they run inside each fold.
-The baseline is plain TabPFN on the main table alone.
+prediction, with the target. The others are lookup tables, of two kinds:
+
+- rows that join to it by a key, often several rows per key (each customer's
+  orders, each patient's visits);
+- reference rows with no key: rows of another dataset, such as the original
+  dataset a synthetic table was made from, or a table of rates by region.
+
+Pass them as `tables` (CLI: `--table orders=orders.csv`) and the key of each
+keyed table as `table_keys` (CLI: `--table-key orders=customer_id`); do not join
+them into one CSV yourself. A keyed table reaches the agent's steps with only
+the rows of the entities they transform, so a fold never learns from its
+validation rows' records; a reference table reaches them whole. Autofit's agent
+writes the join and the features built from it (counts, sums, the latest value,
+rates learned from reference rows), and they run inside each fold. The baseline
+is plain TabPFN on the main table alone.
 
 - Look at each table as at the main one: header, a few rows, row count. Find the
-  key it shares with the main table and count rows per key. Ask "How does
+  key it shares with the main table and count rows per key; a table with the
+  main table's columns and no key to it holds reference rows. Ask "How does
   `<table>` relate to the rows?" only when the columns do not show it, in the
   task step, with your reading first ("Several rows per `customer_id`
-  (Recommended)").
+  (Recommended)"); "Reference rows, no key: used whole" is one of the options.
 - The key in the main table is often unique per row. Do not drop it (the agent
   needs it to join) and do not ask about it as an id. Say in `context` that it is
   the key to the lookup tables, not a feature.
@@ -641,8 +665,9 @@ The baseline is plain TabPFN on the main table alone.
   is one (`orders`), else a short one (`order_items` for `order-items.csv`). Not
   `train`, a keyword or a builtin (`list`), nor a name the agent's script uses
   (`pd`, `evaluate`); a refused start names the rule.
-- Folds come from the main table's rows, as above. Each fold reads the whole of
-  every lookup table.
+- Folds come from the main table's rows, as above. In each fold a keyed table
+  gives the steps only the rows of their own keys; a reference table is read
+  whole.
 - The lookup tables stay on the user's computer: TabPFN receives each row of the
   main table with the columns the agent built from them.
 
@@ -688,8 +713,9 @@ answer, your default, an earlier session, a competition page):
 
 - the data file, its rows and columns, and any copy you wrote (`fold`, dedup);
   constant columns, if any, named as having no effect;
-- each lookup table: its name, file and rows, how it joins (key, rows per key),
-  and any copy you wrote (`_known`);
+- each lookup table: its name, file and rows, how it joins (key, rows per key)
+  or that it is reference rows used whole, and any copy you wrote (`_known`, a
+  CSV of a Parquet or Excel file);
 - the target and the task;
 - the metric, and its post-processing step when there is one;
 - how experiments are scored (folds, repeats or one fold, entity or time folds),
@@ -759,14 +785,19 @@ the cross-validation
 settings, and `context`: a few sentences that say what a row is, the metric and
 which way is better (a metric file's name alone tells the agent little), and
 everything the user told you in step 1, including how the folds were built and
-how each lookup table joins (its key, and what one of its rows is). Pass the
-lookup tables as `tables`, names to absolute paths. Add `max_iterations` if they chose a
+what each lookup table is (what one of its rows is; for reference rows, where
+they come from). Pass the lookup tables as `tables`, names to absolute paths,
+and the key of each keyed table in `table_keys`. Add `max_iterations` if they chose a
 budget, and `agent_model` or `effort` only if the user asked for them. If they chose the approval
 rule, pass `approval=True` and right after `set_approval` with that `rule`. If
 they want to review experiments, pass `approval=True`:
 then only the baseline (plain TabPFN, the reference) runs on its own, and every
 experiment after it waits for their decision. Tell them so. `set_approval` turns
 review on or off later in a running session.
+
+When `start_session` returns `warnings`, the `context` names a file the agent
+cannot read. Tell the user at once, before anything else, and offer what the
+warning says: stop the session and start again with the file as a lookup table.
 
 Then say in one line where it runs: Autofit's agent runs on their computer, in a
 Claude Code of its own, and every experiment's model is fit and scored through
@@ -984,7 +1015,9 @@ message that is meant for Autofit's agent as steering, and pass it on.
 Pass the user's words on faithfully; do not add ideas of your own unless they
 ask you for suggestions. When a tool answers that it could not act now (the agent
 has finished, the session is retraining), tell the user what happened instead
-(for example: saved as a note for the next round).
+(for example: saved as a note for the next round). When `steer_session` or
+`continue_session` returns `warnings`, the message names a file the agent cannot
+read: say so, and offer what the warning says.
 
 The agent answers each message in a sentence or two: whether it will act on it,
 or why not. `messages` in `session_status` (and in what `autofit wait` returns)
@@ -1168,7 +1201,7 @@ numbers from it as they are.
 
 | MCP tool | `autofit` command |
 | --- | --- |
-| `start_session` | `autofit start data.csv --target y --context "..." [--approval] [--max-iterations N] [--metric M \| --metric-file FILE] [--postprocess cut_points\|temperature\|threshold] [--cv-folds N] [--cv-repeats N\|auto] [--single-fold] [--drop COLUMN]... [--table NAME=PATH]... [--script PATH]... [--audience beginner]` |
+| `start_session` | `autofit start data.csv --target y --context "..." [--approval] [--max-iterations N] [--metric M \| --metric-file FILE] [--postprocess cut_points\|temperature\|threshold] [--cv-folds N] [--cv-repeats N\|auto] [--single-fold] [--drop COLUMN]... [--table NAME=PATH]... [--table-key NAME=COLUMN]... [--script PATH]... [--audience beginner]` |
 | `session_status` | `autofit status -s ID [--all]` |
 | `session_recap` | `autofit recap -s ID` |
 | `experiment_diff` | `autofit diff -s ID 7` |

@@ -259,6 +259,20 @@ def load_tables(tables: object) -> dict[str, pd.DataFrame]:
     return {name: pd.read_csv(path) for name, path in tables.items()}
 
 
+def check_table_keys(
+    X: pd.DataFrame, tables: dict[str, pd.DataFrame], keys: object
+) -> None:
+    """Refuse join keys that are not a column of the main table and their table."""
+    from autofit.core.prompt import check_table_keys as check
+
+    if keys is not None and not (
+        isinstance(keys, dict)
+        and all(isinstance(n, str) and isinstance(k, str) for n, k in keys.items())
+    ):
+        raise ValueError(f"table_keys must map table names to columns, not {keys!r}")
+    check(X, tables, keys)
+
+
 def socket_path(session_dir: Path) -> Path:
     """The host's socket: in the session dir, unless that path is too long.
 
@@ -1441,6 +1455,7 @@ class Host:
         # data file; they go into the CV key instead.
         dataset = fingerprint.dataset(X, y, target=target, source=source)
         X = X.drop(columns=drop)
+        check_table_keys(X, tables, source.get("table_keys"))
         unlabeled = load_test_set(source.get("test_set"), X, target=target)
         config = dict(cmd.get("config") or {})
         # By their ids, so status, the sidebar and later rounds name what runs.
@@ -1541,6 +1556,7 @@ class Host:
         af = Autofit(
             **{**config, "report_model": None},
             working_dir=str(self.work_dir),
+            table_keys=source.get("table_keys"),
             report_path=self.report,
             report_labels=self._report_labels(),
         )
@@ -1653,6 +1669,7 @@ class Host:
             **{**config, "report_model": None},
             working_dir=str(self.work_dir),
             continue_from=str(self.work_dir),
+            table_keys=self.source.get("table_keys"),
             report_path=self._report_html(),
             report_labels=self._report_labels(),
         )

@@ -253,20 +253,25 @@ def test__start_predict_and_score__tables__passed_on(
 ) -> None:
     from autofit.session import control
 
-    seen: dict = {}
+    calls: dict = {}
     for name in ("start", "predict", "score"):
         monkeypatch.setattr(
-            control,
-            name,
-            lambda *a, _name=name, **kw: seen.update({_name: kw["tables"]}) or {},
+            control, name, lambda *a, _name=name, **kw: calls.update({_name: kw}) or {}
         )
     tables = {"orders": "/data/orders.csv"}
 
-    mcp_server.start_session("/data/customers.csv", "churn", tables=tables)
+    mcp_server.start_session(
+        "/data/customers.csv",
+        "churn",
+        tables=tables,
+        table_keys={"orders": "customer_id"},
+    )
     mcp_server.predict("abc123", "/data/new.csv", tables=tables)
     mcp_server.score_session("abc123", "/data/test.csv")
 
+    seen = {name: kw["tables"] for name, kw in calls.items()}
     assert seen == {"start": tables, "predict": tables, "score": None}
+    assert calls["start"]["table_keys"] == {"orders": "customer_id"}
 
 
 @pytest.mark.parametrize(("threshold", "background"), [(1, True), (10**9, False)])
