@@ -280,6 +280,15 @@ def start_session(
             "noisier; the ensemble sees that fold only."
         ),
     ] = False,
+    fold_order: Annotated[
+        Literal["any", "time"] | None,
+        Field(
+            description="With a `fold` column: any (null), each fold trains on all "
+            "other rows; time, the values are periods in time order and each "
+            "fold trains only on the earlier folds and the negative rows (a "
+            "backtest that never trains on the future)."
+        ),
+    ] = None,
     test_set: Annotated[
         str | None,
         Field(
@@ -343,6 +352,7 @@ def start_session(
             "n_splits": cv_folds,
             "n_repeats": cv_repeats,
             "single_fold": single_fold or None,
+            "fold_order": fold_order,
             "timeout": experiment_timeout_s,
         }.items()
         if v is not None

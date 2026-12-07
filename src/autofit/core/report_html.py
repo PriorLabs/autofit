@@ -503,7 +503,9 @@ def _band(facts: dict) -> str:
             f'<div style="font-size:14px">{e(note)}</div></div>'
         )
     metric, cv = facts["metric"], facts.get("cv") or {}
-    if cv.get("single_fold"):
+    if cv.get("fold_order") == "time":
+        how = "on folds in time order, each trained only on earlier rows"
+    elif cv.get("single_fold"):
         how = "on one held-out fold of the training data"
     elif cv.get("n_splits"):
         repeats = cv.get("n_repeats") or 1

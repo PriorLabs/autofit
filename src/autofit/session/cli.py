@@ -135,6 +135,7 @@ def _fit_config(args: argparse.Namespace) -> dict:
             "n_splits": args.cv_folds,
             "n_repeats": args.cv_repeats,
             "single_fold": args.single_fold or None,
+            "fold_order": args.fold_order,
             "timeout": args.experiment_timeout,
         }.items()
         if v is not None
@@ -832,6 +833,14 @@ def _parser() -> argparse.ArgumentParser:
         "--single-fold",
         action="store_true",
         help="score every experiment on the first fold only: faster, noisier",
+    )
+    start.add_argument(
+        "--fold-order",
+        choices=["any", "time"],
+        help="with a `fold` column: any (default), each fold trains on all other "
+        "rows; time, the values are periods in time order and each fold trains "
+        "only on the earlier folds and the negative rows (a backtest that never "
+        "trains on the future)",
     )
     start.add_argument(
         "--test-set",

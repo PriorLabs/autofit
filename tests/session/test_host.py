@@ -1351,6 +1351,35 @@ def test__check_data__predefined_folds__their_count_not_n_splits(
         check_data(two.drop(columns="fold"), y, {"task": "regression"})
 
 
+def test__check_data__folds_in_time_order__the_earliest_needs_rows_before_it() -> None:
+    import pandas as pd
+
+    from autofit.session.host import check_data
+
+    y = pd.Series([0.1 * i for i in range(12)])
+    years = pd.DataFrame({"x": range(12), "fold": [-1] * 4 + [0] * 4 + [1] * 4})
+    config = {"task": "regression", "fold_order": "time"}
+
+    check_data(years, y, config)
+    with pytest.raises(ValueError, match="the earliest fold has none"):
+        check_data(years.assign(fold=[0] * 6 + [1] * 6), y, config)
+    with pytest.raises(ValueError, match="needs a `fold` column"):
+        check_data(years.drop(columns="fold"), y, config)
+
+
+def test__check_data__folds_in_time_order__every_class_before_the_first() -> None:
+    import pandas as pd
+
+    from autofit.session.host import check_data
+
+    years = pd.DataFrame({"x": range(12), "fold": [-1] * 4 + [0] * 4 + [1] * 4})
+    config = {"task": "classification", "fold_order": "time"}
+
+    check_data(years, pd.Series(["a", "b"] * 6), config)
+    with pytest.raises(ValueError, match="earliest fold have no 'c'"):
+        check_data(years, pd.Series(["a", "b"] * 4 + ["c", "a", "b", "c"]), config)
+
+
 def test__data_profile__mixed_frame__kinds_missing_and_classes(tmp_path: Path) -> None:
     import pandas as pd
 

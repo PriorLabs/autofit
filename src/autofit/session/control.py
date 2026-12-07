@@ -2264,6 +2264,9 @@ def _setup(meta: dict, progress: AutofitProgress) -> dict:
             "repeats_auto": auto,
             "single_fold": single,
             "fold_column": profile.get("fold_column"),
+            "fold_order": (cv.get("fold_order") or "any")
+            if profile.get("fold_column")
+            else None,
         },
         "rows": profile.get("rows"),
         "features": profile.get("features"),

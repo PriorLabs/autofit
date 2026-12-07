@@ -325,9 +325,17 @@ def test__start__cv_options__into_the_fit_config() -> None:
         ["start", "x.csv", "--target", "y", "--cv-folds", "5", "--cv-repeats", "auto"]
     )
     single = _parser().parse_args(["start", "x.csv", "--target", "y", "--single-fold"])
+    timed = _parser().parse_args(
+        ["start", "x.csv", "--target", "y", "--fold-order", "time"]
+    )
 
     assert _fit_config(args) == {"n_splits": 5, "n_repeats": "auto"}
     assert _fit_config(single) == {"single_fold": True}
+    assert _fit_config(timed) == {"fold_order": "time"}
+    with pytest.raises(SystemExit):
+        _parser().parse_args(
+            ["start", "x.csv", "--target", "y", "--fold-order", "later"]
+        )
     with pytest.raises(SystemExit):
         _parser().parse_args(["start", "x.csv", "--target", "y", "--cv-folds", "1"])
 

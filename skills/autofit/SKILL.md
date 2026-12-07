@@ -512,7 +512,7 @@ defaults.
 | --- | --- |
 | Independent rows | "8 folds, once (Recommended)"; under 30,000 rows only: "8 folds, repeated <n> times with new shuffles", with <n> the repeats `auto` gives this table (5 under 2,500 rows, 3 under 10,000, 2 under 30,000), passed as `cv_repeats: "auto"` (steadier scores, so a gain is less likely to be noise, but each repeat takes about as much time and TabPFN tokens again); "One fold only (fastest, an eighth of the TabPFN tokens, noisiest; the ensemble sees that fold only)" |
 | Per entity, or a `fold` column | "All folds (Recommended)"; "The first fold only (fastest, the TabPFN tokens of one fold, noisiest)". No repeats: predefined folds are the same every time, so Autofit runs them once |
-| Ordered in time | no question: the time holdout is one fold |
+| Ordered in time | "The latest rows (Recommended: one fold, fastest, noisiest)"; when the rows span several years or seasons, also "Several periods, each predicted from the rows before it (steadier: one unusual period does not decide alone; each period costs a fold)" |
 
 Each fold is one TabPFN prediction, so the tokens grow with every fold and
 repeat. On a small table the folds run at the same time, so more of them add
@@ -539,6 +539,10 @@ Independent rows: pass `cv_folds`, `cv_repeats` (a number or `"auto"`) or
   period the user names) fold `0` and every earlier row `-1`: one validation
   fold, so the scores are noisier; say so once, at setup, not in updates or the
   report. Count the rows before you name a period or a share in a question.
+- Several periods in time order: number the periods `0, 1, 2, ...` from the
+  earliest validated one (a year, a season) and give every row before them `-1`,
+  then pass `fold_order: "time"` (CLI: `--fold-order time`): each period is
+  predicted by a model trained only on the rows before it, never on later ones.
 - Write the copy next to the original as `<name>_folds.csv`, never change the
   user's file, and tell them its name and how many rows each fold has. If that
   file exists, write `<name>_folds_2.csv` (or the next free number); never

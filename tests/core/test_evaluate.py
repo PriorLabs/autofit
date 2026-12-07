@@ -762,6 +762,88 @@ def test__predefined_fold_splits__negative_values__train_only() -> None:
     assert all({2, 5} <= set(train.tolist()) for train, _ in splits)
 
 
+def test__predefined_fold_splits__time_order__each_fold_trains_on_earlier_rows() -> (
+    None
+):
+    splits = list(
+        _predefined_fold_splits(np.array([-1, -1, 0, 0, 1, 1, 2]), time_order=True)
+    )
+
+    assert [val.tolist() for _, val in splits] == [[2, 3], [4, 5], [6]]
+    assert [train.tolist() for train, _ in splits] == [
+        [0, 1],
+        [0, 1, 2, 3],
+        [0, 1, 2, 3, 4, 5],
+    ]
+
+
+def test__predefined_fold_splits__time_order_no_earlier_rows__refused() -> None:
+    with pytest.raises(ValueError, match="no earlier rows to train on"):
+        list(_predefined_fold_splits(np.array([0, 0, 1, 1]), time_order=True))
+
+
+def test__predefined_fold_splits__time_order_class_missing_early__refused() -> None:
+    folds = np.array([-1, -1, 0, 0, 1, 1])
+
+    with pytest.raises(ValueError, match="trains on no row of class 2"):
+        list(
+            _predefined_fold_splits(
+                folds, time_order=True, y=np.array([0, 1, 0, 1, 2, 0])
+            )
+        )
+    splits = _predefined_fold_splits(
+        np.array([-1, -1, -1, 0, 0, 1, 1]),
+        time_order=True,
+        y=np.array([0, 1, 2, 0, 1, 2, 0]),
+    )
+    assert len(list(splits)) == 2
+
+
+class _LatestRowClassifier(_StubClassifier):
+    """Notes the latest row (`a`) each fit trains on."""
+
+    latest: list[int] = []
+
+    def fit(self, X: object, y: object) -> "_StubClassifier":
+        _LatestRowClassifier.latest.append(int(pd.DataFrame(X)["a"].max()))
+        return super().fit(X, y)
+
+
+@pytest.mark.parametrize(("fold_order", "latest"), [("time", 15), ("any", 23)])
+def test__evaluate__fold_order__time_never_trains_on_later_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fold_order: str, latest: int
+) -> None:
+    monkeypatch.setattr(
+        evaluate_mod, "allowed_model_classes", lambda: (_LatestRowClassifier,)
+    )
+    monkeypatch.setattr(evaluate_mod.server_cv, "enabled", lambda: False)
+    cv = {"single_fold": False} | (
+        {"fold_order": "time"} if fold_order == "time" else {}
+    )
+    (tmp_path / "_cv_config.json").write_text(json.dumps(cv))
+    X = pd.DataFrame({"a": range(24), "fold": [-1] * 8 + [0] * 8 + [1] * 8})
+    y = pd.Series([0, 1] * 12, name="target")
+    exp_dir = tmp_path / "001_test"
+    exp_dir.mkdir()
+    _LatestRowClassifier.latest = []
+
+    record = evaluate(
+        Pipeline([("model", _LatestRowClassifier())]),
+        X=X,
+        y=y,
+        task="classification",
+        metric="roc_auc",
+        experiment_name="test",
+        experiment_dir=str(exp_dir),
+    )
+
+    assert record["status"] == "success"
+    # Fold 0 (rows 8-15) trains on rows 0-7 in time order, fold 1 on rows 0-15;
+    # in any order fold 0 also trains on the later fold 1 (rows 16-23).
+    assert max(_LatestRowClassifier.latest) == latest
+    assert 7 in _LatestRowClassifier.latest or fold_order == "any"
+
+
 @pytest.mark.parametrize(
     ("n_cells", "cap", "expected"),
     [

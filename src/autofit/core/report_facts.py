@@ -544,6 +544,7 @@ def build_facts(
             "n_splits": cv.get("n_splits"),
             "n_repeats": cv.get("n_repeats"),
             "single_fold": bool(cv.get("single_fold")),
+            "fold_order": cv.get("fold_order") or "any",
         },
         "context": context,
         "rows": rows,

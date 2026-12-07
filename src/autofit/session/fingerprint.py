@@ -129,6 +129,8 @@ def cv_key(
     else:
         values = pd.Series(np.asarray(folds))
         settings["single_fold"] = bool(config.get("single_fold"))
+        if config.get("fold_order") == "time":
+            settings["fold_order"] = "time"
         settings["folds"] = hashlib.sha256(
             pd.util.hash_pandas_object(values, index=False).to_numpy().tobytes()
         ).hexdigest()

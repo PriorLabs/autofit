@@ -285,7 +285,7 @@ def setup_line(meta: dict) -> str:
             f"first of {folds} predefined folds"
             if config.get("single_fold")
             else f"{folds} predefined folds"
-        )
+        ) + (" in time order" if config.get("fold_order") == "time" else "")
     elif config.get("single_fold"):
         cv = "single split"
     else:

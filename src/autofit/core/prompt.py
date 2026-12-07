@@ -527,6 +527,7 @@ def setup_working_directory(
     single_fold: bool = False,
     n_repeats: int | str = 1,
     n_splits: int = 8,
+    fold_order: str = "any",
     timeout: int = 1800,
     context: str | None = None,
     custom_metric_path: str | None = None,
@@ -543,6 +544,9 @@ def setup_working_directory(
     `test_set`: the session has a fixed test set, so the steps' `fit()` may also
     read the rows to predict (`unlabeled_rows`): each fold's validation rows in
     cross-validation, the test set in the final model.
+
+    `fold_order`: `"time"` when the `fold` column's values are periods in time
+    order: each fold trains only on the earlier folds and the negative rows.
 
     Returns (session_dir, baseline_score).
     """
@@ -610,6 +614,8 @@ def setup_working_directory(
     }
     if test_set:
         cv_config["test_set"] = True
+    if predefined and fold_order == "time":
+        cv_config["fold_order"] = "time"
     cv_args = f"    single_fold={single_fold},\n" + (
         "    # The folds come from the data's `fold` column."
         if predefined
@@ -916,6 +922,14 @@ def setup_working_directory(
             "and any negative value (e.g. `-1`) is pinned to train. The column is "
             "auto-dropped before fitting, so do not reference it as a feature.\n"
         )
+        if fold_order == "time":
+            fold_section += (
+                "The folds are periods in time order: each fold is predicted by a "
+                "model trained only on the earlier folds and the negative rows, "
+                "never on later rows, as the final model will predict rows that "
+                "come after all of them. Every fold's score counts, the early ones "
+                "with less history to learn from.\n"
+            )
 
     custom_metric_section = ""
     if custom_metric_info:

@@ -277,6 +277,10 @@ class Autofit(BaseEstimator):
             `single_fold=True`.
         single_fold: If True, score a single fold for faster iteration
             (default: False).
+        fold_order: How the folds of a `fold` column train: `"any"` (default),
+            each fold on all other rows; `"time"`, the fold values are periods
+            in time order and each fold trains only on the earlier folds and the
+            negative rows. Only with a `fold` column.
         shuffle: If True, shuffle the training data before fitting and
             predicting, against leakage through the row order (default: False).
         random_state: Seed for `shuffle` (default: 42). The cross-validation
@@ -320,6 +324,7 @@ class Autofit(BaseEstimator):
         n_repeats: int | str = 1,
         n_splits: int = 8,
         single_fold: bool = False,
+        fold_order: str = "any",
         shuffle: bool = False,
         random_state: int = 42,
         effort: str = DEFAULT_EFFORT,
@@ -346,6 +351,9 @@ class Autofit(BaseEstimator):
         self.n_repeats = n_repeats
         self.n_splits = n_splits
         self.single_fold = single_fold
+        if fold_order not in ("any", "time"):
+            raise ValueError(f"fold_order must be 'any' or 'time', not {fold_order!r}")
+        self.fold_order = fold_order
         self.shuffle = shuffle
         self.random_state = random_state
         self.effort = effort
@@ -697,6 +705,7 @@ class Autofit(BaseEstimator):
                 single_fold=self.single_fold,
                 n_repeats=self.n_repeats,
                 n_splits=self.n_splits,
+                fold_order=self.fold_order,
                 timeout=self.timeout,
                 context=context,
                 custom_metric_path=custom_metric_path,
