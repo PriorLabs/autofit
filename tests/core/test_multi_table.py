@@ -53,7 +53,7 @@ class TestExtraTablesTransformer:
                 return X
 
         lookup = pd.DataFrame({"id": [1], "v": [2]})
-        t = Passthrough(extra_tables={"lookup": lookup})
+        t = Passthrough(extra_tables={"lookup": lookup}, join_keys={})
         cloned = clone(t)
         # clone() recreates from get_params — extra_tables should survive
         assert "lookup" in cloned.extra_tables
@@ -96,7 +96,7 @@ class TestExtraTablesTransformer:
             ) -> pd.DataFrame:
                 return X
 
-        t = Noop(extra_tables={"a": pd.DataFrame({"x": [1]})})
+        t = Noop(extra_tables={"a": pd.DataFrame({"x": [1]})}, join_keys={})
         new_tables = {"a": pd.DataFrame({"x": [2, 3]})}
         t.update_tables(new_tables)
         assert len(t.extra_tables["a"]) == 2
@@ -135,7 +135,7 @@ class TestExtraTablesTransformer:
         primary = pd.DataFrame({"age": [30, 40], "ID": [1, 2]})
         original = pd.DataFrame({"age": [30, 50, 60], "ID": [1, 2, 3]})
 
-        t = Peek(extra_tables={"original": original})
+        t = Peek(extra_tables={"original": original}, join_keys={})
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             t.fit(primary)
@@ -167,7 +167,7 @@ class TestExtraTablesTransformer:
             }
         )
 
-        t = RoleRate(extra_tables={"original": original}).fit(X)
+        t = RoleRate(extra_tables={"original": original}, join_keys={}).fit(X)
         whole = t.transform(X)
         halves = pd.concat([t.transform(X.iloc[:20]), t.transform(X.iloc[20:])])
 
@@ -188,6 +188,9 @@ class TestExtraTablesTransformer:
         t = Noop(extra_tables={"orders": orders}, join_keys={"orders": "customer"})
         with pytest.raises(KeyError, match="not a column of table 'orders'"):
             t.fit(primary)
+        # Left out, the keys fail at once rather than pass a keyed table whole.
+        with pytest.raises(TypeError, match="join_keys"):
+            Noop(extra_tables={"orders": orders})
 
     def test_none_extra_tables(self) -> None:
         """extra_tables=None should behave like an empty dict."""
@@ -199,7 +202,7 @@ class TestExtraTablesTransformer:
             ) -> pd.DataFrame:
                 return X
 
-        t = Noop()
+        t = Noop(join_keys=None)
         primary = pd.DataFrame({"a": [1, 2]})
         t.fit(primary)
         result = t.transform(primary)

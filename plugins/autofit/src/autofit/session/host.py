@@ -259,20 +259,6 @@ def load_tables(tables: object) -> dict[str, pd.DataFrame]:
     return {name: pd.read_csv(path) for name, path in tables.items()}
 
 
-def check_table_keys(
-    X: pd.DataFrame, tables: dict[str, pd.DataFrame], keys: object
-) -> None:
-    """Refuse join keys that are not a column of the main table and their table."""
-    from autofit.core.prompt import check_table_keys as check
-
-    if keys is not None and not (
-        isinstance(keys, dict)
-        and all(isinstance(n, str) and isinstance(k, str) for n, k in keys.items())
-    ):
-        raise ValueError(f"table_keys must map table names to columns, not {keys!r}")
-    check(X, tables, keys)
-
-
 def socket_path(session_dir: Path) -> Path:
     """The host's socket: in the session dir, unless that path is too long.
 
@@ -1443,6 +1429,7 @@ class Host:
         from autofit.core import Autofit
         from autofit.core.agent import effort_level, model_id
         from autofit.core.evaluate import load_custom_metric
+        from autofit.core.prompt import check_table_keys
 
         source = dict(cmd["data"])
         X, y = load_data(source)

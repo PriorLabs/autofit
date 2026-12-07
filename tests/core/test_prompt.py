@@ -119,6 +119,12 @@ def test__check_table_keys__key_missing_or_table_unknown__refused() -> None:
         )
     with pytest.raises(ValueError, match="'events', which is not a lookup table"):
         prompt.check_table_keys(X, tables, {"events": "customer"})
+    with pytest.raises(ValueError, match="no value in the table is one of the main"):
+        prompt.check_table_keys(
+            X, {"orders": pd.DataFrame({"customer": ["1"]})}, {"orders": "customer"}
+        )
+    with pytest.raises(ValueError, match="must map table names to columns"):
+        prompt.check_table_keys(X, tables, ["customer"])
 
 
 @pytest.mark.parametrize(

@@ -557,49 +557,58 @@ def steer(
     }
 
 
-# A path the user wrote: `/...` or `~/...`, not part of a word (`and/or`, `km/h`);
-# in quotes or backticks it may hold spaces.
+# A path the user wrote, not part of a word (`and/or`, `km/h`): absolute (`/...`,
+# `~/...`) or relative with a folder in it (`./ref.csv`, `data/ref.csv`); in quotes
+# or backticks it may hold spaces. A bare file name is left out: the agent's folder
+# has files of its own by such names (`train.csv`).
+_STEM = r"(?:(?:~|\.{1,2})?/|[\w.-]+/)"
 _PATH = re.compile(
-    r"""[`'"](~?/[^`'"\n]+)[`'"]|(?<![\w.~/])(~?/[^\s'"`<>|;,()\[\]{}]+)"""
+    rf"""[`'"]({_STEM}[^`'"\n]+)[`'"]"""
+    rf"""|(?<![\w.~/])({_STEM}[^\s'"`<>|;,()\[\]{{}}]+)"""
 )
 
 
 def _paths_out_of_reach(
     texts: list[str | None], session_dir: Path, *, given: list[object]
 ) -> list[Path]:
-    """Existing files and folders the texts name outside the session folder.
+    """Existing files and folders the texts name that the agent cannot read.
 
-    The agent reads only its session's own folder. Paths the session was given
-    as its data (`given`: the CSV, its lookup tables, ...) are left out: the
-    session holds a copy of each.
+    The agent reads only its session's `work` folder. A relative path is read
+    from the caller's folder (`$CLAUDE_PROJECT_DIR`, else the current one). Paths
+    the session was given as its data (`given`: the CSV, its lookup tables, ...)
+    are left out: the session holds a copy of each.
     """
-    inside = Path(session_dir).resolve()
+    inside = (Path(session_dir) / "work").resolve()
+    base = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd())
     skip = {Path(str(g)).expanduser().resolve() for g in given if g}
-    found: list[Path] = []
+    found: dict[Path, None] = {}
     for text in texts:
         for match in _PATH.finditer(text or ""):
             raw = (match.group(1) or match.group(2)).rstrip(".:!?")
             try:
-                path = Path(raw).expanduser().resolve()
+                path = (base / Path(raw).expanduser()).resolve()
                 exists = path.exists()
             except (OSError, RuntimeError):
                 continue
-            if (
-                not exists
-                or path == Path(path.anchor)
-                or path.is_relative_to(inside)
-                or path in skip
-                or path in found
-            ):
-                continue
-            found.append(path)
-    return found
+            if exists and not path.is_relative_to(inside) and path not in skip:
+                found[path] = None
+    return list(found)
 
 
-def _table_name(path: Path) -> str:
-    """A lookup table name for a CSV: its file name made an identifier."""
-    name = re.sub(r"\W+", "_", path.stem).strip("_").lower()
-    return name if name.isidentifier() and name != "train" else "reference"
+def _table_name(path: Path, taken: set[str]) -> str:
+    """A lookup table name for a CSV that a start accepts: from its file name."""
+    from autofit.core.prompt import check_table_name
+
+    stem = re.sub(r"\W+", "_", path.stem).strip("_").lower()
+    for name in (stem, f"{stem}_table", "reference", "reference_2"):
+        if name in taken or name == sessions.MAIN_TABLE:
+            continue
+        try:
+            check_table_name(name)
+        except ValueError:
+            continue
+        return name
+    return "reference"
 
 
 def _path_warnings(
@@ -625,9 +634,8 @@ def _path_warnings(
                 "`--table NAME=PATH`)"
             )
         elif path.suffix.lower() == ".csv":
-            name = _table_name(path)
-            if name in names:
-                name = f"{name}_2"
+            name = _table_name(path, names)
+            names.add(name)
             how = (
                 f'it as a lookup table (`tables`: {{"{name}": "{path}"}}, CLI '
                 f"`--table {name}={path}`), with the column it joins on in "
@@ -740,8 +748,8 @@ def continue_fit(
     had left, a finished one runs 5 more, and one whose final model failed after
     the whole budget scored is rebuilt from its experiments, with no new one.
     `model` and `effort` change the agent's from this round on; None keeps the
-    session's. `warnings` names the files and folders the notes point to outside
-    the session folder, which the agent cannot read.
+    session's. `warnings` names the files and folders the notes point to that the
+    agent cannot read.
     """
     if iterations is not None and (not isinstance(iterations, int) or iterations < 1):
         raise ValueError(f"iterations must be at least 1, not {iterations!r}")
@@ -776,7 +784,8 @@ def continue_fit(
         if event.get("model"):
             effort = event.get("effort")
             text += f" The agent runs on {event['model']}, effort {effort}."
-    warnings = _session_path_warnings(notes or [], info)
+    # Every note the agent gets: the new ones and the steers saved for this round.
+    warnings = _session_path_warnings(sent, info)
     if warnings:
         text += " " + " ".join(warnings)
     return {

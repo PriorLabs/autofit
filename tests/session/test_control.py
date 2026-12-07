@@ -140,22 +140,32 @@ def test__steer__fitted_session_without_host__note_for_the_next_round(
         "with the column it joins on in `table_keys` if it joins to the rows."
     ]
     assert pointed["text"].endswith(pointed["warnings"][0])
+    # The saved steer reaches the agent with the next round: warned again.
+    again = control.continue_fit(sid, 1, session_root=root)
+    control.wait(sid, timeout_s=120, poll_s=0.2, every=0, session_root=root)
+    assert again["warnings"] == pointed["warnings"]
 
 
-def test__path_warnings__home_paths_quotes_and_folders(
+def test__path_warnings__home_relative_quoted_paths_and_folders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "project"))
     (tmp_path / "refs").mkdir()
     (tmp_path / "refs" / "train.csv").write_text("a\n1\n")
+    (tmp_path / "project" / "data").mkdir(parents=True)
+    (tmp_path / "project" / "data" / "list.csv").write_text("a\n1\n")
     session = tmp_path / "sessions" / "abc123"
     (session / "work").mkdir(parents=True)
+    (session / "host.log").write_text("")
 
     warnings = control._path_warnings(
         [
             "rows in ~/refs/train.csv.",
             "all of '~/refs' and (~/refs/train.csv)",
-            f"{session / 'work'} and /",
+            f"{session / 'work'} and/or km/h",
+            "more in ./data/list.csv and `data/list.csv`",
+            f"see {session / 'host.log'}",
         ],
         session,
         given=[],
@@ -163,9 +173,14 @@ def test__path_warnings__home_paths_quotes_and_folders(
     )
 
     folder, table = (tmp_path / "refs").resolve(), (tmp_path / "refs" / "train.csv")
-    assert len(warnings) == 2
+    listed = (tmp_path / "project" / "data" / "list.csv").resolve()
+    log = (session / "host.log").resolve()
+    assert len(warnings) == 4
     assert f"cannot read {table.resolve()}:" in warnings[0]
-    assert '"reference":' in warnings[0]  # `train` is the main table's name
+    # Names a start accepts: not the main table's, nor a builtin's.
+    assert '"train_table":' in warnings[0]
+    assert f"cannot read {listed}:" in warnings[2] and '"list_table":' in warnings[2]
+    assert f"cannot read {log}:" in warnings[3]  # the agent reads only work/
     assert warnings[1] == (
         f"The agent cannot read {folder}: it reads only files in its session "
         "folder. To use it, a session takes lookup tables only when it starts: "

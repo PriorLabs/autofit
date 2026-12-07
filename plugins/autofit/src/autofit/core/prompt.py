@@ -314,19 +314,33 @@ def check_table_name(name: str) -> None:
 
 
 def check_table_keys(
-    X: pd.DataFrame, tables: dict[str, pd.DataFrame], keys: dict[str, str] | None
+    X: pd.DataFrame, tables: dict[str, pd.DataFrame], keys: object
 ) -> None:
-    """Refuse a join key that is not a column of both the rows and its table."""
-    for name, key in (keys or {}).items():
+    """Refuse a join key that does not join the rows to its table.
+
+    It must be a column of both, and they must share a value: a key whose values
+    differ in kind (`1` and `"001"`) would leave the table empty in every fold.
+    """
+    if keys is None:
+        return
+    if not isinstance(keys, dict):
+        raise ValueError(f"table_keys must map table names to columns, not {keys!r}")
+    for name, key in keys.items():
         if name not in tables:
             raise ValueError(f"table_keys names {name!r}, which is not a lookup table")
         if not isinstance(key, str):
             raise ValueError(f"the join key of table {name!r} must be a column name")
-        for frame, what in ((X, "the main table"), (tables[name], f"table {name!r}")):
+        table = tables[name]
+        for frame, what in ((X, "the main table"), (table, f"table {name!r}")):
             if key not in frame.columns:
                 raise ValueError(
                     f"join key {key!r} of table {name!r} is not a column of {what}"
                 )
+        if len(table) and not table[key].isin(X[key]).any():
+            raise ValueError(
+                f"join key {key!r} of table {name!r}: no value in the table is one "
+                "of the main table's"
+            )
 
 
 def _model_call(model_name: str, kwargs: dict) -> str:

@@ -71,6 +71,13 @@ def test__prepare_data__integer_named_target_column_in_X__raises_collision() -> 
         af._prepare_data(X, y)
 
 
+def test__prepare_data__table_keys_without_lookup_tables__refused() -> None:
+    af = Autofit(task="classification", shuffle=False, table_keys={"orders": "id"})
+    X = pd.DataFrame({"id": [1, 2], "a": [1.0, 2.0]})
+    with pytest.raises(ValueError, match="'orders', which is not a lookup table"):
+        af._prepare_data(X, pd.Series([0, 1], name="y"))
+
+
 @pytest.mark.parametrize("column_name", [None, np.nan, ""])
 def test__prepare_data__unnamed_target_column_in_X__raises_collision(
     column_name: object,

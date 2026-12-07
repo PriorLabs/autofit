@@ -553,7 +553,6 @@ class Autofit(BaseEstimator):
             self.extra_tables_ = {
                 name: canonical_frame(df) for name, df in self.extra_tables_.items()
             }
-            check_table_keys(X, self.extra_tables_, self.table_keys)
             self._extra_fit_dtypes_ = {
                 name: dict(df.dtypes) for name, df in self.extra_tables_.items()
             }
@@ -567,7 +566,7 @@ class Autofit(BaseEstimator):
             self._extra_fit_allnull_ = {}
             self.datetime_columns_ = {"train.csv": _datetime_columns(X)}
             X = X.reset_index(drop=True)
-            check_table_keys(X, {}, self.table_keys)
+        check_table_keys(X, self.extra_tables_, self.table_keys)
 
         if isinstance(y, pd.DataFrame):
             y = y.reset_index(drop=True)

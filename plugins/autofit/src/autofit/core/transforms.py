@@ -34,13 +34,16 @@ class ExtraTablesTransformer(BaseEstimator, TransformerMixin):
     Args:
         extra_tables: Lookup tables keyed by name.
         join_keys: For each table that joins to the rows by a key, the column
-            it joins on, which `X` and the table both have.
+            it joins on, which `X` and the table both have; `{}` when none
+            does. Required, so that leaving it out fails instead of passing a
+            keyed table whole (`train.py` defines `join_keys` for the session).
     """
 
     def __init__(
         self,
         extra_tables: dict[str, pd.DataFrame] | None = None,
-        join_keys: dict[str, str] | None = None,
+        *,
+        join_keys: dict[str, str] | None,
     ) -> None:
         """Store init args unchanged so `sklearn.clone` / `get_params` round-trip."""
         self.extra_tables = extra_tables
