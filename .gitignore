@@ -12,7 +12,7 @@ build/
 .claude/settings.local.json
 # Claude Code writes the plugin API's TypeScript types and a tsconfig.json for
 # them into the plugin folder on load; the repository's own tsconfig.json is at the root.
-.claude-plugin/types/
+plugins/autofit/.claude-plugin/types/
 plugins/autofit/tsconfig.json
 
 # Local JS tool caches.
