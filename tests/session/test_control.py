@@ -603,7 +603,10 @@ def test__start__lookup_tables__named_with_their_rows_bad_ones_leave_no_session(
         "(300 rows, reference rows used whole: no join key);"
     ) in started["text"]
     setup = control.status(started["session_id"], session_root=root)["setup"]
-    assert setup["tables"]["orders"] == {"file": "orders.csv", "rows": n}
+    assert setup["tables"] == {
+        "orders": {"file": "orders.csv", "rows": n, "key": "customer_id"},
+        "original": {"file": "original.csv", "rows": 300, "key": None},
+    }
     control.wait(
         started["session_id"], timeout_s=120, poll_s=0.2, every=0, session_root=root
     )

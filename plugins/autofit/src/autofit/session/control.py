@@ -2429,10 +2429,16 @@ def _setup(meta: dict, progress: AutofitProgress) -> dict:
     data = (meta.get("data") or {}).get("csv")
     tables = (meta.get("data") or {}).get("tables") or {}
     table_rows = profile.get("tables") or {}
+    # The column each table joins to the rows on; None: reference rows used whole.
+    keys = (meta.get("data") or {}).get("table_keys") or {}
     return {
         "data": Path(data).name if data else None,
         "tables": {
-            name: {"file": Path(path).name, "rows": table_rows.get(name)}
+            name: {
+                "file": Path(path).name,
+                "rows": table_rows.get(name),
+                "key": keys.get(name),
+            }
             for name, path in tables.items()
         },
         "target": (meta.get("data") or {}).get("target"),

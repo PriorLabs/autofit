@@ -2983,14 +2983,14 @@ describe('setup', () => {
     const lines = setupLines({
       ...SETUP,
       tables: {
-        orders: { file: 'orders_known.csv', rows: 59202 },
-        support_tickets: { file: 'support-tickets.csv', rows: null },
+        orders: { file: 'orders_known.csv', rows: 59202, key: 'customer_id' },
+        original: { file: 'original.csv', rows: null, key: null },
       },
     })
     const data = lines.findIndex(([label]) => label === 'data')
     expect(lines.slice(data + 1, data + 3)).toEqual([
-      ['table', 'orders · 59,202 rows · orders_known.csv', false],
-      ['table', 'support_tickets · support-tickets.csv', false],
+      ['table', 'orders · 59,202 rows · key customer_id · orders_known.csv', false],
+      ['table', 'original · used whole · original.csv', false],
     ])
   })
 
