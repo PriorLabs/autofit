@@ -785,6 +785,48 @@ def test__fit_workers__table_size__fewer_at_once_as_it_grows(
     assert fit_workers(n_cells) == expected
 
 
+@pytest.mark.parametrize(
+    ("n_cells", "expected"),
+    [
+        (1_000, 40_000),  # every fold, with repeats, in one job
+        (5_000_000, 8),
+        (10_000_000, 4),
+        (20_000_000, 2),
+        (40_000_000, 1),  # 1M rows x 40 columns
+        (500_000_000, 1),  # 10M rows x 50 columns
+    ],
+)
+def test__folds_per_job__table_size__fewer_folds_per_job_as_it_grows(
+    monkeypatch: pytest.MonkeyPatch, n_cells: int, expected: int
+) -> None:
+    monkeypatch.setenv("AUTOFIT_FOLD_WORKERS", "2")  # caps fits, not jobs
+
+    assert evaluate_mod.folds_per_job(n_cells) == expected
+
+
+@pytest.mark.parametrize(
+    ("rows", "memory_gb", "refused"),
+    [
+        (5_000_000, 1.0, False),  # under 40M cells: never checked
+        (1_000_000, 3.0, False),  # 0.32 GB table: needs about 2.9 GB
+        (1_000_000, 2.5, True),
+    ],
+)
+def test__check_memory__large_table__refused_past_the_machines_memory(
+    monkeypatch: pytest.MonkeyPatch, rows: int, memory_gb: float, refused: bool
+) -> None:
+    columns = 40 if rows == 1_000_000 else 7
+    X = pd.DataFrame(np.zeros((rows, columns)))
+    sizes = {"SC_PAGE_SIZE": 1000, "SC_PHYS_PAGES": int(memory_gb * 1e6)}
+    monkeypatch.setattr(evaluate_mod.os, "sysconf", sizes.__getitem__)
+
+    if refused:
+        with pytest.raises(evaluate_mod.TableTooLarge, match="fewer rows or columns"):
+            evaluate_mod._check_memory(X)
+    else:
+        evaluate_mod._check_memory(X)
+
+
 def _server_cv_on(monkeypatch: pytest.MonkeyPatch, outcome: Exception) -> None:
     """Server CV taken for the stub model, with its one job ending in `outcome`."""
     monkeypatch.setattr(
@@ -826,11 +868,18 @@ def test__evaluate__server_cv_out_of_time__experiment_fails_without_a_second_run
     assert "time limit" in record["metrics"]["error"]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        evaluate_mod.UsageLimitReached("the TabPFN API's token limit is used up"),
+        # A later job failed: every fold on its own would redo the finished jobs.
+        evaluate_mod.server_cv.LaterJobFailed("server CV job 2/8 failed"),
+    ],
+)
 def test__evaluate__server_cv_past_the_token_limit__fails_without_running_each_fold(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    limit = evaluate_mod.UsageLimitReached("the TabPFN API's token limit is used up")
-    _server_cv_on(monkeypatch, limit)
+    _server_cv_on(monkeypatch, error)
     ran: list[int] = []
     monkeypatch.setattr(
         evaluate_mod, "_run_folds_in_parallel", lambda *a, **k: ran.append(1)
@@ -839,7 +888,7 @@ def test__evaluate__server_cv_past_the_token_limit__fails_without_running_each_f
     record = _run_evaluate(tmp_path, _StubClassifier())
 
     assert record["status"] == "error" and not ran
-    assert record["metrics"]["error"].startswith("UsageLimitReached: ")
+    assert record["metrics"]["error"].startswith(f"{type(error).__name__}: ")
 
 
 @pytest.mark.parametrize(

@@ -387,23 +387,6 @@ def test__cross_val_predict_splits__no_weight_columns__no_weights_sent(
     assert list(sent["splits"][0][0].columns) == ["a", "w"]
 
 
-@pytest.mark.parametrize(
-    ("n_cells", "expected"),
-    [
-        (1_000, 50_000),
-        (6_250_000, 8),  # every fold of 8 in one job
-        (10_000_000, 5),
-        (25_000_000, 2),
-        (50_000_000, 1),  # 1M rows x 50 columns
-        (500_000_000, 1),  # 10M rows x 50 columns
-    ],
-)
-def test__folds_per_job__table_size__fewer_folds_per_job_as_it_grows(
-    n_cells: int, expected: int
-) -> None:
-    assert server_cv.folds_per_job(n_cells) == expected
-
-
 def test__cross_val_predict_splits__large_table__jobs_in_turn_each_holding_its_folds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -431,28 +414,28 @@ def test__cross_val_predict_splits__large_table__jobs_in_turn_each_holding_its_f
     model = get_model("tabpfn-regressor")
     _client_cv(monkeypatch, model, job)
     monkeypatch.setattr(server_cv, "_within", timed)
-    X = pd.DataFrame({"a": np.arange(10.0)})
-    # Two folds' worth of this table per job: five folds go as jobs of 2, 2 and 1.
-    monkeypatch.setattr(server_cv, "_CELLS_PER_JOB", 2 * X.size)
-    folds = _folds(10, 5)
+    X = pd.DataFrame({"a": np.arange(12.0)})
+    folds = _folds(12, 6)
 
     outputs, meta = server_cv.cross_val_predict_splits(
         Pipeline([("double", _Doubler()), ("model", model)]),
         X,
-        pd.Series(np.arange(10.0)),
+        pd.Series(np.arange(12.0)),
         folds,
         is_classification=False,
         workers=2,
         timeout_s=60,
+        folds_per_job=4,
     )
 
-    assert jobs == [[0.0, 4.0], [8.0, 12.0], [16.0]]
+    # Two jobs of even size: 3 and 3, not 4 and 2.
+    assert jobs == [[0.0, 4.0, 8.0], [12.0, 16.0, 20.0]]
     for (_, _, _, _, val), output in zip(folds, outputs, strict=True):
         np.testing.assert_array_equal(output, X["a"].iloc[val].to_numpy() * 4)
-    assert meta["jobs"] == 3
-    # The jobs share the time: each gets what the earlier ones left.
+    assert meta["jobs"] == 2
+    # The jobs share the time: the second gets what the first left.
     assert timeouts[0] == 60
-    assert timeouts[0] > timeouts[1] > timeouts[2]
+    assert timeouts[1] < 60
 
 
 def test__cross_val_predict_splits__job_without_a_class__columns_of_every_class(
@@ -466,7 +449,6 @@ def test__cross_val_predict_splits__job_without_a_class__columns_of_every_class(
     model = get_model("tabpfn")
     _client_cv(monkeypatch, model, job)
     X = pd.DataFrame({"a": np.arange(6.0)})
-    monkeypatch.setattr(server_cv, "_CELLS_PER_JOB", X.size)  # one fold per job
     # Class 2 is only in the first fold's validation rows: that fold's job never
     # sees it.
     y = pd.Series([2, 0, 0, 1, 1, 0])
@@ -479,9 +461,69 @@ def test__cross_val_predict_splits__job_without_a_class__columns_of_every_class(
         is_classification=True,
         workers=1,
         timeout_s=60,
+        folds_per_job=1,
     )
 
     assert meta["jobs"] == 3
     np.testing.assert_array_equal(outputs[0], [[1.0, 2.0, 0.0]] * 2)
     np.testing.assert_array_equal(outputs[1], [[1.0, 2.0, 3.0]] * 2)
     np.testing.assert_array_equal(outputs[2], [[1.0, 2.0, 3.0]] * 2)
+
+
+def test__cross_val_predict_splits__time_used_up__next_job_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    sent: list[int] = []
+
+    def slow(splits: list[Any]) -> list[np.ndarray]:
+        sent.append(len(splits))
+        time.sleep(0.3)
+        return [np.zeros(len(x)) for _, _, x in splits]
+
+    model = get_model("tabpfn-regressor")
+    _client_cv(monkeypatch, model, slow)
+
+    with pytest.raises(server_cv.JobTimeout):
+        server_cv.cross_val_predict_splits(
+            Pipeline([("model", model)]),
+            pd.DataFrame({"a": np.arange(6.0)}),
+            pd.Series(np.arange(6.0)),
+            _folds(6, 3),
+            is_classification=False,
+            workers=1,
+            timeout_s=0.2,
+            folds_per_job=1,
+        )
+
+    assert sent == [1]  # the first job used the time; no other was sent
+
+
+def test__cross_val_predict_splits__later_job_fails__later_job_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+
+    def second_fails(splits: list[Any]) -> list[np.ndarray]:
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("[HTTP 500] job failed")
+        return [np.zeros(len(x)) for _, _, x in splits]
+
+    model = get_model("tabpfn-regressor")
+    _client_cv(monkeypatch, model, second_fails)
+
+    with pytest.raises(server_cv.LaterJobFailed, match="job 2/3 failed after 1 fold"):
+        server_cv.cross_val_predict_splits(
+            Pipeline([("model", model)]),
+            pd.DataFrame({"a": np.arange(6.0)}),
+            pd.Series(np.arange(6.0)),
+            _folds(6, 3),
+            is_classification=False,
+            workers=1,
+            timeout_s=60,
+            folds_per_job=1,
+        )
+
+    assert len(calls) == 2

@@ -24,7 +24,7 @@ from sklearn.pipeline import Pipeline
 from tabpfn_client.estimator import TabPFNClassifier, TabPFNRegressor
 
 from autofit import hooks
-from autofit.core.models import _call_with_retry, cancel_scope
+from autofit.core.models import UsageLimitReached, _call_with_retry, cancel_scope
 from autofit.core.unlabeled import providing
 
 Fold = tuple[int, int, int, np.ndarray, np.ndarray]
@@ -32,6 +32,14 @@ Fold = tuple[int, int, int, np.ndarray, np.ndarray]
 
 class JobTimeout(TimeoutError):
     """A cross-validation job that did not finish within the experiment's time."""
+
+
+class LaterJobFailed(RuntimeError):
+    """A job failed after an earlier one of the same experiment had finished.
+
+    Running every fold one by one instead would repeat the finished jobs' work,
+    in the time they already used.
+    """
 
 
 def enabled() -> bool:
@@ -113,23 +121,6 @@ def _within(timeout_s: float, call: Any) -> Any:
     return outcome["value"]
 
 
-# The folds of one job, transformed and serialized for upload, hold about two
-# copies of the table each, all at once. A job gets as many folds as fit in this
-# many cells of the input table (rows times columns): every fold of a table up to
-# 6.25M cells (8 folds) in one job, one fold per job from 50M cells.
-_CELLS_PER_JOB = 50_000_000
-
-
-def folds_per_job(n_cells: int) -> int:
-    """How many folds of a table of `n_cells` cells one server job takes.
-
-    Each fold of a job is held, transformed, until the job is sent, so a job's
-    memory grows with its folds; a large table is sent as several jobs, one after
-    the other, each holding fewer folds.
-    """
-    return max(1, _CELLS_PER_JOB // max(n_cells, 1))
-
-
 def _widen(
     output: np.ndarray, classes: np.ndarray, all_classes: np.ndarray
 ) -> np.ndarray:
@@ -141,6 +132,11 @@ def _widen(
     """
     if len(classes) == len(all_classes):
         return output
+    if not np.isin(classes, all_classes).all():
+        raise RuntimeError(
+            f"a job's classes {classes.tolist()} are not among the folds' "
+            f"training classes {all_classes.tolist()}"
+        )
     wide = np.zeros((len(output), len(all_classes)), dtype=output.dtype)
     wide[:, np.searchsorted(all_classes, classes)] = output
     return wide
@@ -157,14 +153,18 @@ def cross_val_predict_splits(
     timeout_s: float,
     deadline: float | None = None,
     unlabeled: bool = False,
+    folds_per_job: int | None = None,
 ) -> tuple[list[np.ndarray], dict]:
     """Per fold, the predictions for its validation rows, and job metadata.
 
-    The folds go to the server in jobs of `folds_per_job(X.size)`, one job after
-    the other, so a large table never holds every fold at once. Within a job,
-    `workers` splits are transformed at once. The jobs get `timeout_s` together,
-    not counting the transforms (`JobTimeout`), and never run past `deadline` (a
-    `time.time()`), which counts the transforms.
+    The folds go to the server in jobs of at most `folds_per_job` folds (all in
+    one job when None), of even sizes, one job after the other: a job's folds are
+    dropped before the next job's are transformed, so a large table never holds
+    every fold at once. Within a job, `workers` splits are transformed at once.
+    The jobs get `timeout_s` together, not counting the transforms, and never run
+    past `deadline` (a `time.time()`), which counts the transforms; a job that
+    has no time left is not sent (`JobTimeout`). A job that fails after an
+    earlier one finished raises `LaterJobFailed`.
 
     Each fold's steps before the model are fitted here on its training rows and
     transform its training and validation rows; the server fits and predicts the
@@ -204,7 +204,8 @@ def cross_val_predict_splits(
         else {"output_type": getattr(model, "output_type", None) or "mean"}
     )
     resolve = getattr(model, "_resolve_categorical_indices", None)
-    size = folds_per_job(X.size)
+    n_jobs = -(-len(folds) // max(1, folds_per_job or len(folds)))
+    size = -(-len(folds) // n_jobs)  # even sizes: [4, 4], not [7, 1]
     jobs = [folds[i : i + size] for i in range(0, len(folds), size)]
     all_classes = (
         np.unique(np.concatenate([np.unique(y.iloc[f[3]]) for f in folds]))
@@ -217,6 +218,12 @@ def cross_val_predict_splits(
 
         Its folds are dropped on return, before the next job's are transformed.
         """
+        if deadline is not None:
+            time_left = min(time_left, deadline - time.time())
+        if time_left <= 0:
+            raise JobTimeout(
+                f"the server CV jobs did not finish within {timeout_s:.0f}s"
+            )
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(job)))) as pool:
             prepared_folds = list(pool.map(prepare, job))
@@ -243,12 +250,28 @@ def cross_val_predict_splits(
 
     outputs: list[np.ndarray] = []
     prepare_s = job_s = 0.0
-    for job in jobs:
+    for i, job in enumerate(jobs):
         started = time.monotonic()
-        job_outputs, job_prepare_s = run(job, timeout_s - job_s)
+        try:
+            job_outputs, job_prepare_s = run(job, timeout_s - job_s)
+        except (JobTimeout, hooks.Stopped, UsageLimitReached):
+            raise
+        except Exception as e:
+            if not outputs:
+                raise
+            raise LaterJobFailed(
+                f"server CV job {i + 1}/{len(jobs)} failed after "
+                f"{len(outputs)} folds had finished: {type(e).__name__}: {e}"
+            ) from e
         outputs.extend(job_outputs)
         prepare_s += job_prepare_s
         job_s += time.monotonic() - started - job_prepare_s
+        if len(jobs) > 1:
+            print(
+                f"  Server CV job {i + 1}/{len(jobs)} done ({len(outputs)}/"
+                f"{len(folds)} folds)",
+                flush=True,
+            )
     meta = {
         "prepare_s": round(prepare_s, 2),
         "job_s": round(job_s, 2),

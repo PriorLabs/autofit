@@ -855,6 +855,49 @@ def fit_workers(n_cells: int) -> int:
     return max(1, min(cap, _CELLS_PER_WORKER // max(n_cells, 1)))
 
 
+def folds_per_job(n_cells: int) -> int:
+    """Folds of a table of `n_cells` cells that one server CV job takes.
+
+    A job holds each of its folds, transformed and serialized for upload, until
+    it is sent, as a fit holds its fold (`fit_workers`): so a job takes as many
+    folds as fits run at once, without `AUTOFIT_FOLD_WORKERS`' cap, and from 40M
+    cells one fold per job.
+    """
+    return max(1, _CELLS_PER_WORKER // max(n_cells, 1))
+
+
+# An experiment on a table of `_CELLS_PER_WORKER` cells or more, one fold at a
+# time, peaks at about this many times the table's size in memory: the table,
+# the fold's slices and transformed copy, and the upload's frame and parquet.
+_PEAK_TABLE_COPIES = 9
+
+
+class TableTooLarge(MemoryError):
+    """A table whose experiments would need more memory than the machine has."""
+
+
+def _check_memory(X: pd.DataFrame) -> None:
+    """Raise `TableTooLarge` if an experiment on `X` would not fit in memory.
+
+    Compared with the machine's physical memory, not what is free now, so it
+    refuses only a table that cannot fit; skipped where the size is unknown.
+    """
+    if X.size < _CELLS_PER_WORKER:
+        return  # a few GB at most
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        return
+    need = _PEAK_TABLE_COPIES * int(X.memory_usage(deep=True).sum())
+    if need > total:
+        raise TableTooLarge(
+            f"an experiment on this table ({len(X):,} rows, {X.shape[1]:,} "
+            f"columns, {need / _PEAK_TABLE_COPIES / 1e9:.1f} GB in memory) needs "
+            f"about {need / 1e9:.0f} GB of memory, more than this machine's "
+            f"{total / 1e9:.0f} GB. Start again with fewer rows or columns."
+        )
+
+
 # Kept free of the agent's command limit for the upload before a server job and
 # for scoring after it, so the experiment still returns a record.
 _COMMAND_MARGIN_S = 300
@@ -1377,6 +1420,7 @@ def evaluate(
             for fold_idx, (train_idx, val_idx) in enumerate(splits):
                 folds.append((repeat_idx, fold_idx, len(splits), train_idx, val_idx))
 
+        _check_memory(X)  # before any fold is transformed
         # With a fixed test set, each fold's steps also see its validation rows,
         # without the target (`unlabeled_rows`), as the final model sees the test
         # set: the score shows what statistics from those rows add.
@@ -1419,7 +1463,7 @@ def evaluate(
         fold_outputs, cv_meta = None, None
         if server_cv.enabled() and server_cv.supported(pipeline):
             # One server job for every fold, or on a large table several jobs
-            # one after the other (`server_cv.folds_per_job`). The server runs a
+            # one after the other (`folds_per_job`). The server runs a
             # job's folds one after the other, so the jobs get `timeout` for each
             # fold. A job the server refuses or fails runs every fold one by one
             # instead; one that runs out of time or past the account's token limit
@@ -1436,11 +1480,14 @@ def evaluate(
                     timeout_s=_server_job_timeout(timeout, len(folds)),
                     deadline=_command_deadline(),
                     unlabeled=unlabeled,
+                    folds_per_job=folds_per_job(X.size),
                 )
             except server_cv.JobTimeout as e:
                 raise _ExperimentTimeout("Experiment exceeded time limit") from e
-            except UsageLimitReached:
-                raise  # every fold on its own would be refused too
+            except (UsageLimitReached, server_cv.LaterJobFailed):
+                # Every fold on its own would be refused too, or would repeat
+                # the finished jobs' work in the time they already used.
+                raise
             except Exception as e:
                 print(
                     f"  Server CV not used ({type(e).__name__}: {str(e)[:200]}); "
