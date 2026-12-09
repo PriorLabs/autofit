@@ -20,6 +20,7 @@ import tabpfn_client
 from numpy.typing import ArrayLike
 from tabpfn_client import TabPFNClassifier, TabPFNRegressor
 from tabpfn_client import options as tabpfn_client_options
+from tabpfn_client.client import ServiceClient
 from tabpfn_client.errors import RetryableServerError
 
 from autofit.prerequisites import (
@@ -30,6 +31,10 @@ from autofit.prerequisites import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Mark every TabPFN API call Autofit makes as api_source=autofit. Set at import, so
+# usage.py's direct ServiceClient calls carry it too.
+ServiceClient.httpx_client.headers["X-Prior-Source"] = "autofit"
 
 T = TypeVar("T")
 

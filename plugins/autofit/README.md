@@ -221,6 +221,7 @@ some data a handful of experiments will not beat it.
   Google Cloud Storage (`storage.googleapis.com`) that the API hands out. The
   Prior Labs [privacy policy](https://priorlabs.ai/privacy-policy) and
   [docs](https://docs.priorlabs.ai) describe what the API keeps.
+  Autofit tags its API calls with the `X-Prior-Source: autofit` header.
 - **Signing in.** `/af login` opens the Prior Labs sign-in page
   (`platform.priorlabs.ai`) in your browser; Autofit then gets its token from
   the TabPFN API.
