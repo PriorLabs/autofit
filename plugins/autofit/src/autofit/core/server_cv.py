@@ -113,6 +113,39 @@ def _within(timeout_s: float, call: Any) -> Any:
     return outcome["value"]
 
 
+# The folds of one job, transformed and serialized for upload, hold about two
+# copies of the table each, all at once. A job gets as many folds as fit in this
+# many cells of the input table (rows times columns): every fold of a table up to
+# 6.25M cells (8 folds) in one job, one fold per job from 50M cells.
+_CELLS_PER_JOB = 50_000_000
+
+
+def folds_per_job(n_cells: int) -> int:
+    """How many folds of a table of `n_cells` cells one server job takes.
+
+    Each fold of a job is held, transformed, until the job is sent, so a job's
+    memory grows with its folds; a large table is sent as several jobs, one after
+    the other, each holding fewer folds.
+    """
+    return max(1, _CELLS_PER_JOB // max(n_cells, 1))
+
+
+def _widen(
+    output: np.ndarray, classes: np.ndarray, all_classes: np.ndarray
+) -> np.ndarray:
+    """A job's class probabilities with a column for each of `all_classes`.
+
+    A job's output has a column for each class of its own folds' training rows;
+    a class none of them has gets probability 0, as the server gives a class a
+    fold's training rows lack.
+    """
+    if len(classes) == len(all_classes):
+        return output
+    wide = np.zeros((len(output), len(all_classes)), dtype=output.dtype)
+    wide[:, np.searchsorted(all_classes, classes)] = output
+    return wide
+
+
 def cross_val_predict_splits(
     pipeline: Pipeline,
     X: pd.DataFrame,
@@ -127,13 +160,15 @@ def cross_val_predict_splits(
 ) -> tuple[list[np.ndarray], dict]:
     """Per fold, the predictions for its validation rows, and job metadata.
 
-    `workers` splits are transformed at once: each holds its own copy of the
-    table. The job gets `timeout_s` once the splits are transformed (`JobTimeout`),
-    and never runs past `deadline` (a `time.time()`), which counts the transform.
+    The folds go to the server in jobs of `folds_per_job(X.size)`, one job after
+    the other, so a large table never holds every fold at once. Within a job,
+    `workers` splits are transformed at once. The jobs get `timeout_s` together,
+    not counting the transforms (`JobTimeout`), and never run past `deadline` (a
+    `time.time()`), which counts the transforms.
 
     Each fold's steps before the model are fitted here on its training rows and
     transform its training and validation rows; the server fits and predicts the
-    model on every transformed fold in one job, with the model's
+    model on every transformed fold of a job, with the model's
     `categorical_features` resolved on each fold's columns, and the row weights
     of each fold's training rows (`_RowWeightsMixin`). With `unlabeled`, the
     steps also get each fold's validation rows, without the target
@@ -163,33 +198,60 @@ def cross_val_predict_splits(
         X_val = model.drop_row_weights(_as_frame(X_val))
         return (X_train, y_train.reset_index(drop=True), X_val), weights
 
-    started = time.monotonic()
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(folds)))) as pool:
-        prepared_folds = list(pool.map(prepare, folds))
-    prepared = time.monotonic()
-    splits = [split for split, _ in prepared_folds]
-
     kwargs: dict[str, Any] = (
         {"method": "predict_proba"}
         if is_classification
         else {"output_type": getattr(model, "output_type", None) or "mean"}
     )
-    for param in model.weight_columns():
-        kwargs[param] = [weights[param] for _, weights in prepared_folds]
     resolve = getattr(model, "_resolve_categorical_indices", None)
-    categorical = [resolve(x) if resolve else None for x, _, _ in splits]
-    if deadline is not None:
-        timeout_s = max(1.0, min(timeout_s, deadline - time.time()))
-    outputs = _within(
-        timeout_s,
-        lambda: _call_with_retry(
-            lambda: clone(model).cross_val_predict_splits(
-                splits, categorical_features_indices=categorical, **kwargs
-            )
-        ),
+    size = folds_per_job(X.size)
+    jobs = [folds[i : i + size] for i in range(0, len(folds), size)]
+    all_classes = (
+        np.unique(np.concatenate([np.unique(y.iloc[f[3]]) for f in folds]))
+        if is_classification and len(jobs) > 1
+        else None
     )
+
+    def run(job: list[Fold], time_left: float) -> tuple[list[np.ndarray], float]:
+        """The job's outputs, and the time it took to transform its folds.
+
+        Its folds are dropped on return, before the next job's are transformed.
+        """
+        started = time.monotonic()
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(job)))) as pool:
+            prepared_folds = list(pool.map(prepare, job))
+        prepare_s = time.monotonic() - started
+        splits = [split for split, _ in prepared_folds]
+        job_kwargs = dict(kwargs)
+        for param in model.weight_columns():
+            job_kwargs[param] = [weights[param] for _, weights in prepared_folds]
+        categorical = [resolve(x) if resolve else None for x, _, _ in splits]
+        if deadline is not None:
+            time_left = min(time_left, deadline - time.time())
+        outputs = _within(
+            max(1.0, time_left),
+            lambda: _call_with_retry(
+                lambda: clone(model).cross_val_predict_splits(
+                    splits, categorical_features_indices=categorical, **job_kwargs
+                )
+            ),
+        )
+        if all_classes is not None:
+            classes = np.unique(np.concatenate([y_train for _, y_train, _ in splits]))
+            outputs = [_widen(o, classes, all_classes) for o in outputs]
+        return outputs, prepare_s
+
+    outputs: list[np.ndarray] = []
+    prepare_s = job_s = 0.0
+    for job in jobs:
+        started = time.monotonic()
+        job_outputs, job_prepare_s = run(job, timeout_s - job_s)
+        outputs.extend(job_outputs)
+        prepare_s += job_prepare_s
+        job_s += time.monotonic() - started - job_prepare_s
     meta = {
-        "prepare_s": round(prepared - started, 2),
-        "job_s": round(time.monotonic() - prepared, 2),
+        "prepare_s": round(prepare_s, 2),
+        "job_s": round(job_s, 2),
+        "jobs": len(jobs),
     }
     return outputs, meta

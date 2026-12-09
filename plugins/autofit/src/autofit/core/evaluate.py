@@ -1418,10 +1418,12 @@ def evaluate(
 
         fold_outputs, cv_meta = None, None
         if server_cv.enabled() and server_cv.supported(pipeline):
-            # One server job for every fold. The server runs a job's folds one
-            # after the other, so the job gets `timeout` for each. A job the
-            # server refuses or fails runs fold by fold instead; one that runs out
-            # of time or past the account's token limit ends the experiment.
+            # One server job for every fold, or on a large table several jobs
+            # one after the other (`server_cv.folds_per_job`). The server runs a
+            # job's folds one after the other, so the jobs get `timeout` for each
+            # fold. A job the server refuses or fails runs every fold one by one
+            # instead; one that runs out of time or past the account's token limit
+            # ends the experiment.
             workers = fit_workers(X.size)
             try:
                 fold_outputs, cv_meta = server_cv.cross_val_predict_splits(
@@ -1450,9 +1452,12 @@ def evaluate(
                 run_fold, folds, n_repeats=n_repeats, timeout=timeout, n_cells=X.size
             )
         if cv_meta is not None:
+            jobs = cv_meta["jobs"]
             print(
-                f"  Server CV: {len(folds)} folds, steps fitted in "
-                f"{cv_meta['prepare_s']}s, job {cv_meta['job_s']}s",
+                f"  Server CV: {len(folds)} folds"
+                + (f" in {jobs} jobs" if jobs > 1 else "")
+                + f", steps fitted in {cv_meta['prepare_s']}s, "
+                f"job {cv_meta['job_s']}s",
                 flush=True,
             )
 

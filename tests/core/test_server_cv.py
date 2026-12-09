@@ -144,7 +144,8 @@ def test__cross_val_predict_splits__fitted_steps__each_fold_sent_through_retry(
         assert x_train["a"].tolist() == X["a"].iloc[train].tolist()
         assert y_train.tolist() == y.iloc[train].tolist()
         assert len(x_test) == len(val) == len(output)
-    assert set(meta) == {"prepare_s", "job_s"}
+    assert meta["jobs"] == 1
+    assert set(meta) == {"prepare_s", "job_s", "jobs"}
 
 
 def test__cross_val_predict_splits__regressor__sends_the_output_type(
@@ -384,3 +385,103 @@ def test__cross_val_predict_splits__no_weight_columns__no_weights_sent(
 
     assert "sample_weight" not in sent and "label_reliability" not in sent
     assert list(sent["splits"][0][0].columns) == ["a", "w"]
+
+
+@pytest.mark.parametrize(
+    ("n_cells", "expected"),
+    [
+        (1_000, 50_000),
+        (6_250_000, 8),  # every fold of 8 in one job
+        (10_000_000, 5),
+        (25_000_000, 2),
+        (50_000_000, 1),  # 1M rows x 50 columns
+        (500_000_000, 1),  # 10M rows x 50 columns
+    ],
+)
+def test__folds_per_job__table_size__fewer_folds_per_job_as_it_grows(
+    n_cells: int, expected: int
+) -> None:
+    assert server_cv.folds_per_job(n_cells) == expected
+
+
+def test__cross_val_predict_splits__large_table__jobs_in_turn_each_holding_its_folds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gc
+    import weakref
+
+    jobs: list[list[float]] = []
+    held: list[weakref.ref] = []
+    timeouts: list[float] = []
+
+    def job(splits: list[Any]) -> list[np.ndarray]:
+        gc.collect()
+        # The earlier jobs' transformed folds are gone before this one's are sent.
+        assert all(ref() is None for ref in held)
+        held.extend(weakref.ref(x_train) for x_train, _, _ in splits)
+        jobs.append([float(x_test["a"].iloc[0]) for _, _, x_test in splits])
+        return [x_test["a"].to_numpy() * 2 for _, _, x_test in splits]
+
+    within = server_cv._within
+
+    def timed(timeout_s: float, call: Any) -> Any:
+        timeouts.append(timeout_s)
+        return within(timeout_s, call)
+
+    model = get_model("tabpfn-regressor")
+    _client_cv(monkeypatch, model, job)
+    monkeypatch.setattr(server_cv, "_within", timed)
+    X = pd.DataFrame({"a": np.arange(10.0)})
+    # Two folds' worth of this table per job: five folds go as jobs of 2, 2 and 1.
+    monkeypatch.setattr(server_cv, "_CELLS_PER_JOB", 2 * X.size)
+    folds = _folds(10, 5)
+
+    outputs, meta = server_cv.cross_val_predict_splits(
+        Pipeline([("double", _Doubler()), ("model", model)]),
+        X,
+        pd.Series(np.arange(10.0)),
+        folds,
+        is_classification=False,
+        workers=2,
+        timeout_s=60,
+    )
+
+    assert jobs == [[0.0, 4.0], [8.0, 12.0], [16.0]]
+    for (_, _, _, _, val), output in zip(folds, outputs, strict=True):
+        np.testing.assert_array_equal(output, X["a"].iloc[val].to_numpy() * 4)
+    assert meta["jobs"] == 3
+    # The jobs share the time: each gets what the earlier ones left.
+    assert timeouts[0] == 60
+    assert timeouts[0] > timeouts[1] > timeouts[2]
+
+
+def test__cross_val_predict_splits__job_without_a_class__columns_of_every_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def job(splits: list[Any]) -> list[np.ndarray]:
+        # Each class's column holds the class + 1, so its place shows.
+        classes = np.unique(np.concatenate([y for _, y, _ in splits]))
+        return [np.tile(classes + 1.0, (len(x), 1)) for _, _, x in splits]
+
+    model = get_model("tabpfn")
+    _client_cv(monkeypatch, model, job)
+    X = pd.DataFrame({"a": np.arange(6.0)})
+    monkeypatch.setattr(server_cv, "_CELLS_PER_JOB", X.size)  # one fold per job
+    # Class 2 is only in the first fold's validation rows: that fold's job never
+    # sees it.
+    y = pd.Series([2, 0, 0, 1, 1, 0])
+
+    outputs, meta = server_cv.cross_val_predict_splits(
+        Pipeline([("model", model)]),
+        X,
+        y,
+        _folds(6, 3),
+        is_classification=True,
+        workers=1,
+        timeout_s=60,
+    )
+
+    assert meta["jobs"] == 3
+    np.testing.assert_array_equal(outputs[0], [[1.0, 2.0, 0.0]] * 2)
+    np.testing.assert_array_equal(outputs[1], [[1.0, 2.0, 3.0]] * 2)
+    np.testing.assert_array_equal(outputs[2], [[1.0, 2.0, 3.0]] * 2)
