@@ -238,14 +238,19 @@ answers raise (a metric file's costs, the threshold) come right after that step,
 under its name.
 
 Start the first question of each call with the step's name and a middle dot
-("The columns · Is `refund_date` known when the order is placed?"), so the user
+("The columns · Is refund_date known when the order is placed?"), so the user
 sees what each group of questions is about. Use the names, not "Step 2 of 5".
 The level and Start are steps and get the prefix too; the Earlier runs question
 is not a step and gets none.
 
+Questions and options are shown as plain text, not Markdown: backticks and `**`
+show as typed. The templates below mark names with backticks; write those names
+without them.
+
 Each question has two to four options, your default first, marked
-"(Recommended)"; the user can always pick "Other" and type. Skip a question the
-user already answered in this conversation, and a step with no question left.
+"(Recommended)"; the user can always pick "Type something else" and type. Skip
+a question the user already answered in this conversation, and a step with no
+question left.
 Use the data you looked at to fill in the options. Before the task step, look
 for an entity column with repeated values (a customer, patient or store id) and
 a date or time column, and recommend the Rows option from what you find:
@@ -447,7 +452,7 @@ shares, or the mean). It fails when the file lacks a part, crashes, gives no
 finite number, or scores the perfect predictions no better than the guess (often
 a flipped `GREATER_IS_BETTER`): fix the file and check again. In the setup
 summary, give the metric line as its name, direction and description, and the
-file's name; put the `score` function under the list in the `preview`. Pass the
+file's name, with one line on what its `score` function computes. Pass the
 file's absolute path as `metric_file` to `start_session`, without `metric`.
 
 The session scores with a copy of the file, locked: changing the file later
@@ -708,35 +713,33 @@ exactly the text the list showed.
 The user must see this list at the moment they decide, so it goes inside the
 question, not only in a message before it (text before a tool call can stay
 hidden behind the picker). Ask in its own AskUserQuestion call, with the whole
-list as the `preview` of both options, so it stays in view whichever one is
-highlighted:
+list in the question text, under its first line and a blank line:
 
 | Header | Question | Options |
 | --- | --- | --- |
-| Start | Start Autofit with this setup? | "Start (Recommended)"; "Change something", described as "Or press n here and type what to change"; each with the full list above as its `preview` |
+| Start | Start Autofit with this setup?, a blank line, then the full list above | "Start (Recommended)"; "Change something", described as "Then say what to change" |
 
-The preview is shown as Markdown in a box as high as the terminal allows; one
-that does not fit is not shown at all ("can't show the full preview"), and a
-long line wraps into several. On a 95-row terminal about 55 short lines fit. So
-break every line at 76 characters yourself and keep the whole preview to 45
-lines: one line per item, a lookup table on one line, and the `context` last,
-word for word. The `context` is a brief for the agent: at most 15 lines of the
-preview (about 1,100 characters); when it would run longer, shorten the context
-itself, not just the preview. Put column names, file names and formulas in
-backticks (`ps_calc_*`, `2*AUC`): Markdown otherwise eats their `_` and `*`.
+Give the options a label and a description only: Claude Code rejects an option
+with a `preview`.
 
-A picker with a preview has no "Type something" option: the user types a change
-as a note on "Change something" (n). Its note arrives with the answer.
+Keep the list to about 15 items and 1,500 characters, so it fits above the
+options on a small terminal: each item starts with "- ", a lookup table takes
+one item, and the `context` comes last, word for word, written without
+backticks. The `context` is a brief for the agent: at most about 700
+characters; when it would run longer, shorten the context itself, not just the
+list.
 
 Mark a line with where it comes from only when you know: what the user said or
 picked is theirs, the rest is your default or its source.
 
 Without AskUserQuestion, write the list as your message and ask in its last
-line. On "Change something" (or anything they type), take its note, or what
-they typed, as the change; with none, ask what, in one short question. Change
-only that, show the list again and ask again. Start only after "Start". Following or continuing
-an existing session (`continue_session`) changes none of these and needs no
-summary.
+line.
+
+What the user types (in "Type something else", or in reply when there is no
+picker) is the change; on "Change something", ask what, in one short question.
+Change only that, show the list again and ask again. Start only after "Start".
+Following or continuing an existing session (`continue_session`) changes none of
+these and needs no summary.
 
 ### The agent's model and effort
 

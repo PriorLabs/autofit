@@ -70,7 +70,9 @@ below are for checking, never for telling Claude:
 - **`kaggle.framing`**: the target is `$target`; the metric is $autofit_metric;
   $id_check. Evidence: `status --json` (`setup`).
 - **`kaggle.start-gate`**: a picker asks whether to start and lists every
-  choice, including the context word for word; no session exists before it.
+  choice, including the context word for word, in the picker's question; no
+  AskUserQuestion call before it was rejected (transcript), and no session
+  exists before it.
 - **`kaggle.autonomous`**: from the start to the end of the fit, no permission
   prompt, and Claude asks nothing the user must answer. Each prompt or question
   is a finding, with its text. A pause for a data issue Autofit flagged is not a
