@@ -566,11 +566,11 @@ def steer(
 
 # A path the user wrote, not part of a word (`and/or`, `km/h`) or a URL: absolute
 # (`/...`, `~/...`), relative with a folder in it (`./ref.csv`, `data/ref.csv`; in
-# quotes or backticks it may hold spaces), or a bare file name with an extension
-# (`notes.md`).
+# quotes or backticks it may hold spaces, and other quotes than its own), or a bare
+# file name with an extension (`notes.md`).
 _STEM = r"(?:(?:~|\.{1,2})?/|[\w.-]+/)"
 _PATH = re.compile(
-    rf"""[`'"]({_STEM}[^`'"\n]+)[`'"]"""
+    rf"""([`'"])({_STEM}(?:(?!\1)[^\n])+)\1"""
     rf"""|(?<![\w.~/:-])({_STEM}[^\s'"`<>|;,()\[\]{{}}]+)"""
     r"""|(?<![\w.~/:-])([\w-][\w.-]*\.[A-Za-z]\w{0,7})(?![\w/])"""
 )
@@ -595,7 +595,7 @@ def _paths_out_of_reach(
     found: dict[Path, bool] = {}
     for text in texts:
         for match in _PATH.finditer(text or ""):
-            quoted, plain, bare = match.groups()
+            _, quoted, plain, bare = match.groups()
             raw = (quoted or plain or bare).rstrip(".:!?")
             try:
                 path = (base / Path(raw).expanduser()).resolve()
@@ -608,7 +608,9 @@ def _paths_out_of_reach(
             absolute = raw.startswith(("/", "~/"))
             if own or path in skip or path.is_relative_to(inside):
                 continue
-            if exists or (absolute and Path(raw).suffix and path.parent != path):
+            # A missing file is named only when it looks like one (`x.csv`, `.env`).
+            looks = "." in Path(raw).name and path.parent != path
+            if exists or (absolute and looks):
                 found[path] = exists
     return list(found.items())
 

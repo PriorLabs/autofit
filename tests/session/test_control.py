@@ -201,12 +201,16 @@ def test__path_warnings__bare_names_missing_paths_and_urls(
     (session / "work").mkdir(parents=True)
     (session / "work" / "train.py").write_text("")  # the agent's own
     missing = tmp_path / "gone" / "orig.csv"
+    (tmp_path / "John's data").mkdir()
+    (tmp_path / "John's data" / "ref.md").write_text("")
+    quoted = (tmp_path / "John's data" / "ref.md").resolve()
 
     warnings = control._path_warnings(
         [
             "see notes.md, `notes.md` and train.py; e.g. sklearn.base or 3.5",
             f"the original is {missing}, not /gone, /af or https://example.com/x.csv",
             "-" * 100_000,  # no match starts inside a run of dashes
+            f'and "{tmp_path}/John\'s data/ref.md", and no {tmp_path}/gone/.env',
         ],
         session,
         given=[],
@@ -219,6 +223,10 @@ def test__path_warnings__bare_names_missing_paths_and_urls(
         "To use it, put what the agent needs from it in a steer.",
         f"{missing.resolve()} does not exist, and the agent reads only files in its "
         "session folder: check the path.",
+        f"The agent cannot read {quoted}: it reads only files in its session folder. "
+        "To use it, put what the agent needs from it in a steer.",
+        f"{(tmp_path / 'gone' / '.env').resolve()} does not exist, and the agent "
+        "reads only files in its session folder: check the path.",
     ]
 
 
