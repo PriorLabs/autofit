@@ -425,6 +425,8 @@ def _render(command: str, out: dict | list) -> str:
             f"{_fmt(out['ensemble_score'])}, "
             f"{_count(out['experiments_done'], 'experiment')}."
         )
+        if out.get("warning"):
+            lines.append(out["warning"])
         if out.get("text"):
             lines.append(out["text"])
         for key in ("report", "model_path", "load_model"):
