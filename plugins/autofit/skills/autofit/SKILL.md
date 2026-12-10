@@ -1204,7 +1204,8 @@ numbers from it as they are.
   prediction again while it runs, and do not run `autofit predict` beside it.
 - When the user has a labeled test set and asks for it: `score_session` gives the
   session's metric on it for the final model and for plain TabPFN. Report both
-  numbers, again without judging them.
+  numbers, again without judging them. When `unlabeled_rows` is above 0, say
+  that many rows had no target and were left out of both scores.
 - With lookup tables, both use the tables the session was fit with, unless you
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new

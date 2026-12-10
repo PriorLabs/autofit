@@ -170,6 +170,28 @@ def test__render__command_result__a_sentence_without_a_session_header(
     assert expected in text and "(?)" not in text and "Session ab" not in text
 
 
+@pytest.mark.parametrize(("unlabeled", "said"), [(3, True), (0, False)])
+def test__render__score__rows_without_a_target_said_when_there_are_any(
+    unlabeled: int, said: bool
+) -> None:
+    from autofit.session.cli import _render
+
+    out = {
+        "session_id": "ab",
+        "metric": "roc_auc",
+        "rows": 97,
+        "unlabeled_rows": unlabeled,
+        "autofit": 0.9,
+        "tabpfn": 0.8,
+    }
+
+    text = _render("score", out)
+
+    assert "roc_auc on 97 test rows" in text
+    assert ("Left out 3 rows without a target." in text) is said
+    assert ("Left out" in text) is said
+
+
 def test__main__control_error__message_without_a_class_name(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

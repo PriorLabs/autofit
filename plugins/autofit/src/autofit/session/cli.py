@@ -411,6 +411,8 @@ def _render(command: str, out: dict | list) -> str:
             f"{out['metric']} on {out['rows']} test rows: Autofit "
             f"{_fmt(out['autofit'])}, TabPFN {_fmt(out['tabpfn'])}."
         )
+        if out.get("unlabeled_rows"):
+            lines.append(f"Left out {out['unlabeled_rows']} rows without a target.")
         if out.get("dropped_columns"):
             lines.append(
                 f"Ignored columns the model never saw: {out['dropped_columns']}"
