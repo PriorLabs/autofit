@@ -1,4 +1,4 @@
-# Autofit
+# Autofit.
 
 **A data science agent for better predictions with TabPFN, the tabular
 foundation model.**
