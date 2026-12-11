@@ -521,9 +521,10 @@ of the baseline and setup runs, which run before the agent reads anything.
 ### Scoring
 
 Then, only where it applies, ask the Scoring step. Recommend the first
-option, unless the table is so large that several folds may not fit in an
-experiment's time (see what the TabPFN API takes, below): then recommend one fold
-and say why in its description. Repeats run only when the user picks them: never
+option, unless the table has about 1,000,000 rows or 40,000,000 cells (rows
+times columns) or more, where several folds may not fit in an experiment's time
+(see what the TabPFN API takes, below): then recommend one fold and say why in
+its description. Repeats run only when the user picks them: never
 recommend them, and never choose them yourself, also not when you take the
 defaults.
 
@@ -1050,8 +1051,8 @@ pages give other numbers, these win):
   inside one command of the agent, which ends after an hour); one that runs out
   fails and is not scored. The server scores a job's folds one after the other,
   so 8 folds take several times as long as one, and a job waits its turn there.
-  A table in the millions of rows may not fit several folds in that time: say
-  so before the start and offer one fold. A single
+  From about 1,000,000 rows or 40,000,000 cells, several folds may not fit in
+  that time: say so before the start and offer one fold. A single
   fold can get all 55 minutes with `experiment_timeout_s` 3300 on `start_session`
   (CLI: `--experiment-timeout 3300`); more does not help, as the command still
   ends after the hour. Times per experiment are under "What a run takes": give
@@ -1059,6 +1060,14 @@ pages give other numbers, these win):
   on time, Autofit skips
   its other setup runs; start again with fewer folds or a smaller table, the
   user's choice.
+- Each fold is prepared and uploaded from the user's machine, one after the
+  other. Up to 40,000,000 cells that takes a few GB of free memory. From there
+  an experiment needs free memory of about 13 times the table's size in memory,
+  whatever the number of folds (8 bytes a number: 10,000,000 rows by 50 columns
+  is 4 GB, so about 52 GB; text takes more). Say so before the start on a table
+  that large, and offer fewer rows or columns if the machine has less. An
+  experiment that would need more than the machine's memory fails at once with
+  `TableTooLarge`, which says so.
 - More than 160 classes, or a table beyond these limits, does not fit; say so
   and check the docs for what does.
 

@@ -883,6 +883,38 @@ def fit_workers(n_cells: int) -> int:
     return max(1, min(cap, _CELLS_PER_WORKER // max(n_cells, 1)))
 
 
+# An experiment on a table of `_CELLS_PER_WORKER` cells or more, one fold at a
+# time, peaks at about this many times the table's size in memory: the table,
+# the fold's slices and transformed copies, and the upload's frame and parquet.
+_PEAK_TABLE_COPIES = 13
+
+
+class TableTooLarge(MemoryError):
+    """A table whose experiments would need more memory than the machine has."""
+
+
+def _check_memory(X: pd.DataFrame) -> None:
+    """Raise `TableTooLarge` if an experiment on `X` would not fit in memory.
+
+    Compared with the machine's physical memory, not what is free now, so it
+    refuses only a table that cannot fit; skipped where the size is unknown.
+    """
+    if X.size < _CELLS_PER_WORKER:
+        return  # a few GB at most
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        return
+    need = _PEAK_TABLE_COPIES * int(X.memory_usage(deep=True).sum())
+    if need > total:
+        raise TableTooLarge(
+            f"an experiment on this table ({len(X):,} rows, {X.shape[1]:,} "
+            f"columns, {need / _PEAK_TABLE_COPIES / 1e9:.1f} GB in memory) needs "
+            f"about {need / 1e9:.0f} GB of memory, more than this machine's "
+            f"{total / 1e9:.0f} GB. Start again with fewer rows or columns."
+        )
+
+
 # Kept free of the agent's command limit for the upload before a server job and
 # for scoring after it, so the experiment still returns a record.
 _COMMAND_MARGIN_S = 300
@@ -1406,6 +1438,7 @@ def evaluate(
             for fold_idx, (train_idx, val_idx) in enumerate(splits):
                 folds.append((repeat_idx, fold_idx, len(splits), train_idx, val_idx))
 
+        _check_memory(X)  # before any fold is transformed
         # With a fixed test set, each fold's steps also see its validation rows,
         # without the target (`unlabeled_rows`), as the final model sees the test
         # set: the score shows what statistics from those rows add.

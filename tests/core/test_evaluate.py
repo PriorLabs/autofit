@@ -810,6 +810,29 @@ def test__fit_workers__table_size__fewer_at_once_as_it_grows(
     assert fit_workers(n_cells) == expected
 
 
+@pytest.mark.parametrize(
+    ("rows", "memory_gb", "refused"),
+    [
+        (5_000_000, 1.0, False),  # under 40M cells: never checked
+        (1_000_000, 5.0, False),  # 0.32 GB table: needs about 4.2 GB
+        (1_000_000, 4.0, True),
+    ],
+)
+def test__check_memory__large_table__refused_past_the_machines_memory(
+    monkeypatch: pytest.MonkeyPatch, rows: int, memory_gb: float, refused: bool
+) -> None:
+    columns = 40 if rows == 1_000_000 else 7
+    X = pd.DataFrame(np.zeros((rows, columns)))
+    sizes = {"SC_PAGE_SIZE": 1000, "SC_PHYS_PAGES": int(memory_gb * 1e6)}
+    monkeypatch.setattr(evaluate_mod.os, "sysconf", sizes.__getitem__)
+
+    if refused:
+        with pytest.raises(evaluate_mod.TableTooLarge, match="fewer rows or columns"):
+            evaluate_mod._check_memory(X)
+    else:
+        evaluate_mod._check_memory(X)
+
+
 def _server_cv_on(monkeypatch: pytest.MonkeyPatch, outcome: Exception) -> None:
     """Server CV taken for the stub model, with its one job ending in `outcome`."""
     monkeypatch.setattr(
@@ -989,17 +1012,13 @@ def _fake_tabpfn_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         return _store_means(*self.fake_train_, X)
 
     def cross_val_predict_splits(
-        self: TabPFNRegressor,
-        splits: list,
-        *,
-        categorical_features_indices: list,
-        output_type: str,
+        self: TabPFNRegressor, splits: Any, *, output_type: str
     ) -> list[np.ndarray]:
-        for (x_train, _, _), categorical in zip(
-            splits, categorical_features_indices, strict=True
-        ):
-            record(self, x_train, categorical)
-        return [_store_means(*split) for split in splits]
+        outputs = []
+        for x_train, y_train, x_test, arguments in splits:
+            record(self, x_train, arguments["categorical_features_indices"])
+            outputs.append(_store_means(x_train, y_train, x_test))
+        return outputs
 
     monkeypatch.setattr(TabPFNRegressor, "fit", fit)
     monkeypatch.setattr(TabPFNRegressor, "predict", predict)
@@ -1212,14 +1231,10 @@ def _fake_output_type_api(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, st
         return np.zeros(len(X))
 
     def cross_val_predict_splits(
-        self: TabPFNRegressor,
-        splits: list,
-        *,
-        categorical_features_indices: list,
-        output_type: str,
+        self: TabPFNRegressor, splits: Any, *, output_type: str
     ) -> list[np.ndarray]:
         seen.append(("server", output_type))
-        return [np.zeros(len(x_val)) for _, _, x_val in splits]
+        return [np.zeros(len(x_val)) for _, _, x_val, _ in splits]
 
     monkeypatch.setattr(TabPFNRegressor, "fit", fit)
     monkeypatch.setattr(TabPFNRegressor, "predict", predict)
@@ -1392,14 +1407,13 @@ def _fake_weighted_api(monkeypatch: pytest.MonkeyPatch) -> list[np.ndarray]:
         assert list(X.columns) == ["a"]
         return _weighted_proba(X, self.weights_)
 
-    def splits(
-        self: Any, splits: list[Any], *, sample_weight: list[Any], **kwargs: object
-    ) -> list[np.ndarray]:
-        sent.extend(np.asarray(w) for w in sample_weight)
-        return [
-            _weighted_proba(x_test, np.asarray(w))
-            for (_, _, x_test), w in zip(splits, sample_weight, strict=True)
-        ]
+    def splits(self: Any, splits: Any, **kwargs: object) -> list[np.ndarray]:
+        outputs = []
+        for _, _, x_test, arguments in splits:
+            weights = np.asarray(arguments["sample_weight"])
+            sent.append(weights)
+            outputs.append(_weighted_proba(x_test, weights))
+        return outputs
 
     monkeypatch.setattr(models, "_authorize", lambda: None)
     monkeypatch.setattr(TabPFNClassifier, "fit", fit)
