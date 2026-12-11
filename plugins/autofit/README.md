@@ -254,13 +254,19 @@ some data a handful of experiments will not beat it.
 - **Claude.** The agent is Claude Code, running under your own login or API
   key. It reads your table the same way Claude Code reads any file you work on.
   No other LLM provider is involved.
-- **TabPFN API.** The rows are sent to the TabPFN API (`api.priorlabs.ai`) to
-  fit and score each experiment and to predict. The TabPFN client uploads the
+- **TabPFN API**, unless you set your own endpoint. The rows are sent to the
+  TabPFN API (`api.priorlabs.ai`) to fit and score each experiment and to
+  predict. The TabPFN client uploads the
   table and downloads the predictions through short-lived signed links to
   Google Cloud Storage (`storage.googleapis.com`) that the API hands out. The
   Prior Labs [privacy policy](https://priorlabs.ai/privacy-policy) and
   [docs](https://docs.priorlabs.ai) describe what the API keeps.
   Autofit tags its API calls with the `X-Prior-Source: autofit` header.
+- **Your own TabPFN endpoint**, when you set one with `/af configure`. The rows
+  go only to that endpoint: your container or Azure deployment over HTTP(S),
+  with its key, or your SageMaker endpoint through AWS, signed with your AWS
+  profile. Autofit then makes no call to the TabPFN API and needs no sign-in,
+  so no rows go to Prior Labs.
 - **Signing in.** `/af login` opens the Prior Labs sign-in page
   (`platform.priorlabs.ai`) in your browser; Autofit then gets its token from
   the TabPFN API.
