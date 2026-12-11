@@ -4076,6 +4076,32 @@ describe('/af configure', () => {
     expect(card).toContain("The endpoint's key")
   })
 
+  test('an address typed while its check runs: that check does not count, and Save waits for a new one', async ($, on) => {
+    let answered: (answer: Answer) => void = () => {}
+    const w = configured(on, () => onApi(), {
+      answer: argv =>
+        argv[1] === 'configure' && argv.includes('--check-only') && argv[3] === 'gpu-box:8080'
+          ? new Promise<Answer>(resolve => (answered = resolve))
+          : undefined,
+    })
+
+    await $.session.start(SESSION)
+    await $.command.run(typed('configure'))
+    await $.ui.render(BAND)
+    await $.ui.press({ plugin: 'autofit', key: 'tabpfn-container' })
+    await $.ui.render(BAND)
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-url', text: 'gpu-box:8080' })
+    await $.ui.render(BAND)
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-url', text: 'other-box:8080', kind: 'change' })
+    answered(ok({ tabpfn: 'server', url: 'http://gpu-box:8080/predict', saved: false, check: { ok: true, detail: DETAIL }, text: '' }))
+    await w.clock.advance(TICK)
+
+    const card = await $.ui.render(BAND)
+    expect(focusOrder(card)).not.toContain('configure-save')
+    expect(textOf(card)).not.toContain(`✓ ${DETAIL}`)
+    expect(inputOf(card, 'tabpfn-url')?.props?.value).toBe('other-box:8080')
+  })
+
   test('SageMaker: region, name and AWS profile, who it signs in as, then the check and the save', async ($, on) => {
     const w = configured(on, () => onApi())
 

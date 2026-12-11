@@ -23,8 +23,6 @@ from autofit.prerequisites import token_source
 
 # How each choice reads in the questions and the card's JSON.
 _API, _SERVER = "api", "server"
-# The hosts of Azure AI Foundry and Azure ML online endpoints.
-_AZURE_HOSTS = (".inference.ml.azure.com", ".inference.ai.azure.com")
 # What `ask` and the card offer to fill in for a container.
 _LOCAL = "http://localhost:8080"
 
@@ -84,8 +82,7 @@ def platform_of(url: str | None) -> str:
         return _API
     if url.startswith("sagemaker://"):
         return "sagemaker"
-    host = urlsplit(url).hostname or ""
-    return "azure" if host.endswith(_AZURE_HOSTS) else "container"
+    return "azure" if settings.on_azure(url) else "container"
 
 
 def aws(profile: str | None = None) -> dict:
@@ -108,7 +105,8 @@ def use_server(
     keeps the saved key, unless it was saved for another host, which it is never
     sent to: it is then removed. An empty `key` removes it. A SageMaker endpoint
     takes no key: it signs with the AWS profile `aws_profile` (saved with it),
-    else the one saved, else boto3's own. With not `save`, only checks.
+    else the one saved, else boto3's own; "" drops the saved one for boto3's
+    own. With not `save`, only checks.
 
     Raises:
         ValueError: If `url` is not an endpoint's address, a key is given for a
@@ -142,7 +140,7 @@ def use_server(
         return out
     path = settings.save_tabpfn_url(url)
     # The profile goes with a SageMaker endpoint; another endpoint drops it.
-    if aws_profile or not sagemaker:
+    if aws_profile is not None or not sagemaker:
         settings.save_aws_profile(aws_profile if sagemaker else None)
     note = ""
     if sagemaker or key is not None or (saved_key is None and _key_saved()):
@@ -254,12 +252,13 @@ def _ask(
         say("Type 1, 2, 3 or 4.")
     platform = _PLATFORMS[int(choice) - 1][0]
     if platform == _API:
-        out = use_api()
-        if not out["signed_in"] and sign_in is not None:
+        wants = not now["signed_in"] and sign_in is not None
+        if wants:
             answer = read("Sign in to the TabPFN API now? [Y/n] ").strip().lower()
-            if answer in ("", "y", "yes"):
-                signed = sign_in()
-                out["text"] = f"{out['text']}\n{signed.get('text', '')}".strip()
+            wants = answer in ("", "y", "yes")
+        out = use_api()
+        if wants:
+            out["text"] = f"{out['text']}\n{_sign_in(sign_in)}".strip()
         return out
     was = now["url"] if platform == current else None
     while True:
@@ -287,6 +286,14 @@ def _ask(
             "Not checked. ", f"The {_name(url)} answers: {detail}. ", 1
         )
         return out
+
+
+def _sign_in(sign_in: Callable[[], dict]) -> str:
+    """What the sign-in said; Ctrl-C stops it, the choice of the API saved."""
+    try:
+        return sign_in().get("text", "")
+    except KeyboardInterrupt:
+        return "Sign-in stopped: run `autofit login` (in Claude Code: /af login)."
 
 
 def _ask_endpoint(
@@ -326,7 +333,8 @@ def _ask_endpoint(
         except ValueError as e:
             say(f"✗ {e}")
             return _ask_endpoint(platform, None, read, say, read_secret)
-        return url, None, None if profile == "default" else profile
+        # "default": boto3's own choice, not a profile saved before.
+        return url, None, "" if profile == "default" else profile
     hint = (
         "the scoring URL: Foundry → your endpoint → Consume → REST endpoint"
         if platform == "azure"

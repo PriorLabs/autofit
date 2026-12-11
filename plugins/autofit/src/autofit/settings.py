@@ -81,6 +81,9 @@ HEALTH_PATH = "/health"
 _HEALTH_TIMEOUT_S = 5.0
 _PROBE_TIMEOUT_S = 90.0
 
+# The hosts of Azure AI Foundry and Azure ML online endpoints.
+AZURE_HOSTS = (".inference.ml.azure.com", ".inference.ai.azure.com")
+
 # AWS names, as SageMaker checks them.
 _REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$")
 _ENDPOINT_NAME = re.compile(r"^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$")
@@ -207,6 +210,11 @@ def normalize_url(text: str) -> str:
     return urlunsplit((parts.scheme, netloc, path, "", ""))
 
 
+def on_azure(url: str | None) -> bool:
+    """Whether an endpoint's address is an Azure AI Foundry or Azure ML one."""
+    return (urlsplit(url or "").hostname or "").endswith(AZURE_HOSTS)
+
+
 def sagemaker_parts(text: str) -> tuple[str, str]:
     """The region and endpoint name of `sagemaker://<region>/<endpoint-name>`.
 
@@ -307,16 +315,15 @@ def save_aws_profile(profile: str | None) -> Path:
 
 
 def aws_session(region: str | None = None, profile: str | None = None) -> object:
-    """A boto3 session signed by `profile`, else `aws_profile()`.
+    """A boto3 session signed by `profile`, else `aws_profile()`; "": boto3's own.
 
     Raises:
         botocore.exceptions.BotoCoreError: When the profile is not there.
     """
     import boto3
 
-    return boto3.Session(
-        profile_name=profile or aws_profile() or None, region_name=region
-    )
+    chosen = aws_profile() if profile is None else profile
+    return boto3.Session(profile_name=chosen or None, region_name=region)
 
 
 def aws_info(profile: str | None = None) -> dict:
@@ -400,7 +407,8 @@ def check_server(
     scoring path), a test prediction of a few rows does, as it does for a
     SageMaker endpoint, whose health only SageMaker reaches. The key is `key`,
     else the saved one unless not `use_saved_key`. A SageMaker endpoint is
-    signed by `aws_profile`, else the one saved. Follows no redirect.
+    signed by `aws_profile`, else the one saved; "" is boto3's own choice.
+    Follows no redirect.
     """
     try:
         url = normalize_url(url)

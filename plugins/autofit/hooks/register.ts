@@ -1790,6 +1790,8 @@ export function register(on: On, _options: PluginOptions = {}) {
       const c = configuring
       if (c && c[field] !== text) {
         c[field] = text
+        // A check passed for the address before, not this one.
+        c.check = null
         host?.redraw()
       }
     },
@@ -1880,6 +1882,11 @@ export function register(on: On, _options: PluginOptions = {}) {
       return // closed meanwhile
     }
     c.busy = null
+    if (targetOf(c) !== target) {
+      // Typed while the check ran: that answer is not for this address.
+      h.redraw()
+      return
+    }
     const check = serverCheckOf(target, run)
     if (check.ok) {
       c.check = check

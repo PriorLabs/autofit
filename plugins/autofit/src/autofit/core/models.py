@@ -139,7 +139,6 @@ _SAGEMAKER_TIMEOUT_S = 70.0
 # time limit counts the wait. `AUTOFIT_TABPFN_CONCURRENCY` sets another.
 _AZURE_CONCURRENCY = 3
 _SAGEMAKER_CONCURRENCY = 1
-_AZURE_HOST = ".inference.ml.azure.com"
 
 _waiting_lock = threading.Lock()
 _waiting = 0
@@ -475,7 +474,7 @@ def _concurrency(in_use: settings.TabPFN) -> int | None:
         return int(asked)
     if in_use.kind == settings.SAGEMAKER:
         return _SAGEMAKER_CONCURRENCY
-    if _AZURE_HOST in str(in_use.url):
+    if settings.on_azure(in_use.url):
         return _AZURE_CONCURRENCY
     return None
 
@@ -1116,7 +1115,7 @@ def get_model(
         kwargs["model_version"] = settings.SERVER_MODEL
         kwargs["tabpfn_systems"] = []
         kwargs["payload_format"] = "parquet"
-        azure = _AZURE_HOST in str(in_use.url)
+        azure = settings.on_azure(in_use.url)
         kwargs.setdefault("timeout_s", _AZURE_TIMEOUT_S if azure else _SERVER_TIMEOUT_S)
         return SERVER_MODEL_REGISTRY[name](**kwargs)
     kwargs["model_path"] = MODEL_PATH

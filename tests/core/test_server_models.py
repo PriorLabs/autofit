@@ -291,6 +291,7 @@ def test_predict__internal_error_the_requests_own__a_server_error_only(
     [
         ("http://gpu-box:8080", "", None),
         ("https://ep.eastus.inference.ml.azure.com/predict", "", 3),
+        ("https://ep.eastus.inference.ai.azure.com/score", "", 3),
         ("sagemaker://us-east-1/ep", "", 1),
         ("sagemaker://us-east-1/ep", "4", 4),
     ],
@@ -301,6 +302,21 @@ def test_concurrency__per_platform__the_variable_first(
     monkeypatch.setenv("AUTOFIT_TABPFN_CONCURRENCY", variable)
     endpoint = settings.TabPFN(settings.normalize_url(url), "file")
     assert models._concurrency(endpoint) == cap
+
+
+@pytest.mark.parametrize(
+    ("url", "timeout_s"),
+    [
+        ("https://ep.eastus.inference.ml.azure.com/predict", models._AZURE_TIMEOUT_S),
+        ("https://ep.eastus.inference.ai.azure.com/score", models._AZURE_TIMEOUT_S),
+        ("http://gpu-box:8080", models._SERVER_TIMEOUT_S),
+    ],
+)
+def test_get_model__azure_ml_and_foundry__azures_timeout(
+    url: str, timeout_s: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(settings.URL_VARIABLE, url)
+    assert models.get_model("tabpfn").timeout_s == timeout_s
 
 
 @pytest.fixture

@@ -348,6 +348,30 @@ def test_ask__sagemaker__region_name_and_profile(
     assert configure.show()["platform"] == "sagemaker"
 
 
+def test_ask__sagemaker__the_default_profile_drops_the_one_saved(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked: list[str | None] = []
+
+    def check(url: str, **kwargs: object) -> settings.ServerCheck:
+        checked.append(kwargs.get("aws_profile"))  # type: ignore[arg-type]
+        return settings.ServerCheck(True, "TabPFN-4 answered a test prediction")
+
+    configure.use_server("sagemaker://eu-west-1/old", aws_profile="mfa", check=False)
+    monkeypatch.setattr(settings, "check_server", check)
+    monkeypatch.setattr(
+        configure,
+        "aws",
+        lambda profile=None: {"profiles": ["default", "mfa"], "region": "eu-west-1"},
+    )
+    out = configure.ask(
+        read=_script("4", "", "tabpfn-4", "default", "y"), say=lambda _: None
+    )
+    assert out["saved"] and out["url"] == "sagemaker://eu-west-1/tabpfn-4"
+    assert checked == [""]
+    assert settings.aws_profile() is None
+
+
 def test_ask__api_without_a_sign_in__offers_it(config_file: Path) -> None:
     signed: list[bool] = []
     out = configure.ask(
@@ -357,6 +381,36 @@ def test_ask__api_without_a_sign_in__offers_it(config_file: Path) -> None:
     )
     assert signed == [True]
     assert out["text"].endswith("Signed in.")
+
+
+def test_ask__api__ctrl_c_at_the_sign_in_question__changes_nothing(
+    config_file: Path,
+) -> None:
+    configure.use_server("gpu-box:8080", check=False)
+
+    def read(prompt: str) -> str:
+        if prompt.startswith("Sign in"):
+            raise KeyboardInterrupt
+        return "1"
+
+    out = configure.ask(read=read, say=lambda _: None, sign_in=lambda: {})
+    assert out == {"saved": False, "text": "Nothing changed."}
+    assert settings.tabpfn().url == "http://gpu-box:8080/predict"
+
+
+def test_ask__api__ctrl_c_in_the_sign_in__the_api_saved_and_said(
+    config_file: Path,
+) -> None:
+    configure.use_server("gpu-box:8080", check=False)
+
+    def sign_in() -> dict:
+        raise KeyboardInterrupt
+
+    out = configure.ask(read=_script("1", ""), say=lambda _: None, sign_in=sign_in)
+    assert out["saved"] and not settings.tabpfn().server
+    assert out["text"].endswith(
+        "Sign-in stopped: run `autofit login` (in Claude Code: /af login)."
+    )
 
 
 def test_ask__an_empty_url_or_the_end_of_input__changes_nothing(
@@ -577,6 +631,30 @@ def test_configure__another_endpoint__the_aws_profile_dropped(
         configure.use_server("gpu-box:8080", aws_profile="mfa", check=False)
     configure.use_server("gpu-box:8080", check=False)
     assert settings.aws_profile() is None
+
+
+def test_configure__sagemaker__an_empty_profile_drops_the_saved_one(
+    config_file: Path,
+) -> None:
+    configure.use_server("sagemaker://us-east-1/ep", aws_profile="mfa", check=False)
+    configure.use_server("sagemaker://us-east-1/ep", check=False)
+    assert settings.aws_profile() == "mfa"
+    configure.use_server("sagemaker://us-east-1/ep", aws_profile="", check=False)
+    assert settings.aws_profile() is None
+
+
+@pytest.mark.parametrize(
+    ("url", "platform"),
+    [
+        ("https://ep.eastus.inference.ml.azure.com/predict", "azure"),
+        ("https://ep.eastus.inference.ai.azure.com/score", "azure"),
+        ("https://inference.ml.azure.com.evil.example/predict", "container"),
+        ("http://gpu-box:8080/predict", "container"),
+    ],
+)
+def test_platform_of__azure_ml_and_foundry_hosts(url: str, platform: str) -> None:
+    assert configure.platform_of(url) == platform
+    assert settings.on_azure(url) is (platform == "azure")
 
 
 def test__main__configure_aws__without_credentials__says_so(
