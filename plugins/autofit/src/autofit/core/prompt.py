@@ -19,6 +19,7 @@ from autofit.core.models import (
     MAX_FEATURES_PER_ESTIMATOR,
     MODEL_NAME,
     N_ESTIMATORS,
+    EndpointBroken,
     UsageLimitReached,
     get_model,
 )
@@ -892,7 +893,9 @@ def setup_working_directory(
             portfolio_attempted += 1
             result = run_config(i, name, description, model_kwargs)
             error = str(result.get("metrics", {}).get("error") or "")
-            refused = error.startswith(f"{UsageLimitReached.__name__}: ")
+            refused = error.startswith(
+                (f"{UsageLimitReached.__name__}: ", f"{EndpointBroken.__name__}: ")
+            )
             score = result.get("metrics", {}).get("score")
             if result.get("status") == "success" and baseline_ok and score is not None:
                 beats = (

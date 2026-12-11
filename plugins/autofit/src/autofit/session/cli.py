@@ -56,6 +56,8 @@ GETTING_STARTED = """\
 A run, start to end:
 
   autofit login                                  # sign in to the TabPFN API
+                                                 # (or `autofit configure`: your
+                                                 # own TabPFN server instead)
   autofit doctor                                 # token, Claude Code, its login, uv
   autofit start churn.csv --target churn --context "one row per customer"
   autofit wait                                   # until it needs you or ends
@@ -70,7 +72,17 @@ command's options; --json prints its data as JSON."""
 SECTIONS = (
     (
         "Start and follow",
-        ("login", "doctor", "start", "status", "wait", "log", "recap", "results"),
+        (
+            "login",
+            "configure",
+            "doctor",
+            "start",
+            "status",
+            "wait",
+            "log",
+            "recap",
+            "results",
+        ),
     ),
     (
         "Steer a running fit",
@@ -223,6 +235,8 @@ def _run(args: argparse.Namespace) -> dict | list:
             )
         except login.LoginError as e:
             raise control.ControlError(str(e)) from e
+    if args.command == "configure":
+        return _configure(args)
     if args.command == "start":
         return control.start(
             args.data,
@@ -335,6 +349,55 @@ def _run(args: argparse.Namespace) -> dict | list:
             raise LookupError("say which session to archive: autofit archive -s ID")
         return control.archive(args.session, not args.undo, session_root=root)
     return control.list_sessions(root, data=args.data, archived=args.archived)
+
+
+def _configure(args: argparse.Namespace) -> dict:
+    """`autofit configure`: by its flags, else by asking in a terminal."""
+    from autofit import configure
+
+    if (
+        args.check_only or args.no_check or args.tabpfn_key_stdin
+    ) and not args.tabpfn_url:
+        raise ValueError(
+            "--check-only, --no-check and --tabpfn-key-stdin go with --tabpfn-url"
+        )
+    if args.aws_profile and not (args.tabpfn_url or args.aws):
+        raise ValueError("--aws-profile goes with --tabpfn-url or --aws")
+    if args.check_only and args.no_check:
+        raise ValueError("--check-only and --no-check exclude each other")
+    if args.show:
+        return configure.show()
+    if args.aws:
+        return configure.aws(args.aws_profile)
+    if args.tabpfn_url:
+        # Read whole, so a key never shows in the process list or the shell's
+        # history; an empty one removes the key saved.
+        key = sys.stdin.read().strip() if args.tabpfn_key_stdin else None
+        return configure.use_server(
+            args.tabpfn_url,
+            key=key,
+            aws_profile=args.aws_profile,
+            check=not args.no_check,
+            save=not args.check_only,
+        )
+    if args.tabpfn_api:
+        return configure.use_api()
+    if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError(
+            "no terminal to ask in: give --show, --tabpfn-url URL or --tabpfn-api"
+        )
+
+    def sign_in() -> dict:
+        from autofit import login
+
+        try:
+            return login.login(
+                open_browser=True, say=lambda text: print(text, file=sys.stderr)
+            )
+        except login.LoginError as e:
+            return {"text": f"Not signed in: {e}. Run `autofit login` later."}
+
+    return configure.ask(sign_in=sign_in)
 
 
 def _fmt(value: object) -> str:
@@ -695,7 +758,7 @@ def _parser() -> argparse.ArgumentParser:
             help="where sessions live "
             "(default: $AUTOFIT_SESSION_ROOT, else ~/.autofit/sessions)",
         )
-        if name not in ("login", "start", "sessions", "doctor"):
+        if name not in ("login", "configure", "start", "sessions", "doctor"):
             p.add_argument(
                 "-s",
                 "--session",
@@ -732,6 +795,57 @@ def _parser() -> argparse.ArgumentParser:
         "--finish",
         action="store_true",
         help="wait for the approval of the code `--start` printed, and save the token",
+    )
+    configure = add(
+        "configure",
+        "which TabPFN Autofit uses: the TabPFN API or your own TabPFN server; "
+        "asks in a terminal",
+    )
+    choice = configure.add_mutually_exclusive_group()
+    choice.add_argument(
+        "--show",
+        action="store_true",
+        help="only say which TabPFN Autofit uses and where that was set",
+    )
+    choice.add_argument(
+        "--tabpfn-url",
+        metavar="URL",
+        help="use your TabPFN endpoint at URL once it answers with TabPFN-4: a "
+        "container (http://gpu-box:8080, /predict by default), an Azure scoring URL, "
+        "or sagemaker://<region>/<endpoint-name>",
+    )
+    choice.add_argument(
+        "--aws",
+        action="store_true",
+        help="only list the AWS profiles and SageMaker regions, and who the profile "
+        "signs in as (for /af configure)",
+    )
+    choice.add_argument(
+        "--tabpfn-api",
+        action="store_true",
+        help="use the Prior Labs TabPFN API (sign in with `autofit login`)",
+    )
+    configure.add_argument(
+        "--check-only",
+        action="store_true",
+        help="with --tabpfn-url: only check the server, save nothing",
+    )
+    configure.add_argument(
+        "--no-check",
+        action="store_true",
+        help="with --tabpfn-url: save without asking the server (it may be down)",
+    )
+    configure.add_argument(
+        "--tabpfn-key-stdin",
+        action="store_true",
+        help="with --tabpfn-url: read the endpoint's key (Azure, or a container "
+        "behind one) from standard input; empty removes the saved key",
+    )
+    configure.add_argument(
+        "--aws-profile",
+        metavar="NAME",
+        help="with a sagemaker:// --tabpfn-url: the AWS profile that signs its "
+        "requests, saved with it; with --aws: whose identity to show",
     )
     start = add("start", "start the Autofit loop on a CSV; returns at once")
     start.add_argument("data", help="a CSV with the target column")

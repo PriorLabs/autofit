@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from autofit import settings
 from autofit.prerequisites import (
     LOGIN_TOKEN_FILE,
     api_url,
@@ -72,7 +73,11 @@ def login(
     A login token the API still accepts is kept unless `force`: each sign-in makes
     a new token, and the API keeps a few per user, dropping the oldest, which can
     be the user's sign-in on the platform.
+
+    With a TabPFN server set there is nothing to sign in to (`no_sign_in`).
     """
+    if no_sign_in := _no_sign_in():
+        return no_sign_in
     if not force and (already := _already_signed_in()):
         return already
     with client or _client(api_url()) as http:
@@ -96,7 +101,10 @@ def start(
     For a caller that shows the link and code before it waits, as `/af login` and
     Claude do: `finish` then waits for the approval. The code waits in
     `pending_file`, readable by the user alone, until `finish` takes it.
+    With a TabPFN server set there is nothing to sign in to: `already`, and why.
     """
+    if no_sign_in := _no_sign_in():
+        return no_sign_in
     if not force and (already := _already_signed_in()):
         return {**already, "already": True}
     with client or _client(api_url()) as http:
@@ -156,6 +164,33 @@ def pending_file() -> Path:
     """Where `start` keeps the code for `finish`: next to the login's token."""
     token = login_token_file()
     return token.with_name(f"{token.name}.pending")
+
+
+def _no_sign_in() -> dict | None:
+    """The answer when a TabPFN server is set, which has no sign-in; else None.
+
+    A setting that is not valid is the setting's to fix, not a sign-in's.
+    """
+    try:
+        in_use = settings.tabpfn()
+    except ValueError as e:
+        raise LoginError(f"{e}. Fix it with {settings.how_to_configure()}") from None
+    if not in_use.server:
+        return None
+    switch = (
+        f"Unset {settings.URL_VARIABLE} to use the Prior Labs TabPFN API"
+        if in_use.source == "variable"
+        else f"{settings.how_to_configure(' --tabpfn-api')} switches to the Prior "
+        "Labs TabPFN API"
+    )
+    return {
+        "already": True,
+        "server": in_use.url,
+        "text": (
+            f"Autofit uses your TabPFN server at {in_use.url}; there is nothing to "
+            f"sign in to. {switch}."
+        ),
+    }
 
 
 def _client(base_url: str) -> httpx.Client:

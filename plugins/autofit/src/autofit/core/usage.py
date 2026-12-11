@@ -8,6 +8,9 @@ has used (`get_api_usage`); neither takes tokens.
 Both answer None when the API cannot tell (no token, no answer in time, an
 older server): Autofit then runs as if there were no limit, and the API's own
 refusal (`UsageLimitReached`) still ends the run with the best model so far.
+
+On the user's own TabPFN server (`autofit.settings`) there is no budget: neither
+asks the API, `tokens_left` says there is no limit and `experiment_tokens` None.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from autofit import settings
 from autofit.core.models import MODEL_PATH, N_ESTIMATORS, _authorize
 from autofit.core.server_cv import _within
 
@@ -43,8 +47,24 @@ def _ask(call: Callable[[], Any]) -> Any:
         return None
 
 
+def _on_server() -> bool:
+    """Whether a TabPFN server is in use; a setting that is not valid counts as one.
+
+    The API is not asked then either: a fit says what is wrong with the setting.
+    """
+    try:
+        return settings.tabpfn().server
+    except ValueError:
+        return True
+
+
 def tokens_left() -> TokensLeft | None:
-    """What the account has left of its budgets; None when the API cannot tell."""
+    """What the account has left of its budgets; None when the API cannot tell.
+
+    On a TabPFN server, no limit.
+    """
+    if _on_server():
+        return TokensLeft(None, None, None)
     from tabpfn_client.client import ServiceClient
     from tabpfn_client.config import get_access_token
 
@@ -80,7 +100,10 @@ def experiment_tokens(
     Each of its `n_folds` folds predicts one in `n_splits` of the `rows` from the
     rest, with the table's `columns`. Experiments that add columns take a little
     more on large tables; small ones are charged the API's minimum per fold.
+    None on a TabPFN server, which takes no tokens.
     """
+    if _on_server():
+        return None
     from tabpfn_client.api_models import EstimateCostRequest
     from tabpfn_client.client import ServiceClient
     from tabpfn_client.config import get_access_token

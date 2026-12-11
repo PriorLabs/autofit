@@ -590,3 +590,29 @@ def test_write_private__a_folder_the_user_named__keeps_its_mode(
 
     assert stat.S_IMODE(token_file.parent.stat().st_mode) == 0o755
     assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+
+
+def test_login__a_tabpfn_server_set__nothing_to_sign_in_to(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOFIT_TABPFN_URL", "gpu-box:8080")
+    started = login.start(open_browser=False)
+    signed = login.login(open_browser=False, say=lambda _: pytest.fail("asked"))
+
+    assert started == signed
+    assert (
+        started["already"] is True
+        and started["server"] == "http://gpu-box:8080/predict"
+    )
+    assert "nothing to sign in to" in started["text"]
+    assert "Unset AUTOFIT_TABPFN_URL" in started["text"]
+    assert not token_file.exists()
+
+
+def test_login__a_tabpfn_setting_that_is_not_a_url__says_how_to_fix_it_once(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOFIT_TABPFN_URL", "ftp://x")
+    with pytest.raises(login.LoginError) as e:
+        login.start(open_browser=False)
+    assert str(e.value).lower().count("fix it with") == 1

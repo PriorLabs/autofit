@@ -1958,23 +1958,26 @@ def check_setup(
         pool.shutdown(wait=False)
 
     plugin = os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
-    token, source = token_source()
-    accepted = token_accepted(token) if token else False
-    if token is None:
-        detail = "no TabPFN API token"
-    elif accepted is None:
-        # No answer is no verdict on the token: a fit then says what went wrong.
-        detail = "TabPFN API token set, not checked: the TabPFN API could not tell"
-    elif accepted:
-        detail = "TabPFN API token valid"
-    else:
-        # The mod's line under the prompt reads it: a sign-in to redo.
-        detail = (
-            "TabPFN sign-in expired"
-            if source == "login"
-            else "TabPFN API token not valid"
-        )
-    check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
+    on_server, server_url = _check_tabpfn_server(check, plugin)
+    accepted: bool | None = None
+    if not on_server:
+        token, source = token_source()
+        accepted = token_accepted(token) if token else False
+        if token is None:
+            detail = "no TabPFN API token"
+        elif accepted is None:
+            # No answer is no verdict on the token: a fit then says what went wrong.
+            detail = "TabPFN API token set, not checked: the TabPFN API could not tell"
+        elif accepted:
+            detail = "TabPFN API token valid"
+        else:
+            # The mod's line under the prompt reads it: a sign-in to redo.
+            detail = (
+                "TabPFN sign-in expired"
+                if source == "login"
+                else "TabPFN API token not valid"
+            )
+        check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
     account = None
     try:
         exe = resolve_claude_executable()
@@ -2051,11 +2054,68 @@ def check_setup(
             },
         },
     }
+    if on_server:
+        out["tabpfn_server"] = server_url
     if asked is not None:
-        # A refused token's answer says nothing about the account.
-        left = asked.result() if accepted is not False else None
+        # A refused token's answer says nothing about the account; a server has
+        # no tokens to count.
+        left = asked.result() if accepted is not False and not on_server else None
         out["tabpfn_tokens_left"] = asdict(left) if left else None
     return out
+
+
+def _check_tabpfn_server(
+    check: Callable[..., None], plugin: bool
+) -> tuple[bool, str | None]:
+    """`check_setup`'s `tabpfn_server` row when a TabPFN server is set.
+
+    Whether the row replaces the token's, and the server's URL. (False, None) when
+    Autofit uses the TabPFN API: the token is checked instead. A setting that is
+    not a URL fails here, with no URL, and is not taken for the API.
+    """
+    from autofit import settings
+
+    where = settings.CONFIGURE if plugin else f"`{settings.CONFIGURE_SHELL}`"
+    try:
+        in_use = settings.tabpfn()
+    except ValueError as e:
+        check(
+            "tabpfn_server",
+            False,
+            f"TabPFN server setting not valid: {e}",
+            f"Set the server's URL with {where}, or switch to the Prior Labs TabPFN "
+            "API there.",
+        )
+        return True, None
+    if not in_use.server:
+        return False, None
+    url = str(in_use.url)
+    server = settings.check_server(url)
+    lead = f"TabPFN: {settings.describe(in_use, plugin=plugin)}"
+    change = (
+        f"change it with {where}"
+        if in_use.source == "file"
+        else f"change {settings.URL_VARIABLE}"
+    )
+    if in_use.kind == settings.SAGEMAKER:
+        region, name = in_use.sagemaker
+        fix = (
+            f"Sign in to AWS (AWS_PROFILE, `aws sso login`) with access to the "
+            f"SageMaker endpoint {name} in {region} and check it is InService, or "
+            f"{change}."
+        )
+    else:
+        fix = (
+            f"Start the TabPFN server at {url}, or check its key ({where}, or "
+            f"{settings.KEY_VARIABLE}), or {change}."
+        )
+    check(
+        "tabpfn_server",
+        server.ok,
+        f"{lead}, {server.detail}" if server.ok else f"{lead}: {server.detail}",
+        fix,
+    )
+    return True, url
 
 
 def list_sessions(

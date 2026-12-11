@@ -21,10 +21,11 @@ from session_helpers import (
     yes_no,
 )
 
-from autofit import steering
+from autofit import settings, steering
 from autofit.core import models
 from autofit.session.host import PROTOCOL_VERSION
 from autofit.session.sessions import read_meta
+from tests.fake_tabpfn_server import fake_tabpfn_server
 
 
 @pytest.fixture
@@ -103,6 +104,55 @@ def test__steer__after_the_fit__note_for_the_next_round_then_continue(
     assert [e["round"] for e in fitting] == [1, 2]  # round 2 from its start
     states = [m["state"] for m in read_meta(harness.host.session_dir)["messages"]]
     assert len(states) == 2 and "note" not in states  # both reached the agent
+
+
+def test__fit__on_a_tabpfn_server__no_token_kept_for_the_session(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TABPFN_TOKEN")  # a server needs none
+    with fake_tabpfn_server() as server:
+        monkeypatch.setenv(settings.URL_VARIABLE, server.url)
+        result = _fit(harness, tmp_path)
+        assert result["type"] == "fit.result", result.get("message")
+        # Every TabPFN call of the session went to the server.
+        assert server.requests
+        assert {r["model_version"] for r in server.requests} == {"v4"}
+        assert read_meta(harness.host.session_dir)["tabpfn"] == {
+            "url": server.url + "/predict"
+        }
+
+        # The setting changes; the session keeps the server it started with.
+        monkeypatch.setenv(settings.URL_VARIABLE, "api")
+        harness.request({"type": "continue", "iterations": 1})
+        harness.wait_for(
+            lambda e: e["type"] == "fit.result" and e["round"] == 2, timeout=120
+        )
+        assert harness.host.tabpfn == {"url": server.url + "/predict"}
+        url = server.url
+
+    # The server is gone: the next round is refused before it starts.
+    reply = harness.request({"type": "continue", "iterations": 1})
+    assert reply["type"] == "host.error"
+    assert reply["message"].startswith(
+        f"the TabPFN server cannot run Autofit: no answer from {url}"
+    )
+
+
+def test__fit__tabpfn_server_without_tabpfn_4__refused_before_it_starts(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with fake_tabpfn_server(["v3.5"]) as server:
+        monkeypatch.setenv(settings.URL_VARIABLE, server.url)
+        reply = harness.request(
+            {
+                "type": "fit",
+                "data": {"csv": str(churn_csv(tmp_path / "c.csv")), "target": "churn"},
+                "config": CONFIG,
+            }
+        )
+    assert reply["type"] == "host.error"
+    assert "has no TabPFN-4 (it has v3.5)" in reply["message"]
+    assert not server.requests
 
 
 @pytest.mark.parametrize(

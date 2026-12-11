@@ -433,6 +433,10 @@ class Host:
         # (`prerequisites.claude_account`), asked as each round starts.
         self.tabpfn_left: dict | None = None
         self.claude_account: str | None = None
+        # The TabPFN the session runs on, settled when it starts and kept for every
+        # round: `{"url": <the TabPFN server's>}`, or `{"url": None}` for the TabPFN
+        # API (`autofit.settings`). None until a fit starts.
+        self.tabpfn: dict | None = None
         self._last_mtimes: tuple = ()
         self.live_path: str | None = None  # the live page, once written
         self._live_key: tuple | None = None  # what the live page last showed
@@ -619,7 +623,10 @@ class Host:
                 self.save_meta()
 
     def _pause_at_limit(self, kind: str, reason: str) -> None:
-        """Pauses the session at a limit of the user's accounts (`claude`, `tabpfn`).
+        """Pauses the session at a limit of the user's accounts or endpoint.
+
+        `kind`: `claude`, `tabpfn` (the API's tokens) or `endpoint` (the user's
+        TabPFN endpoint fails every request).
 
         Nothing more runs or is spent until the user resumes, once the limit has
         reset (an experiment refused again pauses it again), or stops, which
@@ -653,10 +660,12 @@ class Host:
         Asked once per new experiment record while experiments still run, after a
         first one scored: the API's refusal of the last one for the token limit,
         or fewer tokens left than an experiment takes, pauses the fit
-        (`_pause_at_limit`). A refused baseline is the failed baseline's to
-        report, and once the budget is used up the fit ends on it anyway.
+        (`_pause_at_limit`), as does the user's endpoint failing request after
+        request (`EndpointBroken`), which only they can fix. A refused baseline is
+        the failed baseline's to report, and once the budget is used up the fit
+        ends on it anyway.
         """
-        from autofit.core.models import UsageLimitReached
+        from autofit.core.models import EndpointBroken, UsageLimitReached
 
         n = progress.n_done
         with self.lock:
@@ -674,9 +683,16 @@ class Host:
         if n >= budget:
             return  # no experiment comes next
         last = progress.experiments[-1]
-        refused = last.status == "error" and (last.error or "").startswith(
-            f"{UsageLimitReached.__name__}: "
-        )
+        error = (last.error or "") if last.status == "error" else ""
+        if error.startswith(f"{EndpointBroken.__name__}: "):
+            threading.Thread(
+                target=self._pause_at_limit,
+                args=("endpoint", error.split(": ", 1)[-1]),
+                name="tabpfn-endpoint",
+                daemon=True,
+            ).start()
+            return
+        refused = error.startswith(f"{UsageLimitReached.__name__}: ")
         threading.Thread(
             target=self._pause_at_tabpfn_limit,
             args=(last.error if refused else None,),
@@ -987,6 +1003,7 @@ class Host:
                 "llm_cost_usd": self.agent_cost,
                 "claude_account": self.claude_account,
                 "tabpfn_left": self.tabpfn_left,
+                "tabpfn": self.tabpfn,
                 "llm_tokens": self.agent_tokens,
                 "messages": self.messages,
                 "decisions": self.decisions[-_DECISIONS_KEPT:],
@@ -1019,6 +1036,8 @@ class Host:
         self.max_cost_usd = meta.get("max_cost_usd")
         self.claude_account = meta.get("claude_account")
         self.tabpfn_left = meta.get("tabpfn_left")
+        # A session saved before TabPFN servers ran on the TabPFN API.
+        self.tabpfn = meta.get("tabpfn") or ({"url": None} if self.source else None)
         self.profile = meta.get("profile")
         self.dataset = meta.get("dataset")
         self.cv_key = meta.get("cv_key")
@@ -1388,6 +1407,7 @@ class Host:
                 f"timeout must be at least 60 seconds per fold, not {timeout!r}"
             )
         self._check_agent(config)
+        cmd["tabpfn_url"] = self._check_tabpfn(_settled_tabpfn_url())
         audience = cmd.get("audience")
         if audience is not None and audience not in AUDIENCES:
             raise CommandError(
@@ -1401,15 +1421,9 @@ class Host:
 
     @staticmethod
     def _check_agent(config: dict) -> None:
-        """Claude Code is there, the agent's model and effort exist, and a token."""
+        """Claude Code is there, and the agent's model and effort exist."""
         from autofit.core.agent import effort_level, model_id
-        from autofit.prerequisites import (
-            NO_TOKEN,
-            TOKEN_NOT_VALID,
-            resolve_claude_executable,
-            tabpfn_token,
-            token_well_formed,
-        )
+        from autofit.prerequisites import resolve_claude_executable
 
         try:
             model_id(config.get("model"))
@@ -1417,11 +1431,53 @@ class Host:
             resolve_claude_executable()
         except (ValueError, RuntimeError) as e:
             raise CommandError(str(e)) from None
+
+    @property
+    def _tabpfn_url(self) -> str | None:
+        """The TabPFN server the session runs on; None for the TabPFN API."""
+        return (self.tabpfn or {}).get("url")
+
+    def _pin_tabpfn(self, url: str | None) -> None:
+        """Run on `url`'s TabPFN, the API for None, whatever the setting says later.
+
+        In this process's environment, which the agent and every experiment it
+        runs inherit (`autofit.settings.URL_VARIABLE`).
+        """
+        from autofit import settings
+
+        self.tabpfn = {"url": url}
+        os.environ.update(settings.pin_environment(url))
+
+    @staticmethod
+    def _check_tabpfn(url: str | None) -> str | None:
+        """Check that the session's TabPFN can run; `url` back.
+
+        The server at `url` answers with TabPFN-4, or, for None, the API has a
+        token. A server that does not answer is refused here, not experiment by
+        experiment; the API's token is only looked at, as a fit checks it anyway.
+        """
+        from autofit import settings
+        from autofit.prerequisites import (
+            NO_TOKEN,
+            TOKEN_NOT_VALID,
+            tabpfn_token,
+            token_well_formed,
+        )
+
+        if url is not None:
+            check = settings.check_server(url)
+            if not check.ok:
+                raise CommandError(
+                    f"the TabPFN server cannot run Autofit: {check.detail}. Start it, "
+                    f"or change it with {settings.how_to_configure()}"
+                )
+            return url
         token = tabpfn_token()
         if token is None:
             raise CommandError(NO_TOKEN)
         if not token_well_formed(token):
             raise CommandError(TOKEN_NOT_VALID)
+        return None
 
     @command("fit", states={"idle"}, fit=True)
     def _fit(self, cmd: dict) -> None:
@@ -1431,6 +1487,7 @@ class Host:
         from autofit.core.evaluate import load_custom_metric
         from autofit.core.prompt import check_table_keys
 
+        self._pin_tabpfn(cmd.get("tabpfn_url"))
         source = dict(cmd["data"])
         X, y = load_data(source)
         tables = load_tables(source.get("tables"))
@@ -1565,6 +1622,7 @@ class Host:
         # from somewhere without the token (the CLI in a shell), and a refused
         # round must not count in `round`.
         self._check_agent({**self.config, **_agent_choice(cmd)})
+        self._check_tabpfn(self._tabpfn_url)
         iterations = cmd.get("iterations")
         if iterations is not None and (
             not isinstance(iterations, int) or iterations < 1
@@ -1605,6 +1663,7 @@ class Host:
         from autofit.core import Autofit
         from autofit.core.agent import effort_level, model_id
 
+        self._pin_tabpfn(self._tabpfn_url)
         rebuild = bool(cmd.get("rebuild"))
         iterations = cmd["iterations"]  # `_check_continue` set it
         # By their ids, so status, the sidebar and later rounds name what runs.
@@ -2280,6 +2339,20 @@ def _refers(ref: str, entry: dict) -> bool:
 def _agent_choice(cmd: dict) -> dict:
     """The agent's model and effort a `continue` command changes, as given."""
     return {k: cmd[k] for k in ("model", "effort") if cmd.get(k) is not None}
+
+
+def _settled_tabpfn_url() -> str | None:
+    """The TabPFN server a new session runs on, None for the TabPFN API.
+
+    Raises:
+        CommandError: If the setting holds a URL that is not one.
+    """
+    from autofit import settings
+
+    try:
+        return settings.tabpfn().url
+    except ValueError as e:
+        raise CommandError(f"{e}. Fix it with {settings.how_to_configure()}") from None
 
 
 def _timestamp(record: dict) -> float:

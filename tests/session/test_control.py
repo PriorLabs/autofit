@@ -2284,6 +2284,42 @@ def test__tabpfn_refuses_an_experiment__pauses__a_later_round_runs_again(
     assert finished["finished"] and finished["stop_reason"] == "budget"
 
 
+def test__the_endpoint_breaks__the_session_pauses_for_the_user_to_fix_it(
+    tmp_path: Path, env: dict[str, str]
+) -> None:
+    root = tmp_path / "sessions"
+    csv = churn_csv(tmp_path / "churn.csv")
+    with mock.patch.dict(
+        os.environ,
+        {
+            **env,
+            "FAKE_TABPFN_REFUSE_AFTER": f"4,{tmp_path / 'predictions'}",
+            "FAKE_TABPFN_BROKEN": "1",
+            "FAKE_TABPFN_DELAY": "1",
+        },
+    ):
+        started = control.start(
+            csv,
+            target="churn",
+            config={**CONFIG, "max_iterations": 8, "use_portfolio": True},
+            session_root=root,
+        )
+    sid = started["session_id"]
+    _wait(sid, root)
+    _until(lambda: control.status(sid, session_root=root)["phase"] == "agent")
+    held = control.status(sid, session_root=root, all_experiments=True)
+    control.stop(sid, session_root=root)
+    _fitted(sid, root)
+
+    assert held["control"]["paused"]
+    assert held["control"]["limit"] == {
+        "kind": "endpoint",
+        "reason": "the TabPFN server at http://gpu-box:8080/predict fails every "
+        "request, a test prediction of a few rows too",
+    }
+    assert [e["name"] for e in held["experiments"]][0] == "baseline"
+
+
 @pytest.mark.parametrize(
     ("event", "said"),
     [
@@ -2400,3 +2436,50 @@ def test__ensemble__single_on_a_finished_session__says_continue_rebuilds(
     assert out["text"].startswith("Final model: the best experiment alone")
     assert "pins count only in the ensemble" in out["text"]
     assert "`autofit continue` does that, with no new experiment" in out["text"]
+
+
+def test__check_setup__tabpfn_server__its_check_in_place_of_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+    from tests.fake_tabpfn_server import fake_tabpfn_server
+
+    monkeypatch.delenv("TABPFN_TOKEN", raising=False)
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+    with fake_tabpfn_server() as server:
+        settings.save_tabpfn_url(server.url)
+        ready = control.check_setup(tmp_path / "sessions", tabpfn_tokens=True)
+        server.models = ["v3.5"]
+        old = control.check_setup(tmp_path / "sessions")
+
+    row = ready["checks"][0]
+    assert [c["name"] for c in ready["checks"]][0] == "tabpfn_server"
+    assert "tabpfn_token" not in [c["name"] for c in ready["checks"]]
+    assert row["ok"] and row["detail"] == (
+        f"TabPFN: your TabPFN server at {server.url}/predict (set with /af "
+        "configure), "
+        "TabPFN-4 available (v3.5, v4), 2 GPUs"
+    )
+    assert ready["tabpfn_server"] == server.url + "/predict"
+    assert ready["tabpfn_tokens_left"] is None  # a server counts no tokens
+    failing = old["checks"][0]
+    assert not failing["ok"] and "has no TabPFN-4" in failing["detail"]
+    assert failing["fix"] == (
+        f"Start the TabPFN server at {server.url}/predict, or check its key (/af "
+        "configure, or AUTOFIT_TABPFN_KEY), or change it with /af configure."
+    )
+
+
+def test__check_setup__tabpfn_setting_not_a_url__a_failed_server_row_without_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOFIT_TABPFN_URL", "ftp://x")
+    out = control.check_setup(tmp_path / "sessions", tabpfn_tokens=True)
+
+    names = [c["name"] for c in out["checks"]]
+    assert "tabpfn_token" not in names
+    row = out["checks"][names.index("tabpfn_server")]
+    assert not row["ok"] and row["detail"].startswith("TabPFN server setting not valid")
+    assert out["tabpfn_server"] is None
+    assert out["tabpfn_tokens_left"] is None

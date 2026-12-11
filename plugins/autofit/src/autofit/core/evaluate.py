@@ -49,6 +49,7 @@ from autofit.core.metrics import (
     regression_output_type,
 )
 from autofit.core.models import (
+    EndpointBroken,
     UsageLimitReached,
     allowed_model_classes,
     api_waiting,
@@ -1466,7 +1467,7 @@ def evaluate(
                 )
             except server_cv.JobTimeout as e:
                 raise _ExperimentTimeout("Experiment exceeded time limit") from e
-            except UsageLimitReached:
+            except (UsageLimitReached, EndpointBroken):
                 raise  # every fold on its own would be refused too
             except Exception as e:
                 print(

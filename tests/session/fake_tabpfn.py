@@ -5,8 +5,10 @@ they start get it from `startup/sitecustomize.py` (see `session_helpers.fake_env
 
 With $FAKE_TABPFN_REFUSE_AFTER ("<n>,<count file>"), every prediction after the
 first n, counted across processes in the file, is refused for the account's token
-limit, as `_call_with_retry` raises it. $FAKE_TABPFN_DELAY (seconds) slows each
-prediction, so a run outlasts the host's look at the session's files.
+limit, as `_call_with_retry` raises it; with $FAKE_TABPFN_BROKEN set, it fails
+as the user's broken endpoint does (`EndpointBroken`). $FAKE_TABPFN_DELAY
+(seconds) slows each prediction, so a run outlasts the host's look at the
+session's files.
 """
 
 from __future__ import annotations
@@ -33,7 +35,13 @@ def _refuse_past_the_limit() -> None:
     with open(count_file, "a") as f:
         f.write(".")
     if os.path.getsize(count_file) > int(allowed):
-        from autofit.core.models import UsageLimitReached
+        from autofit.core.models import EndpointBroken, UsageLimitReached
+
+        if os.environ.get("FAKE_TABPFN_BROKEN"):
+            raise EndpointBroken(
+                "the TabPFN server at http://gpu-box:8080/predict fails every "
+                "request, a test prediction of a few rows too"
+            )
 
         raise UsageLimitReached(
             "the TabPFN API's token limit is used up: Daily usage limit reached. "
