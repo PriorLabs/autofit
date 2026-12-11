@@ -293,6 +293,7 @@ _TRAIN_PY_NAMES = frozenset(
         "get_model",
         "load_table",
         "extra_tables",
+        "join_keys",
         "pipeline",
     }
 )
@@ -311,6 +312,36 @@ def check_table_name(name: str) -> None:
             "table, so it must be a Python identifier that is not a keyword, a "
             f"builtin or one of {', '.join(sorted(_TRAIN_PY_NAMES))}"
         )
+
+
+def check_table_keys(
+    X: pd.DataFrame, tables: dict[str, pd.DataFrame], keys: object
+) -> None:
+    """Refuse a join key that does not join the rows to its table.
+
+    It must be a column of both, and they must share a value: a key whose values
+    differ in kind (`1` and `"001"`) would leave the table empty in every fold.
+    """
+    if keys is None:
+        return
+    if not isinstance(keys, dict):
+        raise ValueError(f"table_keys must map table names to columns, not {keys!r}")
+    for name, key in keys.items():
+        if name not in tables:
+            raise ValueError(f"table_keys names {name!r}, which is not a lookup table")
+        if not isinstance(key, str):
+            raise ValueError(f"the join key of table {name!r} must be a column name")
+        table = tables[name]
+        for frame, what in ((X, "the main table"), (table, f"table {name!r}")):
+            if key not in frame.columns:
+                raise ValueError(
+                    f"join key {key!r} of table {name!r} is not a column of {what}"
+                )
+        if len(table) and not table[key].isin(X[key]).any():
+            raise ValueError(
+                f"join key {key!r} of table {name!r}: no value in the table is one "
+                "of the main table's"
+            )
 
 
 def _model_call(model_name: str, kwargs: dict) -> str:
@@ -381,16 +412,18 @@ and override build_features() to engineer features from lookup tables:
     class MyFeatures(ExtraTablesTransformer):
         def build_features(self, X, extra_tables):
             table = extra_tables["{first_extra_name}"]
-            agg = table.groupby("ID").size().rename("n_rows").reset_index()
-            return X.merge(agg, on="ID", how="left").fillna(0)
+            ...  # join a keyed table on its key; learn from a reference table whole
+            return features
 
     pipeline = Pipeline([
-        ("features", MyFeatures(extra_tables=extra_tables)),
+        ("features", MyFeatures(extra_tables=extra_tables, join_keys=join_keys)),
         ("model", get_model("{model_name}")),
     ])
 
 Extra tables are stored inside the transformer and survive clone() during
-cross-validation and serialization for deployment.
+cross-validation and serialization for deployment. Always pass
+join_keys=join_keys: a keyed table then reaches build_features() with only
+the rows of the entities being transformed.
 """
 import pandas as pd
 from sklearn.pipeline import Pipeline
@@ -400,6 +433,8 @@ from autofit.core import ExtraTablesTransformer, evaluate, get_model, load_table
 # Load extra tables
 {extra_table_loads}
 extra_tables = {extra_tables_dict}
+# The column each table joins to the rows on; a table not named is reference data.
+join_keys = {join_keys_dict}
 
 pipeline = Pipeline([
     ("model", {model}),
@@ -469,14 +504,36 @@ def _build_datetime_section(datetime_columns: dict[str, list[str]] | None) -> st
     )
 
 
-def _build_multi_table_section(extra_tables: dict[str, pd.DataFrame]) -> str:
+def _build_table_roles(
+    extra_tables: dict[str, pd.DataFrame], join_keys: dict[str, str]
+) -> str:
+    """One line per table: the key it joins on, or that it is reference data."""
+    lines = []
+    for name in extra_tables:
+        key = join_keys.get(name)
+        lines.append(
+            f"- `{name}` joins to the rows on `{key}`."
+            if key
+            else f"- `{name}` has no key: reference rows that do not join to the "
+            "rows, such as the original dataset a synthetic table was made from. "
+            "Learn from all of it (per-value target rates or statistics over a "
+            "column it shares with `train.csv`), without merging by row."
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _build_multi_table_section(
+    extra_tables: dict[str, pd.DataFrame], join_keys: dict[str, str]
+) -> str:
     """Build the multi-table guidance section for program.md."""
     table_names = ", ".join(f"`{n}`" for n in extra_tables)
+    key = next(iter(join_keys.values()), "key")
     return (
         "\n## Multi-Table Data\n"
         "`train.csv` contains the primary entity table. Additional lookup\n"
         f"tables ({table_names}) are loaded in `train.py` and available\n"
         "via `ExtraTablesTransformer`.\n\n"
+        f"{_build_table_roles(extra_tables, join_keys)}\n"
         f"{_build_table_descriptions(extra_tables)}\n"
         "### How to use extra tables\n\n"
         "Subclass `ExtraTablesTransformer` and override `build_features()`:\n"
@@ -484,17 +541,21 @@ def _build_multi_table_section(extra_tables: dict[str, pd.DataFrame]) -> str:
         "from autofit.core import ExtraTablesTransformer\n\n"
         "class MyFeatures(ExtraTablesTransformer):\n"
         "    def build_features(self, X, extra_tables):\n"
-        "        tbl = extra_tables['...']  # full lookup table\n"
-        "        agg = tbl.groupby('ID').agg(...).reset_index()\n"
-        "        return X.merge(agg, on='ID', how='left').fillna(0)\n\n"
+        "        tbl = extra_tables['...']\n"
+        f"        agg = tbl.groupby('{key}').agg(...).reset_index()\n"
+        f"        return X.merge(agg, on='{key}', how='left').fillna(0)\n\n"
         "pipeline = Pipeline([\n"
-        "    ('features', MyFeatures(extra_tables=extra_tables)),\n"
+        "    ('features', MyFeatures(extra_tables=extra_tables, "
+        "join_keys=join_keys)),\n"
         "    ('model', get_model(...)),\n"
         "])\n"
         "```\n"
         "The extra tables are stored inside the transformer and survive\n"
-        "`clone()` during CV — no leakage. Merge by ID naturally\n"
-        "selects only the entities in each fold's X.\n\n"
+        "`clone()` during CV. Always pass `join_keys=join_keys` (defined in\n"
+        "`train.py`): each keyed table then reaches `build_features()` with\n"
+        "only the rows of the entities in the `X` it is given, so a fold's\n"
+        "training rows never learn from its validation rows' records. A\n"
+        "reference table (no key) arrives whole.\n\n"
         "### Feature engineering patterns for multi-table data\n\n"
         "Use **Deep Feature Synthesis** — aggregate linked records using "
         "many functions, then stack for multi-hop depth.\n\n"
@@ -534,6 +595,7 @@ def setup_working_directory(
     custom_metric_info: dict | None = None,
     postprocess: str | None = None,
     extra_tables: dict[str, pd.DataFrame] | None = None,
+    table_keys: dict[str, str] | None = None,
     datetime_columns: dict[str, list[str]] | None = None,
     max_iterations: int = 20,
     use_portfolio: bool = True,
@@ -544,6 +606,9 @@ def setup_working_directory(
     `test_set`: the session has a fixed test set, so the steps' `fit()` may also
     read the rows to predict (`unlabeled_rows`): each fold's validation rows in
     cross-validation, the test set in the final model.
+
+    `table_keys`: the column each lookup table joins to the rows on; a table
+    without one is reference data, passed whole to the agent's steps.
 
     Returns (session_dir, baseline_score).
     """
@@ -611,6 +676,10 @@ def setup_working_directory(
     }
     if test_set:
         cv_config["test_set"] = True
+    if extra_tables:
+        # The tables' join keys are locked too: a keyed table passed whole lets
+        # a fold's steps see the validation rows' entities.
+        cv_config["join_keys"] = dict(table_keys or {})
     cv_args = f"    single_fold={single_fold},\n" + (
         "    # The folds come from the data's `fold` column."
         if predefined
@@ -673,6 +742,7 @@ def setup_working_directory(
             "first_extra_name": first_extra_name,
             "extra_table_loads": "\n".join(load_lines),
             "extra_tables_dict": "{" + ", ".join(dict_items) + "}",
+            "join_keys_dict": json.dumps(table_keys or {}),
         }
 
     def train_py(
@@ -903,7 +973,7 @@ def setup_working_directory(
 
     multi_table_section = ""
     if extra_tables:
-        multi_table_section = _build_multi_table_section(extra_tables)
+        multi_table_section = _build_multi_table_section(extra_tables, table_keys or {})
 
     datetime_section = _build_datetime_section(datetime_columns)
 

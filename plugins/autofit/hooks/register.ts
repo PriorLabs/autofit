@@ -67,7 +67,7 @@ export type Setup = {
   /** Columns removed before the baseline. */
   dropped_columns?: string[]
   /** Lookup tables by name: the file each came from and its rows. */
-  tables?: Record<string, { file: string; rows: number | null }>
+  tables?: Record<string, { file: string; rows: number | null; key?: string | null }>
   cv: {
     kind: string
     n_splits: number | null
@@ -4777,7 +4777,9 @@ export function setupLines(setup: Setup): [string, string, boolean][] {
   for (const [name, table] of Object.entries(setup.tables ?? {})) {
     // The file last: the pane's edge cuts it before the name and rows.
     const rows = table.rows != null ? `${table.rows.toLocaleString('en-US')} rows` : null
-    lines.push(['table', [name, rows, table.file].filter(Boolean).join(' · '), false])
+    // No key: reference rows, passed whole to each step.
+    const key = table.key ? `key ${table.key}` : 'used whole'
+    lines.push(['table', [name, rows, key, table.file].filter(Boolean).join(' · '), false])
   }
   if (setup.dropped_columns?.length) {
     lines.push(['dropped', setup.dropped_columns.join(', '), false])

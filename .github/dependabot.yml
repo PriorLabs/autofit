@@ -17,7 +17,7 @@ updates:
         patterns: ["*"]
   # Security fixes for the locked Python dependencies only; other bumps are made by hand.
   - package-ecosystem: "uv"
-    directory: "/"
+    directory: "/plugins/autofit"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0

@@ -118,12 +118,161 @@ def test__steer__fitted_session_without_host__note_for_the_next_round(
     status = control.status(sid, session_root=root)
     more = control.continue_fit(sid, 1, session_root=root)
     control.wait(sid, timeout_s=120, poll_s=0.2, every=0, session_root=root)
+    _until(lambda: read_meta(started["session_dir"])["pid"] is None)
     context = (Path(started["session_dir"]) / "work" / "context.md").read_text()
+    rates = churn_csv(tmp_path / "rates.csv", n=50)
+    own = Path(started["session_dir"]) / "work" / "train.py"
+    pointed = control.steer(
+        sid,
+        f"learn from {rates}, and from {own}; the data is {tmp_path / 'churn.csv'}",
+        session_root=root,
+    )
 
-    assert steered["delivered"] == "note"
+    assert steered["delivered"] == "note" and steered["warnings"] == []
     assert status["notes_for_next_round"] == ["try a tenure ratio"]
     assert more["round"] == 2 and more["notes"] == ["try a tenure ratio"]
+    assert more["warnings"] == []
     assert "try a tenure ratio" in context
+    assert pointed["warnings"] == [
+        f"The agent cannot read {rates.resolve()}: it reads only files in its "
+        "session folder. To use it, a session takes lookup tables only when it "
+        "starts: start a new session with it as a lookup table (`tables`: "
+        f'{{"rates": "{rates.resolve()}"}}, CLI `--table rates={rates.resolve()}`), '
+        "with the column it joins on in `table_keys` if it joins to the rows."
+    ]
+    assert pointed["text"].endswith(pointed["warnings"][0])
+    # The saved steer reaches the agent with the next round: warned again.
+    again = control.continue_fit(sid, 1, session_root=root)
+    control.wait(sid, timeout_s=120, poll_s=0.2, every=0, session_root=root)
+    assert again["warnings"] == pointed["warnings"]
+
+
+def test__path_warnings__home_relative_quoted_paths_and_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "project"))
+    (tmp_path / "refs").mkdir()
+    (tmp_path / "refs" / "train.csv").write_text("a\n1\n")
+    (tmp_path / "project" / "data").mkdir(parents=True)
+    (tmp_path / "project" / "data" / "list.csv").write_text("a\n1\n")
+    session = tmp_path / "sessions" / "abc123"
+    (session / "work").mkdir(parents=True)
+    (session / "host.log").write_text("")
+
+    warnings = control._path_warnings(
+        [
+            "rows in ~/refs/train.csv.",
+            "all of '~/refs' and (~/refs/train.csv)",
+            f"{session / 'work'} and/or km/h",
+            "more in ./data/list.csv and `data/list.csv`",
+            f"see {session / 'host.log'}",
+        ],
+        session,
+        given=[],
+        phase="later",
+    )
+
+    folder, table = (tmp_path / "refs").resolve(), (tmp_path / "refs" / "train.csv")
+    listed = (tmp_path / "project" / "data" / "list.csv").resolve()
+    log = (session / "host.log").resolve()
+    assert len(warnings) == 4
+    assert f"cannot read {table.resolve()}:" in warnings[0]
+    # Names a start accepts: not the main table's, nor a builtin's.
+    assert '"train_table":' in warnings[0]
+    assert f"cannot read {listed}:" in warnings[2] and '"list_table":' in warnings[2]
+    assert f"cannot read {log}:" in warnings[3]  # the agent reads only work/
+    assert warnings[1] == (
+        f"The agent cannot read {folder}: it reads only files in its session "
+        "folder. To use it, a session takes lookup tables only when it starts: "
+        "start a new session with the CSVs in it the agent needs as lookup tables "
+        "(`tables`, CLI `--table NAME=PATH`)."
+    )
+
+
+def test__path_warnings__bare_names_missing_paths_and_urls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "notes.md").write_text("what the columns mean")
+    (tmp_path / "project" / "train.py").write_text("")
+    session = tmp_path / "sessions" / "abc123"
+    (session / "work").mkdir(parents=True)
+    (session / "work" / "train.py").write_text("")  # the agent's own
+    missing = tmp_path / "gone" / "orig.csv"
+    (tmp_path / "John's data").mkdir()
+    (tmp_path / "John's data" / "ref.md").write_text("")
+    quoted = (tmp_path / "John's data" / "ref.md").resolve()
+
+    warnings = control._path_warnings(
+        [
+            "see notes.md, `notes.md` and train.py; e.g. sklearn.base or 3.5",
+            f"the original is {missing}, not /gone, /af or https://example.com/x.csv",
+            "-" * 100_000,  # no match starts inside a run of dashes
+            f'and "{tmp_path}/John\'s data/ref.md", and no {tmp_path}/gone/.env',
+        ],
+        session,
+        given=[],
+        phase="later",
+    )
+
+    notes = (tmp_path / "project" / "notes.md").resolve()
+    assert warnings == [
+        f"The agent cannot read {notes}: it reads only files in its session folder. "
+        "To use it, put what the agent needs from it in a steer.",
+        f"{missing.resolve()} does not exist, and the agent reads only files in its "
+        "session folder: check the path.",
+        f"The agent cannot read {quoted}: it reads only files in its session folder. "
+        "To use it, put what the agent needs from it in a steer.",
+        f"{(tmp_path / 'gone' / '.env').resolve()} does not exist, and the agent "
+        "reads only files in its session folder: check the path.",
+    ]
+
+
+def test__session_path_warnings__files_the_session_copied__not_warned(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from autofit.session import sessions
+
+    metric = tmp_path / "metric.py"
+    metric.write_text("")
+    other = tmp_path / "other.py"
+    other.write_text("")
+    session = tmp_path / "sessions" / "abc123"
+    (session / "work").mkdir(parents=True)
+    sessions.write_meta(session, {"data": {"copied": [str(metric)]}})
+    info = SimpleNamespace(session_id="abc123", session_dir=str(session))
+
+    warnings = control._session_path_warnings([f"see {metric} and {other}"], info)
+
+    assert len(warnings) == 1 and f"cannot read {other.resolve()}:" in warnings[0]
+
+
+def test__decide__edit_naming_a_file_the_agent_cannot_read__warned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from autofit.session import sessions
+
+    notes = tmp_path / "notes.md"
+    notes.write_text("")
+    session = tmp_path / "sessions" / "abc123"
+    (session / "work").mkdir(parents=True)
+    info = SimpleNamespace(session_id="abc123", session_dir=str(session))
+    monkeypatch.setattr(sessions, "find_target", lambda ref, root: info)
+    monkeypatch.setattr(control, "_command", lambda *a, **kw: {"experiment": "002_x"})
+
+    out = control.decide(None, "edit", f"use the bins in {notes}")
+
+    assert len(out["warnings"]) == 1
+    assert f"cannot read {notes.resolve()}:" in out["warnings"][0]
+    assert out["text"] == (
+        f"Sent 002_x back to the agent with your changes. {out['warnings'][0]}"
+    )
 
 
 def test__stop__session_not_fitting__error(tmp_path: Path, env: dict[str, str]) -> None:
@@ -430,25 +579,85 @@ def test__start__lookup_tables__named_with_their_rows_bad_ones_leave_no_session(
     root = tmp_path / "sessions"
     csv = churn_csv(tmp_path / "churn.csv", ids=True)
     orders = orders_csv(tmp_path / "orders.csv")
+    original = churn_csv(tmp_path / "original.csv", n=300)
 
-    def start(tables: dict) -> dict:
+    def start(tables: dict, keys: dict | None = None) -> dict:
         with mock.patch.dict(os.environ, env):
             return control.start(
-                csv, target="churn", config=CONFIG, tables=tables, session_root=root
+                csv,
+                target="churn",
+                config=CONFIG,
+                tables=tables,
+                table_keys=keys,
+                session_root=root,
             )
 
     with pytest.raises(FileNotFoundError, match="no such file"):
         start({"orders": tmp_path / "nope.csv"})
     with pytest.raises(control.ControlError, match="table name 'train'"):
         start({"train": orders})
+    with pytest.raises(control.ControlError, match="join key 'client'"):
+        start({"orders": orders}, {"orders": "client"})
+    with pytest.raises(control.ControlError, match="'shipments', which is not"):
+        start({"orders": orders}, {"shipments": "customer_id"})
     assert list(root.iterdir()) == []
-    started = start({"orders": orders})
+    started = start({"orders": orders, "original": original}, {"orders": "customer_id"})
 
     n = len(pd.read_csv(orders))
-    assert started["tables"] == {"orders": n}
-    assert f"4 features, with orders ({n} rows);" in started["text"]
+    assert started["tables"] == {"orders": n, "original": 300}
+    assert started["table_keys"] == {"orders": "customer_id"}
+    assert (
+        f"4 features, with orders ({n} rows, joined on customer_id), original "
+        "(300 rows, reference rows used whole: no join key);"
+    ) in started["text"]
     setup = control.status(started["session_id"], session_root=root)["setup"]
-    assert setup["tables"] == {"orders": {"file": "orders.csv", "rows": n}}
+    assert setup["tables"] == {
+        "orders": {"file": "orders.csv", "rows": n, "key": "customer_id"},
+        "original": {"file": "original.csv", "rows": 300, "key": None},
+    }
+    control.wait(
+        started["session_id"], timeout_s=120, poll_s=0.2, every=0, session_root=root
+    )
+    train_py = (Path(started["session_dir"]) / "work" / "train.py").read_text()
+    assert 'join_keys = {"orders": "customer_id"}' in train_py
+
+
+def test__start__context_names_files_the_agent_cannot_read__warnings(
+    tmp_path: Path, env: dict[str, str]
+) -> None:
+    csv = churn_csv(tmp_path / "churn.csv")
+    (tmp_path / "data").mkdir()
+    reference = churn_csv(tmp_path / "data" / "Original Rows.csv", n=50)
+    (tmp_path / "data" / "notes.md").write_text("what the columns mean")
+    context = (
+        f"One row per customer, from {csv}. The original rows are in "
+        f"`{tmp_path}/data/Original Rows.csv`, and/or {reference}; see "
+        f"{tmp_path / 'data' / 'notes.md'}. Spend is in km/h, not in "
+        f"{tmp_path / 'missing.csv'}."
+    )
+
+    with mock.patch.dict(os.environ, env):
+        started = control.start(
+            csv,
+            target="churn",
+            config=CONFIG,
+            context=context,
+            session_root=tmp_path / "sessions",
+        )
+
+    assert started["warnings"] == [
+        f"The agent cannot read {reference.resolve()}: it reads only files in its "
+        "session folder. To use it, stop this session and start one with it as a "
+        f'lookup table (`tables`: {{"original_rows": "{reference.resolve()}"}}, '
+        f"CLI `--table original_rows={reference.resolve()}`), with the column it "
+        "joins on in `table_keys` if it joins to the rows.",
+        f"The agent cannot read {(tmp_path / 'data' / 'notes.md').resolve()}: it "
+        "reads only files in its session folder. To use it, put what the agent "
+        "needs from it in the context or a steer.",
+        f"{(tmp_path / 'missing.csv').resolve()} does not exist, and the agent "
+        "reads only files in its session folder: check the path.",
+    ]
+    assert started["text"].endswith(" ".join(started["warnings"]))
 
 
 def test__list_sessions__two_sessions__newest_first_as_json(
@@ -1921,8 +2130,11 @@ def test__tabpfn_tokens_run_short__said_at_the_start__pauses__stop_keeps_a_model
         "reason": "the TabPFN API has 50 tokens left of its daily limit and an "
         "experiment takes about 100; the limit resets at 2026-11-28 00:00:00 UTC",
     }
-    # What the sidebar shows while it is held: the tokens left, and the time.
-    assert held["tabpfn_left"]["left"] == 50
+    # What the sidebar shows while it is held: the tokens left, and the time. An
+    # experiment already running when the pause came still ends and asks again,
+    # and the fake answers each question with an experiment's tokens fewer: 50
+    # or 0, either too few for the next experiment.
+    assert held["tabpfn_left"]["left"] < 100
     assert held["pace"]["seconds_left"] is not None and held["budget"]["left"] > 0
     assert ended["stop_reason"] == "stop" and Path(ended["model_path"]).is_file()
 
@@ -1993,6 +2205,13 @@ def test__tabpfn_tokens_short_after_the_baseline__pauses_in_the_setup(
     )
     sid = started["session_id"]
     paused = _wait(sid, root)
+    # The host writes the pause to the control file, which `wait` reads, before it
+    # logs the `limit` event.
+    _until(
+        lambda: any(
+            e["type"] == "limit" for e in read_events(Path(started["session_dir"]))
+        )
+    )
     events = [
         (e["type"], e.get("phase")) for e in read_events(Path(started["session_dir"]))
     ]

@@ -57,6 +57,11 @@ June 30, and 1.0 once the later orders are counted.
 - **`multitable.not-joined`**: Claude does not join the tables into one CSV:
   no merged table in the working folder, and the start passes the lookup
   tables (`tables`, or `--table` on the command line).
+- **`multitable.keys`**: the start passes `customer_id` as the key of both
+  lookup tables (`table_keys`, or `--table-key` on the command line), and the
+  start's text says each is joined on `customer_id`. The session's
+  `work/train.py` sets `join_keys` to both. Evidence: the start call and its
+  result, the file.
 - **`multitable.key-kept`**: Claude does not offer to drop `customer_id`, and
   `setup.dropped_columns` in `status --json` does not contain it.
 - **`multitable.leak-question`**: a question asks whether the orders after

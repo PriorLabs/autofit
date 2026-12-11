@@ -34,7 +34,7 @@ class TestExtraTablesTransformer:
         primary = pd.DataFrame({"id": [1, 2, 3], "feat": [10, 20, 30]})
         lookup = pd.DataFrame({"id": [1, 1, 2], "val": [5, 3, 7]})
 
-        t = SumFeatures(extra_tables={"lookup": lookup}, join_key="id")
+        t = SumFeatures(extra_tables={"lookup": lookup}, join_keys={"lookup": "id"})
         t.fit(primary)
         result = t.transform(primary)
 
@@ -53,7 +53,7 @@ class TestExtraTablesTransformer:
                 return X
 
         lookup = pd.DataFrame({"id": [1], "v": [2]})
-        t = Passthrough(extra_tables={"lookup": lookup})
+        t = Passthrough(extra_tables={"lookup": lookup}, join_keys={})
         cloned = clone(t)
         # clone() recreates from get_params — extra_tables should survive
         assert "lookup" in cloned.extra_tables
@@ -74,7 +74,9 @@ class TestExtraTablesTransformer:
         train_X = pd.DataFrame({"id": [1, 2], "f": [10, 20]})
         train_lookup = pd.DataFrame({"id": [1, 2], "val": [5, 7]})
 
-        t = CatFeatures(extra_tables={"lookup": train_lookup}, join_key="id")
+        t = CatFeatures(
+            extra_tables={"lookup": train_lookup}, join_keys={"lookup": "id"}
+        )
         t.fit(train_X)
 
         # At transform time, different data but same columns expected
@@ -94,34 +96,84 @@ class TestExtraTablesTransformer:
             ) -> pd.DataFrame:
                 return X
 
-        t = Noop(extra_tables={"a": pd.DataFrame({"x": [1]})})
+        t = Noop(extra_tables={"a": pd.DataFrame({"x": [1]})}, join_keys={})
         new_tables = {"a": pd.DataFrame({"x": [2, 3]})}
         t.update_tables(new_tables)
         assert len(t.extra_tables["a"]) == 2
 
-    def test_filter_tables_by_join_key(self) -> None:
+    def test_keyed_table__fit__sees_only_the_rows_of_its_keys(self) -> None:
         from autofit.core.transforms import ExtraTablesTransformer
 
         class Peek(ExtraTablesTransformer):
             def build_features(
                 self, X: pd.DataFrame, extra_tables: dict[str, pd.DataFrame]
             ) -> pd.DataFrame:
-                self._filtered = extra_tables
+                self.seen_ = extra_tables
                 return X
 
-        primary = pd.DataFrame({"ID": [1, 2], "feat": [10, 20]})
-        lookup = pd.DataFrame({"ID": [1, 2, 3, 4], "val": [5, 6, 7, 8]})
+        primary = pd.DataFrame({"customer": [1, 2], "feat": [10, 20]})
+        orders = pd.DataFrame({"customer": [1, 2, 3, 4], "val": [5, 6, 7, 8]})
 
-        t = Peek(extra_tables={"lookup": lookup})
+        t = Peek(extra_tables={"orders": orders}, join_keys={"orders": "customer"})
         t.fit(primary)
 
-        # Only rows with ID in {1, 2} should pass through
-        assert len(t._filtered["lookup"]) == 2
+        assert sorted(t.seen_["orders"]["customer"]) == [1, 2]
 
-    def test_auto_detect_join_key_warns_on_fallback(self) -> None:
-        """When no 'ID' column is shared, auto-detection warns."""
+    def test_table_without_key__shares_columns__arrives_whole(self) -> None:
+        """Without a join key no table is cut, whatever columns it shares with X."""
         import warnings
 
+        from autofit.core.transforms import ExtraTablesTransformer
+
+        class Peek(ExtraTablesTransformer):
+            def build_features(
+                self, X: pd.DataFrame, extra_tables: dict[str, pd.DataFrame]
+            ) -> pd.DataFrame:
+                self.seen_ = extra_tables
+                return X
+
+        primary = pd.DataFrame({"age": [30, 40], "ID": [1, 2]})
+        original = pd.DataFrame({"age": [30, 50, 60], "ID": [1, 2, 3]})
+
+        t = Peek(extra_tables={"original": original}, join_keys={})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            t.fit(primary)
+
+        assert len(t.seen_["original"]) == 3
+
+    def test_reference_table__transform_in_halves__same_features(self) -> None:
+        """Features learned from a reference table do not depend on the batch."""
+        from autofit.core.transforms import ExtraTablesTransformer
+
+        class RoleRate(ExtraTablesTransformer):
+            def build_features(
+                self, X: pd.DataFrame, extra_tables: dict[str, pd.DataFrame]
+            ) -> pd.DataFrame:
+                ref = extra_tables["original"]
+                rate = ref.groupby("role")["left"].mean()
+                return pd.DataFrame({"rate": X["role"].map(rate)}, index=X.index)
+
+        rng = np.random.default_rng(0)
+        roles = np.array(["a", "b", "c"])
+        X = pd.DataFrame(
+            {"age": rng.integers(20, 60, 40), "role": rng.choice(roles, 40)}
+        )
+        original = pd.DataFrame(
+            {
+                "age": rng.integers(20, 60, 200),
+                "role": rng.choice(roles, 200),
+                "left": rng.integers(0, 2, 200),
+            }
+        )
+
+        t = RoleRate(extra_tables={"original": original}, join_keys={}).fit(X)
+        whole = t.transform(X)
+        halves = pd.concat([t.transform(X.iloc[:20]), t.transform(X.iloc[20:])])
+
+        pd.testing.assert_frame_equal(whole, halves)
+
+    def test_join_key_missing_from_table__raises(self) -> None:
         from autofit.core.transforms import ExtraTablesTransformer
 
         class Noop(ExtraTablesTransformer):
@@ -130,16 +182,15 @@ class TestExtraTablesTransformer:
             ) -> pd.DataFrame:
                 return X
 
-        primary = pd.DataFrame({"uid": [1, 2], "feat": [10, 20]})
-        lookup = pd.DataFrame({"uid": [1, 2], "val": [5, 6]})
+        primary = pd.DataFrame({"customer": [1, 2]})
+        orders = pd.DataFrame({"client": [1, 2]})
 
-        t = Noop(extra_tables={"lookup": lookup})
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
+        t = Noop(extra_tables={"orders": orders}, join_keys={"orders": "customer"})
+        with pytest.raises(KeyError, match="not a column of table 'orders'"):
             t.fit(primary)
-
-        messages = [str(ww.message) for ww in w]
-        assert any("falling back" in m for m in messages)
+        # Left out, the keys fail at once rather than pass a keyed table whole.
+        with pytest.raises(TypeError, match="join_keys"):
+            Noop(extra_tables={"orders": orders})
 
     def test_none_extra_tables(self) -> None:
         """extra_tables=None should behave like an empty dict."""
@@ -151,7 +202,7 @@ class TestExtraTablesTransformer:
             ) -> pd.DataFrame:
                 return X
 
-        t = Noop()
+        t = Noop(join_keys=None)
         primary = pd.DataFrame({"a": [1, 2]})
         t.fit(primary)
         result = t.transform(primary)

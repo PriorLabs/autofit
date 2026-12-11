@@ -78,59 +78,63 @@ printf '%s\n' "$root" >"$install/root.$$" && mv -f "$install/root.$$" "$install/
 if ! command -v uv >/dev/null 2>&1; then
     problems="uv is not installed: install it (https://docs.astral.sh/uv/getting-started/installation/), then restart Claude Code."
 else
-    if outdated; then
-        # One setup installs at a time: at a launch this hook and the mod's
-        # (hooks/setup.sh) can start together. `installing` is made atomically; the
-        # other waits for it (up to this hook's 5 minutes) and then finds the
-        # install current. A marker left behind (`installing`) is taken over.
-        locked=false
-        waited=0
-        while [ "$waited" -le 300 ]; do
-            if mkdir "$install/installing" 2>/dev/null; then
-                printf '%s\n' "$$" >"$install/installing/pid"
-                locked=true
-                break
-            fi
-            if installing; then
-                sleep 1
-            elif mkdir "$install/takeover" 2>/dev/null; then
-                # One setup takes a marker over at a time, and looks again first:
-                # another may have just taken it over and made its own.
-                installing || rm -rf "$install/installing"
-                rmdir "$install/takeover"
-            elif [ -n "$(find "$install/takeover" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-                # Left by a setup killed while it took a marker over.
-                rmdir "$install/takeover"
+    # One setup installs at a time: at a launch this hook and the mod's
+    # (hooks/setup.sh) can start together. `installing` is made atomically; the
+    # other waits for it (up to this hook's 5 minutes), also when the install
+    # already looks current (its stamp is written just before its marker goes),
+    # and leaves without a marker of its own once it is: a setup beside it that
+    # finds the install ready must not see a marker then. A marker left behind
+    # (`installing`) is taken over.
+    locked=false
+    waited=0
+    while { outdated || installing; } && [ "$waited" -le 300 ]; do
+        if outdated && mkdir "$install/installing" 2>/dev/null; then
+            printf '%s\n' "$$" >"$install/installing/pid"
+            locked=true
+            break
+        fi
+        if installing; then
+            sleep 1
+        elif mkdir "$install/takeover" 2>/dev/null; then
+            # One setup takes a marker over at a time, and looks again first:
+            # another may have just taken it over and made its own.
+            installing || rm -rf "$install/installing"
+            rmdir "$install/takeover"
+        elif [ -n "$(find "$install/takeover" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+            # Left by a setup killed while it took a marker over.
+            rmdir "$install/takeover"
+        else
+            sleep 1
+        fi
+        waited=$((waited + 1))
+    done
+    if [ "$locked" = true ]; then
+        # Not editable: a server or fit already running keeps working when an
+        # update removes the folder (the cleanup below keeps the install then).
+        # Autofit itself is always rebuilt: its version does not change with its code.
+        # A uv too old for it is refused with the fix, in the log too: the
+        # `autofit` wrapper (install.sh) shows that line when the mod's setup
+        # ran this hook, whose message nobody then sees. Another setup may have
+        # made the install just before this one took the marker: then it is left
+        # as it is. The stamp is written aside and moved in, so a setup or server
+        # checking it never reads it empty.
+        if outdated; then
+            uv_version="$(uv --version 2>/dev/null | sed -n 's/^uv \([0-9][0-9.]*\).*/\1/p')"
+            if [ -n "$uv_version" ] && ! uv_new_enough "$uv_version"; then
+                problems="uv $uv_version cannot install Autofit, which needs uv $min_uv or newer: run uv self update (or update uv the way you installed it), then restart Claude Code."
+                printf '%s\n' "$problems" >"$install/setup.log"
             else
-                sleep 1
-            fi
-            waited=$((waited + 1))
-        done
-        if [ "$locked" = true ]; then
-            # Not editable: a server or fit already running keeps working when an
-            # update removes the folder (the cleanup below keeps the install then).
-            # Autofit itself is always rebuilt: its version does not change with its code.
-            # A uv too old for it is refused with the fix, in the log too: the
-            # `autofit` wrapper (install.sh) shows that line when the mod's setup
-            # ran this hook, whose message nobody then sees.
-            if outdated; then
-                uv_version="$(uv --version 2>/dev/null | sed -n 's/^uv \([0-9][0-9.]*\).*/\1/p')"
-                if [ -n "$uv_version" ] && ! uv_new_enough "$uv_version"; then
-                    problems="uv $uv_version cannot install Autofit, which needs uv $min_uv or newer: run uv self update (or update uv the way you installed it), then restart Claude Code."
-                    printf '%s\n' "$problems" >"$install/setup.log"
-                else
-                    UV_PROJECT_ENVIRONMENT="$venv" uv sync --quiet --frozen --no-dev \
-                        --no-editable --reinstall-package autofit --project "$root" \
-                        >"$install/setup.log" 2>&1 &
-                    printf '%s\n' "$!" >>"$install/installing/pid"
-                    wait "$!" || problems="installing Autofit failed; see $install/setup.log."
-                fi
+                UV_PROJECT_ENVIRONMENT="$venv" uv sync --quiet --frozen --no-dev \
+                    --no-editable --reinstall-package autofit --project "$root" \
+                    >"$install/setup.log" 2>&1 &
+                printf '%s\n' "$!" >>"$install/installing/pid"
+                wait "$!" || problems="installing Autofit failed; see $install/setup.log."
             fi
             if [ -z "$problems" ] && [ -x "$venv/bin/autofit" ]; then
-                source_line >"$stamp"
+                source_line >"$stamp.$$" && mv -f "$stamp.$$" "$stamp"
             fi
-            rm -rf "$install/installing"
         fi
+        rm -rf "$install/installing"
     fi
     # The user's own shell gets the last session's install, once it works.
     if [ -x "$venv/bin/autofit" ]; then
@@ -143,12 +147,14 @@ else
 fi
 
 # The installs of folders that are gone (an update moved the plugin, or a checkout
-# was removed), unless something still runs from them or installs them.
+# was removed) or no longer a plugin folder, without the uv.lock an install comes
+# from (the plugin moved within a checkout), unless something still runs from them
+# or installs them.
 for kept in "$data"/installs/*/root; do
     [ -f "$kept" ] || continue
     folder="$(cat "$kept")"
     gone="$(dirname "$kept")"
-    if [ -n "$folder" ] && [ ! -d "$folder" ] && ! installing "$gone" &&
+    if [ -n "$folder" ] && [ ! -f "$folder/uv.lock" ] && ! installing "$gone" &&
         ! runs_from "$gone"; then
         rm -rf "$gone"
     fi

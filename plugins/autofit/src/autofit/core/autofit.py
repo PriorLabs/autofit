@@ -45,7 +45,7 @@ from autofit.core.evaluate import (
 )
 from autofit.core.metrics import REGRESSION_OUTPUT_TYPE
 from autofit.core.postprocess import check_postprocess, grades
-from autofit.core.prompt import setup_working_directory
+from autofit.core.prompt import check_table_keys, setup_working_directory
 from autofit.core.report import add_text, save_report
 from autofit.core.report_text import DEFAULT_MODEL as REPORT_MODEL
 from autofit.core.unlabeled import providing
@@ -301,6 +301,12 @@ class Autofit(BaseEstimator):
             words, when the `context` given to `fit` holds more).
         use_portfolio: If True, score a set of proven TabPFN setups right after
             the baseline (default: True).
+        table_keys: For each lookup table that joins to the rows by a key, the
+            column it joins on, which the main table and the lookup table both
+            have. The agent's steps then get only the rows of the entities they
+            transform. A lookup table without one is reference data (such as
+            the original dataset a synthetic table was made from) and reaches
+            them whole.
     """
 
     def __init__(
@@ -330,6 +336,7 @@ class Autofit(BaseEstimator):
         report_model: str | None = REPORT_MODEL,
         report_labels: dict | None = None,
         use_portfolio: bool = True,
+        table_keys: dict[str, str] | None = None,
     ) -> None:
         """Store all hyperparameters as attributes (sklearn estimator contract)."""
         self.max_iterations = max_iterations
@@ -356,6 +363,7 @@ class Autofit(BaseEstimator):
         self.report_model = report_model
         self.report_labels = report_labels
         self.use_portfolio = use_portfolio
+        self.table_keys = table_keys
 
     # ------------------------------------------------------------------
     # Public API
@@ -589,6 +597,8 @@ class Autofit(BaseEstimator):
             self.shuffle_idx_ = None
 
         X = canonical_frame(X)
+        # Both sides as the agent reads them, after the CSV codec.
+        check_table_keys(X, self.extra_tables_, self.table_keys)
         X_features, _ = _extract_fold_column(X)
         self._fit_dtypes_ = dict(X_features.dtypes)
         self._fit_allnull_columns_ = _allnull_columns(X_features)
@@ -703,6 +713,7 @@ class Autofit(BaseEstimator):
                 custom_metric_info=custom_metric_info,
                 postprocess=self.postprocess,
                 extra_tables=self.extra_tables_ or None,
+                table_keys=self.table_keys,
                 datetime_columns=self.datetime_columns_,
                 max_iterations=self.max_iterations,
                 use_portfolio=self.use_portfolio,

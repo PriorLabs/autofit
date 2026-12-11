@@ -19,23 +19,38 @@ approach.
 
 ## Development
 
-To work on the plugin, load it from your checkout:
+The plugin is the folder `plugins/autofit`: it is all that the marketplace
+(`.claude-plugin/marketplace.json`) installs. Everything outside it, such as
+tests, QA and CI, stays in the repository. To work on the plugin, load it from
+your checkout, from the repository root:
 
 ```bash
-claude --plugin-dir /path/to/autofit
+claude --plugin-dir plugins/autofit
 ```
 
-Run `claude --plugin-dir .` once after cloning: the first time Claude Code loads
-the plugin, it writes the plugin API's types to `.claude-plugin/types/` (ignored
-by git), which `tsconfig.json` and your editor need.
+Do this once after cloning: the first time Claude Code loads the plugin, it
+writes the plugin API's types to `plugins/autofit/.claude-plugin/types/`
+(ignored by git), which `tsconfig.json` and your editor need.
 
 | Path | Contents |
 | --- | --- |
-| `src/autofit/core` | The Autofit loop: agent, evaluation, ensemble, TabPFN API calls |
-| `src/autofit/session` | Background host, CLI and MCP server |
-| `hooks/`, `skills/`, `.claude-plugin/`, `.mcp.json` | The Claude Code plugin |
-| `tests/` | Python tests and the plugin's UI tests in `tests/mod` |
+| `plugins/autofit/src/autofit/core` | The Autofit loop: agent, evaluation, ensemble, TabPFN API calls |
+| `plugins/autofit/src/autofit/session` | Background host, CLI and MCP server |
+| `plugins/autofit/hooks`, `skills`, `.claude-plugin`, `.mcp.json` | The Claude Code plugin |
+| `tests/` | Python tests, and the plugin's UI tests in `tests/mod` (`run.sh` runs them) |
 | `qa/` | Live test scenarios for `/autofit-qa` |
+
+The Python project (`pyproject.toml`, `uv.lock`) is in the plugin folder, since
+the plugin installs itself from it. Run uv from the repository root with the
+project set, as CI does:
+
+```bash
+export UV_PROJECT=plugins/autofit   # or pass --project plugins/autofit to each uv command
+```
+
+Ruff and pytest read their settings from `ruff.toml` and `pytest.ini` at the
+root. A checkout from before the plugin moved into `plugins/autofit` has an
+unused `.venv` at the root: delete it.
 
 Before you open a pull request:
 
@@ -43,8 +58,9 @@ Before you open a pull request:
 uv run ruff check .
 uv run ruff format .
 uv run pytest -n 4 tests
-claude plugin test .        # when you change hooks/register.ts
-claude plugin validate .    # when you change the plugin's manifests
+sh tests/mod/run.sh                         # when you change hooks/register.ts
+claude plugin validate plugins/autofit      # when you change the plugin's manifests
+claude plugin validate .                    # when you change the marketplace
 uv run --only-group zizmor zizmor .github  # when you change .github/
 ```
 
@@ -69,14 +85,14 @@ update the lock.
 ## Releasing
 
 Claude Code updates an installed plugin only when the version in
-`.claude-plugin/plugin.json` changes, so a merge to `main` reaches people who
-already have Autofit only with the next release. A new install gets `main` as
-it is. Maintainers release:
+`plugins/autofit/.claude-plugin/plugin.json` changes, so a merge to `main`
+reaches people who already have Autofit only with the next release. A new
+install gets `main` as it is. Maintainers release:
 
 1. In one pull request, run `uv version --bump patch` (or `minor`, `major`),
-   which sets the version in `pyproject.toml` and `uv.lock`, and set the same
-   version in `.claude-plugin/plugin.json`. `tests/test_version.py` fails while
-   the three differ.
+   which sets the version in the plugin's `pyproject.toml` and `uv.lock`, and
+   set the same version in `plugins/autofit/.claude-plugin/plugin.json`.
+   `tests/test_version.py` fails while the three differ.
 2. Merge it.
 3. Publish a GitHub release on the merge commit, with short notes on what
    changed for users. It creates the tag:
@@ -87,9 +103,10 @@ it is. Maintainers release:
 
    A saved model loads only with the `src/autofit/core`, Python
    (`.python-version`) and packages (`_MODEL_PACKAGES` in
-   `src/autofit/session/sessions.py`) that saved it. When one of them changed
-   since the last release, say in the notes that sessions saved before it no
-   longer predict or score; that alone does not make the release a minor one.
+   `src/autofit/session/sessions.py`) that saved it, all in `plugins/autofit`.
+   When one of them changed since the last release, say in the notes that
+   sessions saved before it no longer predict or score; that alone does not make
+   the release a minor one.
 
 Which number to raise:
 

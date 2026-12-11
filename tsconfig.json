@@ -1,3 +1,4 @@
 {
-  "extends": "./.claude-plugin/types/tsconfig.json"
+  "extends": "./plugins/autofit/.claude-plugin/types/tsconfig.json",
+  "include": ["plugins/autofit/hooks", "tests/mod"]
 }

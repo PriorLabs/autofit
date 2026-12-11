@@ -317,18 +317,31 @@ def start_session(
     tables: Annotated[
         dict[str, str] | None,
         Field(
-            description="Lookup tables the rows join to, by name: absolute CSV "
-            'paths, such as {"orders": "/data/orders.csv"} with several rows '
-            "per customer. Names are Python identifiers, not 'train', a keyword or "
-            "a builtin, and not equal ignoring case; a refused name says why. The "
-            "agent's code joins them to the rows inside each fold; say in context "
-            "how they relate (the key, one or many rows per row)."
+            description="Extra CSVs for the agent, by name: absolute paths, such "
+            'as {"orders": "/data/orders.csv"}. The agent reads no other file: a '
+            "path in context stays out of its reach. A table holds rows that join "
+            "to the main rows by a key (several orders per customer; give the key "
+            "in table_keys) or reference rows with no key (the original dataset "
+            "a synthetic table was made from). Names are Python identifiers, not "
+            "'train', a keyword or a builtin, and not equal ignoring case; a "
+            "refused name says why. The agent's code uses them inside each fold."
+        ),
+    ] = None,
+    table_keys: Annotated[
+        dict[str, str] | None,
+        Field(
+            description="The column each table joins to the main rows on, by "
+            'table name, such as {"orders": "customer_id"}: both have it, and '
+            "the agent's steps get only the rows of the entities they transform. "
+            "A table without one is reference rows, used whole."
         ),
     ] = None,
 ) -> dict:
     """Start an Autofit session on a CSV and return at once; the fit runs on.
 
     Returns the session id; the session runs on in a process of its own.
+    `warnings` names files the context points to that the agent cannot read,
+    with how to pass them instead: tell the user at once.
     """
     config = {
         k: v
@@ -362,6 +375,7 @@ def start_session(
         drop_columns=drop_columns,
         scripts=scripts,
         tables=tables,
+        table_keys=table_keys,
         test_set=test_set,
         session_root=_root,
     )

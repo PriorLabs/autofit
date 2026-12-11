@@ -1485,6 +1485,7 @@ class Host:
         from autofit.core import Autofit
         from autofit.core.agent import effort_level, model_id
         from autofit.core.evaluate import load_custom_metric
+        from autofit.core.prompt import check_table_keys
 
         self._pin_tabpfn(cmd.get("tabpfn_url"))
         source = dict(cmd["data"])
@@ -1498,6 +1499,7 @@ class Host:
         # data file; they go into the CV key instead.
         dataset = fingerprint.dataset(X, y, target=target, source=source)
         X = X.drop(columns=drop)
+        check_table_keys(X, tables, source.get("table_keys"))
         unlabeled = load_test_set(source.get("test_set"), X, target=target)
         config = dict(cmd.get("config") or {})
         # By their ids, so status, the sidebar and later rounds name what runs.
@@ -1598,6 +1600,7 @@ class Host:
         af = Autofit(
             **{**config, "report_model": None},
             working_dir=str(self.work_dir),
+            table_keys=source.get("table_keys"),
             report_path=self.report,
             report_labels=self._report_labels(),
         )
@@ -1712,6 +1715,7 @@ class Host:
             **{**config, "report_model": None},
             working_dir=str(self.work_dir),
             continue_from=str(self.work_dir),
+            table_keys=self.source.get("table_keys"),
             report_path=self._report_html(),
             report_labels=self._report_labels(),
         )

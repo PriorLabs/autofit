@@ -188,15 +188,23 @@ def score_csv(
     """The session's metric on a labeled test set: final model and plain TabPFN.
 
     `tables` are new versions of the lookup tables, as for `predict_csv`. Plain
-    TabPFN reads the test set alone.
+    TabPFN reads the test set alone. No metric can score a row without a target:
+    those rows are left out and counted in `unlabeled_rows`.
     """
     model = load_model(session_dir)
     meta = _meta(session_dir)
     target = (meta.get("data") or {}).get("target")
-    df = pd.read_csv(test)
+    # The target as text: a blank would make integer labels floats (1.0, not 1).
+    # They are read as numbers again once the blanks are left out.
+    df = pd.read_csv(test, dtype={target: str} if target else None)
     if not target or target not in df.columns:
         raise ValueError(f"the test set needs the target column {target!r}")
-    y = df[target]
+    # No metric can score a row without a target.
+    labeled = df[target].notna()
+    if not labeled.any():
+        raise ValueError(f"the test set has no values in its target column {target!r}")
+    df = df[labeled].reset_index(drop=True)
+    y = canonical_target(df[target])
     _check_labels(model, y)  # before the baseline's refit, which takes a while
     X_train, y_train, training_tables = _training(session_dir)
     new_tables = _lookup_tables(tables, training_tables)
@@ -208,6 +216,7 @@ def score_csv(
     return {
         "metric": metric,
         "rows": len(y),
+        "unlabeled_rows": int((~labeled).sum()),
         "autofit": _score(model, fn, features, y, y_train),
         "tabpfn": _score(baseline, fn, X, y, y_train),
         "dropped_columns": dropped,
@@ -240,6 +249,7 @@ def _baseline_model(model: object, X: pd.DataFrame, y: pd.Series) -> object:
     with open(Path(record["dir"]) / "pipeline.pkl", "rb") as f:
         pipeline = cloudpickle.load(f)  # written by the session's own loop
     base = copy.copy(model)
+    base.table_keys = None  # plain TabPFN reads the main table alone
     X_prepared, y_prepared, _ = base._prepare_data(X, y)
     X_fit, y_fit = base._prepare_for_model(X_prepared, y_prepared)
     base.best_pipeline_ = clone(pipeline).fit(X_fit, y_fit)

@@ -24,22 +24,30 @@ class ExtraTablesTransformer(BaseEstimator, TransformerMixin):
     At predict time, call `update_tables` to swap in test-time
     lookup data before running `pipeline.predict()`.
 
+    A table with a key in `join_keys` reaches `build_features` cut down to the
+    rows whose key is among the rows of `X`, so `fit()` on the training rows
+    never sees the rows of other entities (a fold's validation rows, the rows
+    to predict). A table without one is reference data, such as the original
+    dataset a synthetic table was made from, and is passed whole. The subclass
+    does the join itself.
+
     Args:
         extra_tables: Lookup tables keyed by name.
-        join_key: Column name shared between X and the extra tables, used for
-            filtering. If None, it is `ID` when X and every extra table have
-            that column, else the alphabetically first column they all share
-            (with a warning).
+        join_keys: For each table that joins to the rows by a key, the column
+            it joins on, which `X` and the table both have; `{}` when none
+            does. Required, so that leaving it out fails instead of passing a
+            keyed table whole (`train.py` defines `join_keys` for the session).
     """
 
     def __init__(
         self,
         extra_tables: dict[str, pd.DataFrame] | None = None,
-        join_key: str | None = None,
+        *,
+        join_keys: dict[str, str] | None,
     ) -> None:
         """Store init args unchanged so `sklearn.clone` / `get_params` round-trip."""
         self.extra_tables = extra_tables
-        self.join_key = join_key
+        self.join_keys = join_keys
 
     def _get_tables(self) -> dict[str, pd.DataFrame]:
         return self.extra_tables if self.extra_tables is not None else {}
@@ -80,44 +88,21 @@ class ExtraTablesTransformer(BaseEstimator, TransformerMixin):
         """Swap in new lookup tables (e.g. for prediction on new data)."""
         self.extra_tables = extra_tables
 
-    def _detect_join_key(
-        self, X: pd.DataFrame, tables: dict[str, pd.DataFrame]
-    ) -> str | None:
-        if not tables:
-            return None
-        shared = set(X.columns)
-        for tbl in tables.values():
-            shared &= set(tbl.columns)
-        if "ID" in shared:
-            return "ID"
-        if not shared:
-            return None
-        key = min(shared)
-        warnings.warn(
-            f"No explicit `join_key` provided and no 'ID' column found; "
-            f"falling back to alphabetically-first shared column {key!r}. "
-            f"Pass `join_key=...` to silence this warning.",
-            UserWarning,
-            stacklevel=3,
-        )
-        return key
-
     def _filter_tables(
         self,
         X: pd.DataFrame,
         tables: dict[str, pd.DataFrame],
     ) -> dict[str, pd.DataFrame]:
-        """Filter extra tables to only rows whose join key appears in X."""
-        if not tables:
-            return tables
-        key = self.join_key or self._detect_join_key(X, tables)
-        if key is None or key not in X.columns:
-            return tables
-        valid_keys = set(X[key])
+        """Each keyed table cut to the rows whose key appears in X; others whole."""
+        keys = self.join_keys or {}
         filtered = {}
         for name, tbl in tables.items():
-            if key in tbl.columns:
-                filtered[name] = tbl[tbl[key].isin(valid_keys)]
-            else:
+            key = keys.get(name)
+            if key is None:
                 filtered[name] = tbl
+                continue
+            for frame, what in ((X, "the rows"), (tbl, f"table {name!r}")):
+                if key not in frame.columns:
+                    raise KeyError(f"join key {key!r} is not a column of {what}")
+            filtered[name] = tbl[tbl[key].isin(set(X[key]))]
         return filtered

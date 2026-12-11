@@ -170,6 +170,28 @@ def test__render__command_result__a_sentence_without_a_session_header(
     assert expected in text and "(?)" not in text and "Session ab" not in text
 
 
+@pytest.mark.parametrize(("unlabeled", "said"), [(3, True), (0, False)])
+def test__render__score__rows_without_a_target_said_when_there_are_any(
+    unlabeled: int, said: bool
+) -> None:
+    from autofit.session.cli import _render
+
+    out = {
+        "session_id": "ab",
+        "metric": "roc_auc",
+        "rows": 97,
+        "unlabeled_rows": unlabeled,
+        "autofit": 0.9,
+        "tabpfn": 0.8,
+    }
+
+    text = _render("score", out)
+
+    assert "roc_auc on 97 test rows" in text
+    assert ("Left out 3 rows without a target." in text) is said
+    assert ("Left out" in text) is said
+
+
 def test__main__control_error__message_without_a_class_name(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -473,6 +495,8 @@ def test__table__start_predict_and_score__by_name_to_control(
     def called(name: str) -> object:
         def run(*args: object, **kwargs: object) -> dict:
             seen[name] = kwargs["tables"]
+            if name == "start":
+                seen["keys"] = kwargs["table_keys"]
             return {"session_id": "abc123", "text": "Done."}
 
         return run
@@ -480,9 +504,10 @@ def test__table__start_predict_and_score__by_name_to_control(
     for name in ("start", "predict", "score"):
         monkeypatch.setattr(control, name, called(name))
     tables = ["--table", "orders=o.csv", "--table", "events=e.csv"]
+    keys = ["--table-key", "orders=customer_id"]
 
     codes = [
-        main(["start", "x.csv", "--target", "y", *tables, "--json"]),
+        main(["start", "x.csv", "--target", "y", *tables, *keys, "--json"]),
         main(["predict", "-s", "abc123", "new.csv", *tables, "--json"]),
         main(["score", "-s", "abc123", "test.csv", "--json"]),
         main(["start", "x.csv", "--target", "y", *tables, *tables[:2]]),
@@ -490,11 +515,16 @@ def test__table__start_predict_and_score__by_name_to_control(
 
     assert codes[:3] == [0, 0, 0] and codes[3] != 0
     assert seen["start"] == {"orders": "o.csv", "events": "e.csv"}
+    assert seen["keys"] == {"orders": "customer_id"}
     assert seen["predict"] == {"orders": "o.csv", "events": "e.csv"}
     assert seen["score"] is None
     assert "--table orders given more than once" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         main(["start", "x.csv", "--target", "y", "--table", "orders.csv"])
+    with pytest.raises(SystemExit):
+        main(["start", "x.csv", "--target", "y", "--table-key", "customer_id"])
+    assert main(["start", "x.csv", "--target", "y", *keys, *keys]) != 0
+    assert "--table-key orders given more than once" in capsys.readouterr().err
 
 
 def test__single__on_and_off__to_control_ensemble_and_shown_in_status(

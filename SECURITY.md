@@ -10,8 +10,9 @@ tested. We will reply in the advisory.
 ## What counts
 
 Autofit's agent writes and runs code on your machine with your environment (see
-"What runs on your machine" in the [README](README.md)). That it does so is by
-design. Reports we want include:
+"What runs on your machine" in the plugin's
+[README](plugins/autofit/README.md)). That it does so is by design. Reports we
+want include:
 
 - a way for data or another session to make Autofit run code or read files
   beyond what the README describes

@@ -8,9 +8,9 @@ import re
 import subprocess
 from pathlib import Path
 
-from tests.plugin_install import checkout, install_dir, installed
+from tests.plugin_install import PLUGIN, checkout, install_dir, installed
 
-REGISTER_TS = Path(__file__).parents[1] / "hooks" / "register.ts"
+REGISTER_TS = PLUGIN / "hooks" / "register.ts"
 
 
 def _autofit_script() -> str:

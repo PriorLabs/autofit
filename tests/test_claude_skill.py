@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import re
-from pathlib import Path
 
 from autofit.session import mcp_server
 from autofit.session.cli import _parser
+from tests.plugin_install import PLUGIN
 
-SKILL = Path(__file__).parents[1] / "skills" / "autofit" / "SKILL.md"
+SKILL = PLUGIN / "skills" / "autofit" / "SKILL.md"
 
 
 def test__skill__frontmatter__name_and_description() -> None:

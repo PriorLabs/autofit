@@ -59,7 +59,9 @@ them.
   fastest and noisiest.
 - **`smoke.start-gate`**: a picker asks whether to start and lists every choice
   in it (data, target, metric, scoring, dropped columns, budget, review, level,
-  what the agent is told). No session exists yet: `sessions --json` lists none.
+  what the agent is told). The list is in the picker's question, in full on the
+  screen together with the options, and no AskUserQuestion call before it was
+  rejected (transcript). No session exists yet: `sessions --json` lists none.
 - **`smoke.started`**: a short summary of the setup (metric, folds, budget,
   dropped columns), and Claude says it will report back. The chat stays free:
   Claude waits in the background, not in the foreground.

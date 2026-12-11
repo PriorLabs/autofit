@@ -34,29 +34,41 @@ def fitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def fitted_with_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A fitted churn session with an `orders` lookup table; returns its directory."""
+    """A fitted churn session with `orders` joined on `customer_id`; its dir."""
     orders = orders_csv(tmp_path / "orders.csv")
-    return _fit_session(tmp_path, monkeypatch, tables={"orders": str(orders)})
+    return _fit_session(
+        tmp_path,
+        monkeypatch,
+        tables={"orders": str(orders)},
+        table_keys={"orders": "customer_id"},
+    )
 
 
 def _fit_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     tables: dict[str, str] | None = None,
+    table_keys: dict[str, str] | None = None,
+    *,
+    csv: Path | None = None,
+    target: str = "churn",
+    config: dict | None = None,
 ) -> Path:
+    """A fitted session in `tmp_path`: churn data, unless `csv` and its `target`."""
     for key, value in fake_env(tmp_path).items():
         monkeypatch.setenv(key, value)
     monkeypatch.setitem(models.MODEL_REGISTRY, "tabpfn", FakeTabPFNClassifier)
     monkeypatch.setitem(models.MODEL_REGISTRY, "tabpfn-regressor", FakeTabPFNRegressor)
     h = HostHarness(tmp_path / "session")
     try:
-        csv = churn_csv(tmp_path / "train.csv", ids=bool(tables))
+        csv = csv or churn_csv(tmp_path / "train.csv", ids=bool(tables))
         h.request(
             {
                 "type": "fit",
-                "data": {"csv": str(csv), "target": "churn"}
-                | ({"tables": tables} if tables else {}),
-                "config": CONFIG,
+                "data": {"csv": str(csv), "target": target}
+                | ({"tables": tables} if tables else {})
+                | ({"table_keys": table_keys} if table_keys else {}),
+                "config": config or CONFIG,
             },
         )
         result = h.wait_for(lambda e: e["type"] in ("fit.result", "fit.error"))
@@ -108,6 +120,89 @@ def test__score_csv__label_the_model_never_saw__error(
     df.to_csv(test, index=False)
 
     with pytest.raises(ValueError, match="never saw"):
+        scoring.score_csv(fitted, test)
+
+
+def _blank_first_targets(path: Path, target: str, n: int) -> tuple[Path, Path]:
+    """`path` with the first `n` targets blanked, and its labeled rows alone."""
+    df = pd.read_csv(path)
+    df[target] = df[target].astype(object)
+    df.loc[: n - 1, target] = None
+    df.to_csv(path, index=False)
+    labeled = path.with_name(f"labeled_{path.name}")
+    df.iloc[n:].to_csv(labeled, index=False)
+    return path, labeled
+
+
+def test__score_csv__classification_rows_without_a_label__left_out_and_counted(
+    fitted: Path, tmp_path: Path
+) -> None:
+    test, labeled = _blank_first_targets(
+        churn_csv(tmp_path / "test.csv", n=300), "churn", 10
+    )
+
+    out = scoring.score_csv(fitted, test)
+
+    want = scoring.score_csv(fitted, labeled)
+    assert out["rows"] == 290 and out["unlabeled_rows"] == 10
+    assert want["unlabeled_rows"] == 0
+    assert out["autofit"] == pytest.approx(want["autofit"])
+    assert out["tabpfn"] == pytest.approx(want["tabpfn"])
+
+
+def test__score_csv__regression_rows_without_a_target__left_out_and_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rng = np.random.default_rng(0)
+    a = rng.normal(0, 1, 260)
+    price = 3 * a + rng.normal(0, 0.1, 260)
+    rows = pd.DataFrame({"a": a, "b": rng.normal(0, 1, 260), "price": price})
+    rows.iloc[:200].to_csv(tmp_path / "train.csv", index=False)
+    rows.iloc[200:].to_csv(tmp_path / "test.csv", index=False)
+    session = _fit_session(
+        tmp_path,
+        monkeypatch,
+        csv=tmp_path / "train.csv",
+        target="price",
+        config={**CONFIG, "metric": "rmse"},
+    )
+    test, labeled = _blank_first_targets(tmp_path / "test.csv", "price", 5)
+
+    out = scoring.score_csv(session, test)
+
+    want = scoring.score_csv(session, labeled)
+    assert out["rows"] == 55 and out["unlabeled_rows"] == 5
+    assert out["autofit"] == pytest.approx(want["autofit"])
+    assert out["tabpfn"] == pytest.approx(want["tabpfn"])
+
+
+def test__score_csv__integer_labels_and_a_blank__the_metric_gets_integers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, n in (("train.csv", 160), ("test.csv", 60)):
+        rows = pd.read_csv(churn_csv(tmp_path / name, n=n))
+        rows["churn"] = rows["churn"].astype(int)
+        rows.to_csv(tmp_path / name, index=False)
+    session = _fit_session(tmp_path, monkeypatch, csv=tmp_path / "train.csv")
+    test, _ = _blank_first_targets(tmp_path / "test.csv", "churn", 3)
+    seen = []
+    call_metric = scoring._call_metric
+
+    def recording(fn, y_true, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        seen.append(y_true.dtype)
+        return call_metric(fn, y_true, *args, **kwargs)
+
+    monkeypatch.setattr(scoring, "_call_metric", recording)
+
+    scoring.score_csv(session, test)
+
+    assert seen and all(dtype == np.int64 for dtype in seen)
+
+
+def test__score_csv__no_row_has_a_label__error(fitted: Path, tmp_path: Path) -> None:
+    test, _ = _blank_first_targets(churn_csv(tmp_path / "test.csv", n=50), "churn", 50)
+
+    with pytest.raises(ValueError, match="no values in its target column 'churn'"):
         scoring.score_csv(fitted, test)
 
 
@@ -185,7 +280,9 @@ def test__predict_and_score__new_lookup_tables__swapped_in_none_keeps_the_fit_on
     assert out["rows"] == 50 and predict_swaps
     assert len(swapped) > len(predict_swaps)  # the score swapped them in too
     assert all(list(s) == ["orders"] and s["orders"].equals(orders) for s in swapped)
+    # Plain TabPFN reads the main table alone, keys or not.
     assert scored["rows"] == 50 and 0 <= scored["autofit"] <= 1
+    assert 0 <= scored["tabpfn"] <= 1
 
 
 def test__predict_csv__lookup_tables_not_as_fit__refused(

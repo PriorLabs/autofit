@@ -193,6 +193,20 @@ that need pandas (duplicates, ids, column kinds), use Autofit's own Python,
 `autofit-python` (on PATH next to `autofit`): the system Python may not have
 pandas. With several tables, look at each of them ("Lookup tables" below).
 
+Autofit's agent reads only the files of its own session folder. When the user's
+words point it at a file (the request, their notes, a `competition-notes.md`),
+bring the file in yourself, without asking, and show it in the summary:
+
+- a CSV: a lookup table ("Lookup tables" below), named after its file, with its
+  key or as reference rows. The `context` names it by that name, never by its
+  path;
+- a Parquet or Excel file: a CSV copy next to it (`<name>.csv`; never overwrite
+  a file), then the same;
+- any other file (a data dictionary, a write-up): read it and put what the
+  agent needs from it in the `context`.
+
+Leave no path in the `context`: the agent cannot open it.
+
 Ask the setup questions below before every new session. Skip them only when the
 user said so in this conversation ("go", "just run it", "use the defaults"); then
 take the defaults and go straight to the summary ("Confirm before you start"),
@@ -273,14 +287,19 @@ answers raise (a metric file's costs, the threshold) come right after that step,
 under its name.
 
 Start the first question of each call with the step's name and a middle dot
-("The columns · Is `refund_date` known when the order is placed?"), so the user
+("The columns · Is refund_date known when the order is placed?"), so the user
 sees what each group of questions is about. Use the names, not "Step 2 of 5".
 The level and Start are steps and get the prefix too; the Earlier runs question
 is not a step and gets none.
 
+Questions and options are shown as plain text, not Markdown: backticks and `**`
+show as typed. The templates below mark names with backticks; write those names
+without them.
+
 Each question has two to four options, your default first, marked
-"(Recommended)"; the user can always pick "Other" and type. Skip a question the
-user already answered in this conversation, and a step with no question left.
+"(Recommended)"; the user can always pick "Type something else" and type. Skip
+a question the user already answered in this conversation, and a step with no
+question left.
 Use the data you looked at to fill in the options. Before the task step, look
 for an entity column with repeated values (a customer, patient or store id) and
 a date or time column, and recommend the Rows option from what you find:
@@ -482,7 +501,7 @@ shares, or the mean). It fails when the file lacks a part, crashes, gives no
 finite number, or scores the perfect predictions no better than the guess (often
 a flipped `GREATER_IS_BETTER`): fix the file and check again. In the setup
 summary, give the metric line as its name, direction and description, and the
-file's name; put the `score` function under the list in the `preview`. Pass the
+file's name, with one line on what its `score` function computes. Pass the
 file's absolute path as `metric_file` to `start_session`, without `metric`.
 
 The session scores with a copy of the file, locked: changing the file later
@@ -644,18 +663,28 @@ Say it at the Budget question, in the question and its options' descriptions
 ### Lookup tables
 
 When the user gives several tables, one is the main table: one row per
-prediction, with the target. The others are lookup tables whose rows join to it
-by a key, often several rows per key (each customer's orders, each patient's
-visits). Pass them as `tables` (CLI: `--table orders=orders.csv`); do not join
-them into one CSV yourself. Autofit's agent writes the join and the features
-built from it (counts, sums, the latest value), and they run inside each fold.
-The baseline is plain TabPFN on the main table alone.
+prediction, with the target. The others are lookup tables, of two kinds:
+
+- rows that join to it by a key, often several rows per key (each customer's
+  orders, each patient's visits);
+- reference rows with no key: rows of another dataset, such as the original
+  dataset a synthetic table was made from, or a table of rates by region.
+
+Pass them as `tables` (CLI: `--table orders=orders.csv`) and the key of each
+keyed table as `table_keys` (CLI: `--table-key orders=customer_id`); do not join
+them into one CSV yourself. A keyed table reaches the agent's steps with only
+the rows of the entities they transform, so a fold never learns from its
+validation rows' records; a reference table reaches them whole. Autofit's agent
+writes the join and the features built from it (counts, sums, the latest value,
+rates learned from reference rows), and they run inside each fold. The baseline
+is plain TabPFN on the main table alone.
 
 - Look at each table as at the main one: header, a few rows, row count. Find the
-  key it shares with the main table and count rows per key. Ask "How does
+  key it shares with the main table and count rows per key; a table with the
+  main table's columns and no key to it holds reference rows. Ask "How does
   `<table>` relate to the rows?" only when the columns do not show it, in the
   task step, with your reading first ("Several rows per `customer_id`
-  (Recommended)").
+  (Recommended)"); "Reference rows, no key: used whole" is one of the options.
 - The key in the main table is often unique per row. Do not drop it (the agent
   needs it to join) and do not ask about it as an id. Say in `context` that it is
   the key to the lookup tables, not a feature.
@@ -677,8 +706,9 @@ The baseline is plain TabPFN on the main table alone.
   is one (`orders`), else a short one (`order_items` for `order-items.csv`). Not
   `train`, a keyword or a builtin (`list`), nor a name the agent's script uses
   (`pd`, `evaluate`); a refused start names the rule.
-- Folds come from the main table's rows, as above. Each fold reads the whole of
-  every lookup table.
+- Folds come from the main table's rows, as above. In each fold a keyed table
+  gives the steps only the rows of their own keys; a reference table is read
+  whole.
 - The lookup tables stay on the user's computer: TabPFN receives each row of the
   main table with the columns the agent built from them.
 
@@ -724,8 +754,9 @@ answer, your default, an earlier session, a competition page):
 
 - the data file, its rows and columns, and any copy you wrote (`fold`, dedup);
   constant columns, if any, named as having no effect;
-- each lookup table: its name, file and rows, how it joins (key, rows per key),
-  and any copy you wrote (`_known`);
+- each lookup table: its name, file and rows, how it joins (key, rows per key)
+  or that it is reference rows used whole, and any copy you wrote (`_known`, a
+  CSV of a Parquet or Excel file);
 - the target and the task;
 - the metric, and its post-processing step when there is one;
 - how experiments are scored (folds, repeats or one fold, entity or time folds),
@@ -744,35 +775,33 @@ exactly the text the list showed.
 The user must see this list at the moment they decide, so it goes inside the
 question, not only in a message before it (text before a tool call can stay
 hidden behind the picker). Ask in its own AskUserQuestion call, with the whole
-list as the `preview` of both options, so it stays in view whichever one is
-highlighted:
+list in the question text, under its first line and a blank line:
 
 | Header | Question | Options |
 | --- | --- | --- |
-| Start | Start Autofit with this setup? | "Start (Recommended)"; "Change something", described as "Or press n here and type what to change"; each with the full list above as its `preview` |
+| Start | Start Autofit with this setup?, a blank line, then the full list above | "Start (Recommended)"; "Change something", described as "Then say what to change" |
 
-The preview is shown as Markdown in a box as high as the terminal allows; one
-that does not fit is not shown at all ("can't show the full preview"), and a
-long line wraps into several. On a 95-row terminal about 55 short lines fit. So
-break every line at 76 characters yourself and keep the whole preview to 45
-lines: one line per item, a lookup table on one line, and the `context` last,
-word for word. The `context` is a brief for the agent: at most 15 lines of the
-preview (about 1,100 characters); when it would run longer, shorten the context
-itself, not just the preview. Put column names, file names and formulas in
-backticks (`ps_calc_*`, `2*AUC`): Markdown otherwise eats their `_` and `*`.
+Give the options a label and a description only: Claude Code rejects an option
+with a `preview`.
 
-A picker with a preview has no "Type something" option: the user types a change
-as a note on "Change something" (n). Its note arrives with the answer.
+Keep the list to about 15 items and 1,500 characters, so it fits above the
+options on a small terminal: each item starts with "- ", a lookup table takes
+one item, and the `context` comes last, word for word, written without
+backticks. The `context` is a brief for the agent: at most about 700
+characters; when it would run longer, shorten the context itself, not just the
+list.
 
 Mark a line with where it comes from only when you know: what the user said or
 picked is theirs, the rest is your default or its source.
 
 Without AskUserQuestion, write the list as your message and ask in its last
-line. On "Change something" (or anything they type), take its note, or what
-they typed, as the change; with none, ask what, in one short question. Change
-only that, show the list again and ask again. Start only after "Start". Following or continuing
-an existing session (`continue_session`) changes none of these and needs no
-summary.
+line.
+
+What the user types (in "Type something else", or in reply when there is no
+picker) is the change; on "Change something", ask what, in one short question.
+Change only that, show the list again and ask again. Start only after "Start".
+Following or continuing an existing session (`continue_session`) changes none of
+these and needs no summary.
 
 ### The agent's model and effort
 
@@ -795,14 +824,19 @@ the cross-validation
 settings, and `context`: a few sentences that say what a row is, the metric and
 which way is better (a metric file's name alone tells the agent little), and
 everything the user told you in step 1, including how the folds were built and
-how each lookup table joins (its key, and what one of its rows is). Pass the
-lookup tables as `tables`, names to absolute paths. Add `max_iterations` if they chose a
+what each lookup table is (what one of its rows is; for reference rows, where
+they come from). Pass the lookup tables as `tables`, names to absolute paths,
+and the key of each keyed table in `table_keys`. Add `max_iterations` if they chose a
 budget, and `agent_model` or `effort` only if the user asked for them. If they chose the approval
 rule, pass `approval=True` and right after `set_approval` with that `rule`. If
 they want to review experiments, pass `approval=True`:
 then only the baseline (plain TabPFN, the reference) runs on its own, and every
 experiment after it waits for their decision. Tell them so. `set_approval` turns
 review on or off later in a running session.
+
+When `start_session` returns `warnings`, the `context` names a file the agent
+cannot read. Tell the user at once, before anything else, and offer what the
+warning says: stop the session and start again with the file as a lookup table.
 
 Then say in one line where it runs: Autofit's agent runs on their computer, in a
 Claude Code of its own, and every experiment's model is fit and scored through
@@ -1024,7 +1058,10 @@ message that is meant for Autofit's agent as steering, and pass it on.
 Pass the user's words on faithfully; do not add ideas of your own unless they
 ask you for suggestions. When a tool answers that it could not act now (the agent
 has finished, the session is retraining), tell the user what happened instead
-(for example: saved as a note for the next round).
+(for example: saved as a note for the next round). When `steer_session`,
+`continue_session` or an `edit` with `decide_experiment` returns `warnings`, the
+message names a file the agent cannot read, or one that does not exist: say so,
+and offer what the warning says.
 
 The agent answers each message in a sentence or two: whether it will act on it,
 or why not. `messages` in `session_status` (and in what `autofit wait` returns)
@@ -1198,7 +1235,8 @@ numbers from it as they are.
   prediction again while it runs, and do not run `autofit predict` beside it.
 - When the user has a labeled test set and asks for it: `score_session` gives the
   session's metric on it for the final model and for plain TabPFN. Report both
-  numbers, again without judging them.
+  numbers, again without judging them. When `unlabeled_rows` is above 0, say
+  that many rows had no target and were left out of both scores.
 - With lookup tables, both use the tables the session was fit with, unless you
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new
@@ -1208,7 +1246,7 @@ numbers from it as they are.
 
 | MCP tool | `autofit` command |
 | --- | --- |
-| `start_session` | `autofit start data.csv --target y --context "..." [--approval] [--max-iterations N] [--metric M \| --metric-file FILE] [--postprocess cut_points\|temperature\|threshold] [--cv-folds N] [--cv-repeats N\|auto] [--single-fold] [--drop COLUMN]... [--table NAME=PATH]... [--script PATH]... [--audience beginner]` |
+| `start_session` | `autofit start data.csv --target y --context "..." [--approval] [--max-iterations N] [--metric M \| --metric-file FILE] [--postprocess cut_points\|temperature\|threshold] [--cv-folds N] [--cv-repeats N\|auto] [--single-fold] [--drop COLUMN]... [--table NAME=PATH]... [--table-key NAME=COLUMN]... [--script PATH]... [--audience beginner]` |
 | `session_status` | `autofit status -s ID [--all]` |
 | `session_recap` | `autofit recap -s ID` |
 | `experiment_diff` | `autofit diff -s ID 7` |

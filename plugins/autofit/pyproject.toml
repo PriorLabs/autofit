@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "autofit"
-version = "0.1.1"
+version = "0.1.2"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 description = "Autofit by Prior Labs: an agent that builds strong tabular prediction models on top of TabPFN"
@@ -54,44 +54,15 @@ dev = [
     "pytest>=9.1.1",
     "pytest-timeout>=2.4",
     "pytest-xdist>=3.8",
-    # The Ruff version must be the same as in [tool.ruff].
+    # The Ruff version must be the same as in ruff.toml at the repository root.
     "ruff==0.15.13",
 ]
 zizmor = [
     "zizmor>=1.33.1",
 ]
 
-[tool.pytest.ini_options]
-# A hung test fails instead of blocking the run. Above the longest wait a test
-# makes (300 s for the MCP session), so a test's own timeout error comes first,
-# and below the CI job's 20 minutes.
-timeout = 600
-
 [tool.uv]
 required-version = ">=0.11"
 exclude-newer = "2 days"
 # The first PyPI release with row weights, younger than the cutoff above.
 exclude-newer-package = { tabpfn-client = false }
-
-[tool.ruff]
-required-version = "==0.15.13"
-force-exclude = true
-line-length = 88
-target-version = "py311"
-
-[tool.ruff.lint]
-select = ["ANN", "D", "E", "F", "I", "W"]
-ignore = ["ANN002", "ANN003", "ANN204", "ANN401"]
-
-[tool.ruff.lint.pydocstyle]
-convention = "google"
-ignore-decorators = ["typing.override", "typing_extensions.override"]
-
-[tool.ruff.lint.per-file-ignores]
-# Prompt template: long lines are Markdown fed to the agent, and wrapping would
-# change the text it reads.
-"src/autofit/core/prompt.py" = ["E501"]
-# HTML and CSS templates: long lines are markup, and wrapping them only scatters it.
-"src/autofit/core/report_html.py" = ["E501"]
-"src/autofit/session/live.py" = ["E501"]
-"tests/**/*.py" = ["D100", "D101", "D102", "D103", "D105", "D106", "D107"]

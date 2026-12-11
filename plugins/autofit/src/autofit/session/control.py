@@ -313,6 +313,7 @@ def start(
     drop_columns: list[str] | None = None,
     scripts: list[str] | None = None,
     tables: dict[str, str | Path] | None = None,
+    table_keys: dict[str, str] | None = None,
     test_set: str | Path | None = None,
     session_root: str | Path | None = None,
     report_dir: str | Path | None = None,
@@ -326,8 +327,12 @@ def start(
     (beginner, intermediate or expert) is how much machine learning the user
     knows: it sets how much the agent explains. `drop_columns` are removed from the
     data before anything runs, the baseline included. `tables` are lookup tables
-    by name and CSV path, such as the orders of each customer: the agent's code
-    joins them to the rows. `test_set` is a fixed test set: a CSV of the rows to
+    by name and CSV path: rows that join to the main rows by a key, such as the
+    orders of each customer, or reference rows with no key, such as the original
+    dataset a synthetic table was made from. The agent reads no other file.
+    `table_keys` gives the column each keyed table joins on: the agent's steps
+    get only the rows of the entities they transform, while a table without one
+    reaches them whole. `test_set` is a fixed test set: a CSV of the rows to
     predict, with the training columns and no target; the steps of each
     experiment may then use the rows to predict in `fit()` (`unlabeled_rows`), and
     the final model is fit with it. `scripts` are earlier
@@ -337,11 +342,19 @@ def start(
     (default: the Claude Code project, `$CLAUDE_PROJECT_DIR`, else the current
     folder), and to the session folder as `report.html`. A start the host refuses
     (bad data or settings) leaves no session behind.
+
+    `warnings` names the files and folders `context` points to outside the
+    session folder, which the agent cannot read, with how to pass them instead.
     """
     csv = _csv_file(data)
     lookup = {name: str(_csv_file(path)) for name, path in (tables or {}).items()}
     test_rows = str(_csv_file(test_set)) if test_set else None
     earlier = _earlier_scripts(scripts or [])
+    copied = [
+        str(Path(f).expanduser().resolve())
+        for f in [(config or {}).get("metric_file"), *(scripts or [])]
+        if f
+    ]
     # The settings are checked by the host (`Host._check_fit`).
     root = Path(session_root or sessions.default_root()).expanduser()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -366,7 +379,11 @@ def start(
                 "data": {"csv": str(csv), "target": target}
                 | ({"drop": list(drop_columns)} if drop_columns else {})
                 | ({"tables": lookup} if lookup else {})
-                | ({"test_set": test_rows} if test_rows else {}),
+                | ({"table_keys": dict(table_keys)} if table_keys else {})
+                | ({"test_set": test_rows} if test_rows else {})
+                # Files the session keeps a copy of, so a later note naming one
+                # is not warned about.
+                | ({"copied": copied} if copied else {}),
                 "config": config or {},
                 "context": context,
                 "scripts": earlier,
@@ -394,8 +411,15 @@ def start(
         f"Started session {session_id} on {rows} rows and {_count(features, 'feature')}"
     )
     if table_rows:
+        keys = table_keys or {}
         text += ", with " + ", ".join(
-            f"{name} ({_count(n, 'row')})" for name, n in table_rows.items()
+            f"{name} ({_count(n, 'row')}, "
+            + (
+                f"joined on {keys[name]})"
+                if name in keys
+                else "reference rows used whole: no join key)"
+            )
+            for name, n in table_rows.items()
         )
     text += "; it runs in the background"
     text += (
@@ -413,6 +437,12 @@ def start(
     claude = _claude_line(started.get("claude_account"), model)
     if claude:
         text += " " + claude
+    given = [csv, *lookup.values(), test_rows, *copied]
+    warnings = _path_warnings(
+        [context], session_dir, given=given, phase="start", tables=lookup
+    )
+    if warnings:
+        text += " " + " ".join(warnings)
     return {
         "session_id": session_id,
         "session_dir": str(session_dir),
@@ -421,8 +451,10 @@ def start(
         "rows": rows,
         "features": features,
         "tables": table_rows,
+        "table_keys": dict(table_keys or {}),
         "config": started.get("config"),
         "tabpfn": tabpfn,
+        "warnings": warnings,
         "text": text,
     }
 
@@ -509,18 +541,168 @@ def steer(
     via: str | None = None,
     session_root: str | Path | None = None,
 ) -> dict:
-    """Send the agent an instruction; after the fit, a note for the next round."""
+    """Send the agent an instruction; after the fit, a note for the next round.
+
+    `warnings` names the files and folders `text` points to outside the session
+    folder, which the agent cannot read.
+    """
     info = sessions.find_target(ref, session_root)
     event = _command(info, {"type": "steer", "text": text, "via": via})
     via, reason = event.get("via"), event.get("reason") or None
+    warnings = _session_path_warnings([text], info)
+    said = (
+        "Sent to the agent; it reads it after its current step."
+        if via == "steer"
+        else _noted(reason)
+    )
     return {
         "session_id": info.session_id,
         "delivered": via,
         "reason": reason,
-        "text": "Sent to the agent; it reads it after its current step."
-        if via == "steer"
-        else _noted(reason),
+        "warnings": warnings,
+        "text": " ".join([said, *warnings]),
     }
+
+
+# A path the user wrote, not part of a word (`and/or`, `km/h`) or a URL: absolute
+# (`/...`, `~/...`), relative with a folder in it (`./ref.csv`, `data/ref.csv`; in
+# quotes or backticks it may hold spaces, and other quotes than its own), or a bare
+# file name with an extension (`notes.md`).
+_STEM = r"(?:(?:~|\.{1,2})?/|[\w.-]+/)"
+_PATH = re.compile(
+    rf"""([`'"])({_STEM}(?:(?!\1)[^\n])+)\1"""
+    rf"""|(?<![\w.~/:-])({_STEM}[^\s'"`<>|;,()\[\]{{}}]+)"""
+    r"""|(?<![\w.~/:-])([\w-][\w.-]*\.[A-Za-z]\w{0,7})(?![\w/])"""
+)
+
+
+def _paths_out_of_reach(
+    texts: list[str | None], session_dir: Path, *, given: list[object]
+) -> list[tuple[Path, bool]]:
+    """Files and folders the texts name that the agent cannot read: (path, exists).
+
+    The agent reads only its session's `work` folder. A relative path is read
+    from the caller's folder (`$CLAUDE_PROJECT_DIR`, else the current one), and
+    named only if it exists there; a bare file name also only if the agent has
+    no file by that name (`train.csv`). An absolute path that does not exist is
+    named too. Paths the session was given (`given`: the CSV, its lookup tables,
+    ...) are left out: the session holds a copy of each.
+    """
+    work = Path(session_dir) / "work"
+    inside = work.resolve()
+    base = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd())
+    skip = {Path(str(g)).expanduser().resolve() for g in given if g}
+    found: dict[Path, bool] = {}
+    for text in texts:
+        for match in _PATH.finditer(text or ""):
+            _, quoted, plain, bare = match.groups()
+            raw = (quoted or plain or bare).rstrip(".:!?")
+            try:
+                path = (base / Path(raw).expanduser()).resolve()
+                exists = path.exists()
+                own = bool(bare) and any(
+                    (folder / raw).exists() for folder in (work, work / "data")
+                )
+            except (OSError, RuntimeError):
+                continue
+            absolute = raw.startswith(("/", "~/"))
+            if own or path in skip or path.is_relative_to(inside):
+                continue
+            # A missing file is named only when it looks like one (`x.csv`, `.env`).
+            looks = "." in Path(raw).name and path.parent != path
+            if exists or (absolute and looks):
+                found[path] = exists
+    return list(found.items())
+
+
+def _table_name(path: Path, taken: set[str]) -> str:
+    """A lookup table name for a CSV that a start accepts: from its file name."""
+    from autofit.core.prompt import check_table_name
+
+    stem = re.sub(r"\W+", "_", path.stem).strip("_").lower()
+    for name in (stem, f"{stem}_table", "reference", "reference_2"):
+        if name in taken or name == sessions.MAIN_TABLE:
+            continue
+        try:
+            check_table_name(name)
+        except ValueError:
+            continue
+        return name
+    return "reference"
+
+
+def _path_warnings(
+    texts: list[str | None],
+    session_dir: Path,
+    *,
+    given: list[object],
+    phase: str,
+    tables: dict[str, str] | None = None,
+) -> list[str]:
+    """What to tell the user about each path in `texts` the agent cannot read.
+
+    `phase` is `start` (the session has just started from `texts`) or `later`
+    (a steer or a note of a session that has started already): a session takes
+    lookup tables only when it starts.
+    """
+    warnings = []
+    names = set(tables or {})
+    for path, exists in _paths_out_of_reach(texts, session_dir, given=given):
+        if not exists:
+            warnings.append(
+                f"{path} does not exist, and the agent reads only files in its "
+                "session folder: check the path."
+            )
+            continue
+        if path.is_dir():
+            how = (
+                "the CSVs in it the agent needs as lookup tables (`tables`, CLI "
+                "`--table NAME=PATH`)"
+            )
+        elif path.suffix.lower() == ".csv":
+            name = _table_name(path, names)
+            names.add(name)
+            how = (
+                f'it as a lookup table (`tables`: {{"{name}": "{path}"}}, CLI '
+                f"`--table {name}={path}`), with the column it joins on in "
+                "`table_keys` if it joins to the rows"
+            )
+        else:
+            where = "the context or a steer" if phase == "start" else "a steer"
+            warnings.append(
+                f"The agent cannot read {path}: it reads only files in its session "
+                f"folder. To use it, put what the agent needs from it in {where}."
+            )
+            continue
+        todo = (
+            f"stop this session and start one with {how}"
+            if phase == "start"
+            else f"a session takes lookup tables only when it starts: start a "
+            f"new session with {how}"
+        )
+        warnings.append(
+            f"The agent cannot read {path}: it reads only files in its session "
+            f"folder. To use it, {todo}."
+        )
+    return warnings
+
+
+def _session_path_warnings(
+    texts: list[str | None], info: sessions.SessionInfo
+) -> list[str]:
+    """`_path_warnings` for texts sent to a session that has started."""
+    if not any(texts):
+        return []
+    data = sessions.read_meta(info.session_dir).get("data") or {}
+    given = [data.get("csv"), *(data.get("tables") or {}).values()]
+    given += [data.get("test_set"), *(data.get("copied") or [])]
+    return _path_warnings(
+        texts,
+        Path(info.session_dir),
+        given=given,
+        phase="later",
+        tables=data.get("tables"),
+    )
 
 
 def _noted(reason: str | None) -> str:
@@ -592,7 +774,8 @@ def continue_fit(
     had left, a finished one runs 5 more, and one whose final model failed after
     the whole budget scored is rebuilt from its experiments, with no new one.
     `model` and `effort` change the agent's from this round on; None keeps the
-    session's.
+    session's. `warnings` names the files and folders the notes point to that the
+    agent cannot read.
     """
     if iterations is not None and (not isinstance(iterations, int) or iterations < 1):
         raise ValueError(f"iterations must be at least 1, not {iterations!r}")
@@ -627,6 +810,10 @@ def continue_fit(
         if event.get("model"):
             effort = event.get("effort")
             text += f" The agent runs on {event['model']}, effort {effort}."
+    # Every note the agent gets: the new ones and the steers saved for this round.
+    warnings = _session_path_warnings(sent, info)
+    if warnings:
+        text += " " + " ".join(warnings)
     return {
         "session_id": info.session_id,
         "state": "fitting",
@@ -638,6 +825,7 @@ def continue_fit(
         # Not `model`: elsewhere that is the fitted model's file.
         "agent_model": event.get("model"),
         "agent_effort": event.get("effort"),
+        "warnings": warnings,
         "text": text,
     }
 
@@ -751,6 +939,7 @@ def decide(
     )
     name = event.get("experiment")
     paused = steering.read_control(Path(info.session_dir) / "work").get("paused")
+    warnings = _session_path_warnings([text] if action == "edit" else [], info)
     said = {
         "approve": f"Approved {name}: it runs "
         + ("once you resume." if paused else "now."),
@@ -762,7 +951,8 @@ def decide(
         "experiment": name,
         "action": action,
         "via": via,
-        "text": said.get(action, f"{action}: {name}"),
+        "warnings": warnings,
+        "text": " ".join([said.get(action, f"{action}: {name}"), *warnings]),
     }
 
 
@@ -2301,10 +2491,16 @@ def _setup(meta: dict, progress: AutofitProgress) -> dict:
     data = (meta.get("data") or {}).get("csv")
     tables = (meta.get("data") or {}).get("tables") or {}
     table_rows = profile.get("tables") or {}
+    # The column each table joins to the rows on; None: reference rows used whole.
+    keys = (meta.get("data") or {}).get("table_keys") or {}
     return {
         "data": Path(data).name if data else None,
         "tables": {
-            name: {"file": Path(path).name, "rows": table_rows.get(name)}
+            name: {
+                "file": Path(path).name,
+                "rows": table_rows.get(name),
+                "key": keys.get(name),
+            }
             for name, path in tables.items()
         },
         "target": (meta.get("data") or {}).get("target"),
