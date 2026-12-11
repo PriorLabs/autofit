@@ -88,7 +88,7 @@ requires-dist = [
     { name = "pandas", specifier = ">=2.0" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "scikit-learn", specifier = ">=1.3" },
-    { name = "tabpfn-client", git = "https://github.com/PriorLabs/tabpfn-client?rev=5d506eaa92d8fa3091a37a83c8e0a19e14c09f40" },
+    { name = "tabpfn-client", specifier = "==0.11.5" },
 ]
 
 [package.metadata.requires-dev]
@@ -1478,8 +1478,8 @@ wheels = [
 
 [[package]]
 name = "tabpfn-client"
-version = "0.11.4"
-source = { git = "https://github.com/PriorLabs/tabpfn-client?rev=5d506eaa92d8fa3091a37a83c8e0a19e14c09f40#5d506eaa92d8fa3091a37a83c8e0a19e14c09f40" }
+version = "0.11.5"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backoff" },
     { name = "google-crc32c" },
@@ -1497,6 +1497,10 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
     { name = "xxhash" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/1c/5b/fbdd4f650d0797da16d62f5bf2ab1f2095f33a5241f00e24187cbca93b25/tabpfn_client-0.11.5.tar.gz", hash = "sha256:8b31876c1e9d00f0ee42c7ada1b5f6e923169e0a192c9461a9bfb8003c1b44d7", size = 473044, upload-time = "2026-12-10T15:06:45.6Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8c/5e/41077719c1212b441fa4359d10ab3e4631e4c8a4493c47c2e6b888755177/tabpfn_client-0.11.5-py3-none-any.whl", hash = "sha256:ead6b53a0307da56e3130ccec274b4b24a02277acf94103107ef03debf10ad46", size = 160672, upload-time = "2026-12-10T15:06:44.237Z" },
 ]
 
 [[package]]
