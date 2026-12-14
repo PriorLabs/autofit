@@ -267,12 +267,14 @@ def _run(args: argparse.Namespace) -> dict | list:
     if args.command == "results":
         return control.results(args.session, session_root=root)
     if args.command == "predict":
+        if args.experiment and len(args.experiment) > 1:
+            raise ValueError("predict accepts only one --experiment")
         return control.predict(
             args.session,
             args.data,
             output=args.output,
             tables=_tables(args.table),
-            experiment=args.experiment,
+            experiment=args.experiment[0] if args.experiment else None,
             session_root=root,
         )
     if args.command == "score":
@@ -961,6 +963,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     predicted.add_argument(
         "--experiment",
+        action="append",
         help="predict with this experiment's model (its number or name), not the "
         "final model's",
     )

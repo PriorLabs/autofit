@@ -1197,16 +1197,12 @@ numbers from it as they are.
   session's metric on it for the final model and for plain TabPFN. Report both
   numbers, again without judging them. When `unlabeled_rows` is above 0, say
   how many rows had no target and were left out of all scores.
-- When the user asks whether the final model is really better than an
-  experiment, or wants to compare it with one or two others before deploying,
-  offer to score those experiments next to it: `score_session` with
-  `experiments` (their numbers) scores each by its own model on the same rows,
-  and its `text` has the table. Show the table and report the numbers without
-  judging them. When the user asks for one experiment's model or predictions,
-  `predict` with `experiment` writes that experiment's predictions to their own
-  file. Tell the user that each score or prediction for an experiment outside
-  the final model takes one TabPFN fit on all training rows and uses TabPFN
-  tokens.
+- To compare specific experiments with the final model and plain TabPFN on
+  the same rows, pass their numbers or names in `experiments` to `score_session`.
+  Show the table in `text` without judging the numbers. Pass `experiment` to
+  `predict` to write one experiment's predictions to a separate file. Tell the
+  user that each call for an experiment outside the final model takes one
+  TabPFN fit on all training rows and uses TabPFN tokens.
 - With lookup tables, both use the tables the session was fit with, unless you
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new

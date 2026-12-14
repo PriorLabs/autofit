@@ -62,25 +62,31 @@ def experiment_dir_name(
 ) -> str:
     """The folder name of an experiment that ran, by number, name or folder name.
 
-    Require a record and prefer a success when attempts share a name.
+    Match a folder or number first, then the recorded name, then the folder
+    suffix. Prefer a success when attempts share a name.
     `succeeded` requires a successful run. `scored` requires out-of-fold
     predictions for the ensemble.
     """
     session = Path(session_dir)
     text = str(ref).strip()
-    status = {
-        Path(r["dir"]).name: r.get("status")
-        for r in read_records(session)
-        if r.get("dir")
-    }
-    matches = []
+    if not text:
+        raise ValueError("give an experiment number or name")
+    records = {Path(r["dir"]).name: r for r in read_records(session) if r.get("dir")}
+    identifiers = []
+    named = []
+    suffixes = []
     for name in sorted(p.name for p in session.iterdir() if p.is_dir()):
         number, _, rest = name.partition("_")
-        if text in (name, rest) or (
-            text.isdigit() and number.isdigit() and int(text) == int(number)
+        if text == name or (
+            text.isdecimal() and number.isdecimal() and int(text) == int(number)
         ):
-            matches.append(name)
-    ran = [m for m in matches if m in status]
+            identifiers.append(name)
+        elif text == records.get(name, {}).get("name"):
+            named.append(name)
+        elif text == rest:
+            suffixes.append(name)
+    matches = identifiers or named or suffixes
+    ran = [m for m in matches if m in records]
     if not ran and matches:
         raise ValueError(
             f"experiment {text!r} never ran (skipped, or not run yet): only "
@@ -94,14 +100,19 @@ def experiment_dir_name(
             raise ValueError(
                 f"experiment {text!r} has no scored predictions to ensemble"
             )
-        key = usable[-1]
+        ran = usable
     else:
-        successful = [m for m in ran if status[m] == "success"]
-        key = (successful or ran)[-1]
-    if succeeded and status[key] != "success":
+        successful = [m for m in ran if records[m].get("status") == "success"]
+        if successful:
+            ran = successful
+    key = ran[-1]
+    status = records[key].get("status")
+    if succeeded and status != "success":
         raise ValueError(
-            f"experiment {key} did not succeed ({status[key]}): it has no model"
+            f"experiment {key} did not succeed ({status}): it has no model"
         )
+    if len(ran) > 1 and (scored or status == "success"):
+        raise ValueError(f"experiment {text!r} is ambiguous, use its folder name")
     return key
 
 

@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 
+import cloudpickle
 import numpy as np
 import pandas as pd
 import pytest
@@ -20,9 +21,12 @@ from session_helpers import (
     orders_csv,
     yes_no,
 )
+from sklearn.dummy import DummyClassifier
+from sklearn.pipeline import Pipeline
 
 from autofit.core import Autofit, models
 from autofit.core.evaluate import _resolve_metric
+from autofit.records import experiment_dir_name
 from autofit.session import scoring, sessions
 
 
@@ -337,7 +341,7 @@ def test__score_csv__experiments__reuse_members_and_fit_others_each_call(
 ) -> None:
     test = churn_csv(tmp_path / "test.csv", n=300)
 
-    first = scoring.score_csv(fitted, test, experiments=["1", "fake_exp_1"])
+    first = scoring.score_csv(fitted, test, experiments=["1", "fake_exp_1", "2"])
     second = scoring.score_csv(fitted, test, experiments=["002_fake_exp_1"])
 
     baseline, other = first["experiments"]
@@ -352,6 +356,59 @@ def test__score_csv__experiments__reuse_members_and_fit_others_each_call(
     assert 0.5 < other["score"] <= 1
     assert second["experiments"][0]["fit_now"] is True
     assert "experiments" not in scoring.score_csv(fitted, test)
+
+
+def test__experiment_dir_name__recorded_names_numbers_and_folders(
+    tmp_path: Path,
+) -> None:
+    with (tmp_path / "experiments.jsonl").open("w") as log:
+        for folder, name in [
+            ("001_baseline", "baseline"),
+            ("002_baseline", "adjusted baseline"),
+            ("003_2", "ratios"),
+            ("004_002_baseline", "other"),
+            ("005_variant", "first variant"),
+            ("006_variant", "second variant"),
+        ]:
+            path = tmp_path / folder
+            path.mkdir()
+            record = {"dir": str(path), "name": name, "status": "success"}
+            log.write(json.dumps(record) + "\n")
+
+    assert experiment_dir_name(tmp_path, "baseline", succeeded=True) == "001_baseline"
+    for ref in ["2", "adjusted baseline", "002_baseline"]:
+        assert experiment_dir_name(tmp_path, ref, succeeded=True) == "002_baseline"
+    with pytest.raises(ValueError, match="ambiguous"):
+        experiment_dir_name(tmp_path, "variant", succeeded=True)
+    with pytest.raises(ValueError, match="number or name"):
+        experiment_dir_name(tmp_path, "  ", succeeded=True)
+
+
+def test__score_csv__label_comes_from_the_loaded_model(
+    fitted: Path, tmp_path: Path
+) -> None:
+    session = next((fitted / "work").glob("experiments*"))
+    (session / "final_model.json").write_text(json.dumps({"best": "002_fake_exp_1"}))
+    test = churn_csv(tmp_path / "test.csv", n=50)
+
+    assert scoring.score_csv(fitted, test)["final_model"] == ["001_baseline"]
+
+
+def test__score_csv__unversioned_model_without_pipeline_map(
+    fitted: Path, tmp_path: Path
+) -> None:
+    model = scoring.load_model(fitted)
+    del model.fitted_pipelines_
+    del model.final_experiments_
+    del model.table_keys
+    (fitted / sessions.MODEL_VERSIONS).unlink()
+    (fitted / "model.pkl").write_bytes(cloudpickle.dumps(model))
+    test = churn_csv(tmp_path / "test.csv", n=50)
+
+    out = scoring.score_csv(fitted, test)
+
+    assert out["final_model"] is None
+    assert out["tabpfn"] == out["autofit"]
 
 
 def test__score_csv__failed_or_unknown_experiment__refused_before_any_fit(
@@ -848,7 +905,7 @@ def test__metric_file_with_its_own_step__predictions_and_score_use_its_labels(
 
 @pytest.mark.parametrize(
     ("experiment", "suffix"),
-    [(None, ".predictions.csv"), ("2", ".002_fake_exp_1.predictions.csv")],
+    [(None, ".predictions.csv"), ("-v1", ".002_fake_exp_1.predictions.csv")],
 )
 def test__predict__background__own_process_then_wait_returns_predicted(
     fitted: Path,
@@ -863,6 +920,18 @@ def test__predict__background__own_process_then_wait_returns_predicted(
     here = str(Path(__file__).parent)
     monkeypatch.setenv("PYTHONPATH", here)
     new = churn_csv(tmp_path / "new.csv", n=30)
+    if experiment:
+        session = next((fitted / "work").glob("experiments*"))
+        log = session / "experiments.jsonl"
+        records = [json.loads(line) for line in log.read_text().splitlines()]
+        records[1]["name"] = experiment
+        log.write_text("".join(json.dumps(r) + "\n" for r in records))
+        pipeline = Pipeline(
+            [("model", DummyClassifier(strategy="constant", constant=True))]
+        )
+        (session / "002_fake_exp_1" / "pipeline.pkl").write_bytes(
+            cloudpickle.dumps(pipeline)
+        )
 
     started = control.predict(
         fitted, new, background=True, experiment=experiment, session_root=tmp_path
@@ -874,7 +943,11 @@ def test__predict__background__own_process_then_wait_returns_predicted(
     assert started["predictions"] == str(new.with_suffix(suffix))
     assert waited["woke"] == "predicted", (fitted / "predict.log").read_text()
     assert not use["running"] and "error" not in use and use["rows"] == 30
-    assert len(pd.read_csv(use["predictions"])) == 30
+    predictions = pd.read_csv(use["predictions"])
+    assert len(predictions) == 30
+    if experiment:
+        assert predictions["prediction"].all()
+        assert use["experiment"] == {"experiment": "002_fake_exp_1", "fit_now": True}
 
 
 def test__predict__background_bad_file__raises_with_the_reason(

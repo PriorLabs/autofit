@@ -547,6 +547,8 @@ def test__experiment__predict_one_score_several__to_control(
 
     assert seen["experiment"] == "7" and seen["experiments"] == ["7", "9"]
     assert capsys.readouterr().out.splitlines()[-1] == "the table"
+    assert main(["predict", "new.csv", "--experiment", "7", "--experiment", "9"]) != 0
+    assert "--experiment" in capsys.readouterr().err
 
 
 def test__single__on_and_off__to_control_ensemble_and_shown_in_status(

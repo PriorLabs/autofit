@@ -1723,7 +1723,9 @@ def predict(
             meta,
             data,
         ),
-        keep=("rows", "predictions", "text"),
+        keep=("rows", "predictions", "text", "experiment")
+        if experiment is not None
+        else ("rows", "predictions", "text"),
     )
     return {"session_id": info.session_id, **out}
 
@@ -1786,20 +1788,22 @@ def _predict_in_background(
     data = _csv_file(data)
     d = Path(info.session_dir)
     use_id = secrets.token_hex(8)
+    key = None
     if experiment is not None:
         # Refused here, not in the process: the default file names its folder.
         session = find_session_dir(d / "work")
         if session is None:
             raise ValueError("the session has no experiments yet")
         key = experiment_dir_name(session, experiment, succeeded=True)
-        output = output or scoring.default_output(data, key)
     predictions = (
-        Path(output).expanduser().resolve() if output else scoring.default_output(data)
+        Path(output).expanduser().resolve()
+        if output
+        else scoring.default_output(data, key)
     )
     argv = [sys.executable, "-m", "autofit.session.cli", "predict", str(data)]
     argv += ["--session", str(d), "--json", "--output", str(predictions)]
-    if experiment is not None:
-        argv += ["--experiment", str(experiment)]
+    if key is not None:
+        argv += ["--experiment", key]
     for name, path in (tables or {}).items():
         argv += ["--table", f"{name}={Path(path).expanduser().resolve()}"]
     if session_root:

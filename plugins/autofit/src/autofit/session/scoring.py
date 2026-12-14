@@ -21,6 +21,7 @@ import cloudpickle
 import numpy as np
 import pandas as pd
 
+from autofit.core import Autofit
 from autofit.core.data import canonical_target
 from autofit.core.evaluate import (
     _call_metric,
@@ -28,17 +29,13 @@ from autofit.core.evaluate import (
     class_labels,
     session_metric,
 )
-from autofit.records import (
-    FINAL_MODEL_FILE,
-    experiment_dir_name,
-    greater_is_better,
-    read_budget,
-    read_json,
-)
+from autofit.records import experiment_dir_name, greater_is_better, read_budget
 from autofit.session.sessions import MAIN_TABLE
 
+Training = tuple[pd.DataFrame, pd.Series, dict[str, pd.DataFrame]]
 
-def load_model(session_dir: str | Path) -> object:
+
+def load_model(session_dir: str | Path) -> Autofit:
     """The session's fitted `autofit.core.Autofit`.
 
     model.pkl is written by the session's own host; loading a pickle runs code,
@@ -77,14 +74,15 @@ def predict_csv(
     final model (`experiment_model`).
     """
     model = load_model(session_dir)
-    X_train, _, training_tables = _training(session_dir)
+    training = _training(session_dir)
+    X_train, _, training_tables = training
     new_tables = _lookup_tables(tables, training_tables)
     df = pd.read_csv(data)
     X, dropped = _features(session_dir, df, X_train)
     used = None
     if experiment is not None:  # after the checks of the data: it may take a fit
         key = experiment_dir_name(model.session_dir_, experiment, succeeded=True)
-        model, used = experiment_model(session_dir, model, key)
+        model, used = experiment_model(model, key, training)
     features = {MAIN_TABLE: X, **new_tables} if new_tables else X
     out = pd.DataFrame(index=X.index)
     if model.task == "regression":
@@ -109,14 +107,16 @@ def predict_csv(
 
 
 def experiment_model(
-    session_dir: str | Path, model: object, key: str
-) -> tuple[object, dict]:
+    model: Autofit, key: str, training: Training
+) -> tuple[Autofit, dict]:
     """Return a successful experiment's model and whether this call fit it."""
-    if key in model.fitted_pipelines_:
-        return model.experiment_model(key), {"experiment": key, "fit_now": False}
-    with open(Path(session_dir) / "train.pkl", "rb") as f:
-        X, y = cloudpickle.load(f)
-    return model.experiment_model(key, X, y), {"experiment": key, "fit_now": True}
+    X, y, tables = training
+    features = {MAIN_TABLE: X, **tables} if tables else X
+    fit_now = key not in getattr(model, "fitted_pipelines_", {})
+    return model.experiment_model(key, features, y), {
+        "experiment": key,
+        "fit_now": fit_now,
+    }
 
 
 def _coerced(X: pd.DataFrame, X_train: pd.DataFrame) -> dict[str, int]:
@@ -137,9 +137,7 @@ def _coerced(X: pd.DataFrame, X_train: pd.DataFrame) -> dict[str, int]:
     return out
 
 
-def _training(
-    session_dir: str | Path,
-) -> tuple[pd.DataFrame, pd.Series, dict[str, pd.DataFrame]]:
+def _training(session_dir: str | Path) -> Training:
     """The session's training features, target and lookup tables, as the model saw them.
 
     A reserved `fold` column assigned the training rows to folds; Autofit drops it
@@ -235,37 +233,36 @@ def score_csv(
     df = df[labeled].reset_index(drop=True)
     y = canonical_target(df[target])
     _check_labels(model, y)  # before the baseline's refit, which takes a while
-    X_train, y_train, training_tables = _training(session_dir)
+    training = _training(session_dir)
+    X_train, y_train, training_tables = training
     new_tables = _lookup_tables(tables, training_tables)
     X, dropped = _features(session_dir, df.drop(columns=[target]), X_train)
     features = {MAIN_TABLE: X, **new_tables} if new_tables else X
     # Resolve all requests before spending a fit on any of them.
     session = Path(model.session_dir_)
-    keys = [
+    keys = dict.fromkeys(
         experiment_dir_name(session, ref, succeeded=True) for ref in experiments or []
-    ]
+    )
     baseline_key = experiment_dir_name(session, "baseline", succeeded=True)
-    baseline, baseline_info = experiment_model(session_dir, model, baseline_key)
-    metric, custom_metric_path = session_metric(model.session_dir_)
+    metric, custom_metric_path = session_metric(session)
     fn, _ = _resolve_metric(metric, custom_metric_path)
+    baseline, baseline_info = experiment_model(model, baseline_key, training)
+    tabpfn = _score(baseline, fn, X, y, y_train)
     picked = []
     for key in keys:
         if key == baseline_key:
-            single, info = baseline, baseline_info
+            picked.append({**baseline_info, "score": tabpfn})
         else:
-            single, info = experiment_model(session_dir, model, key)
-        picked.append({**info, "score": _score(single, fn, features, y, y_train)})
-    final = read_json(session / FINAL_MODEL_FILE)
+            single, info = experiment_model(model, key, training)
+            picked.append({**info, "score": _score(single, fn, features, y, y_train)})
     return {
         "metric": metric,
         "greater_is_better": greater_is_better(read_budget(session), metric),
         "rows": len(y),
         "unlabeled_rows": int((~labeled).sum()),
-        "final_model": list(final.get("weights") or [final.get("best")])
-        if final
-        else None,
+        "final_model": getattr(model, "final_experiments_", None),
         "autofit": _score(model, fn, features, y, y_train),
-        "tabpfn": _score(baseline, fn, X, y, y_train),
+        "tabpfn": tabpfn,
         **({"experiments": picked} if experiments else {}),
         "dropped_columns": dropped,
         "coerced_to_missing": _coerced(X, X_train),
