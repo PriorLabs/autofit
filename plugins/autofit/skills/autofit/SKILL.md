@@ -524,7 +524,11 @@ Then, only where it applies, ask the Scoring step. Recommend the first
 option, unless the table has about 1,000,000 rows or 40,000,000 cells (rows
 times columns) or more, where several folds may not fit in an experiment's time
 (see what the TabPFN API takes, below): then recommend one fold and say why in
-its description. Repeats run only when the user picks them: never
+its description. A smaller table can still take more TabPFN tokens with every
+fold than an account with a daily or monthly limit has left (`check_setup`
+gives what is left): when the user's account has a limit and the table has
+hundreds of thousands of rows, say that all folds may use it up in a few
+experiments, and offer one fold. Repeats run only when the user picks them: never
 recommend them, and never choose them yourself, also not when you take the
 defaults.
 
