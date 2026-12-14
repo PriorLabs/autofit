@@ -893,11 +893,11 @@ class TableTooLarge(MemoryError):
     """A table whose experiments would need more memory than the machine has."""
 
 
-def _check_memory(X: pd.DataFrame) -> None:
+def _check_memory(X: pd.DataFrame, n_folds: int) -> None:
     """Raise `TableTooLarge` if an experiment on `X` would not fit in memory.
 
     Measured in bytes, so long text counts whatever the number of cells, for
-    each of the folds that run at once. Compared with the machine's physical
+    each of the `n_folds` folds that run at once. Compared with the machine's physical
     memory, not what is free now, so it refuses only a table that cannot fit;
     skipped where the size is unknown.
     """
@@ -906,13 +906,17 @@ def _check_memory(X: pd.DataFrame) -> None:
     except (AttributeError, ValueError, OSError):
         return
     size = int(X.memory_usage(deep=True).sum())
-    need = _PEAK_TABLE_COPIES * fit_workers(X.size) * size
+    in_flight = max(1, min(fit_workers(X.size), n_folds))
+    need = _PEAK_TABLE_COPIES * in_flight * size
     if need > total:
+        fewer = "rows or columns"
+        if in_flight > 1:  # fewer folds hold fewer at once
+            fewer = f"folds (it runs {in_flight} at once), rows or columns"
         raise TableTooLarge(
             f"an experiment on this table ({len(X):,} rows, {X.shape[1]:,} "
             f"columns, {size / 1e9:.1f} GB in memory) needs "
             f"about {need / 1e9:.0f} GB of memory, more than this machine's "
-            f"{total / 1e9:.0f} GB. Start again with fewer rows or columns."
+            f"{total / 1e9:.0f} GB. Start again with fewer {fewer}."
         )
 
 
@@ -1439,7 +1443,7 @@ def evaluate(
             for fold_idx, (train_idx, val_idx) in enumerate(splits):
                 folds.append((repeat_idx, fold_idx, len(splits), train_idx, val_idx))
 
-        _check_memory(X)  # before any fold is transformed
+        _check_memory(X, len(folds))  # before any fold is transformed
         # With a fixed test set, each fold's steps also see its validation rows,
         # without the target (`unlabeled_rows`), as the final model sees the test
         # set: the score shows what statistics from those rows add.
