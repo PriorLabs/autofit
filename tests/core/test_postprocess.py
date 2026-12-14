@@ -370,13 +370,13 @@ def test__load_and_retrain__cut_points__predict_gives_the_grades(
     assert len(final["postprocess"]["state"]["cut_points"]) == 4
 
 
+@pytest.mark.parametrize("ensemble", [False, True])
 def test__experiment_model__cut_points__fit_on_the_experiment_s_own_predictions(
-    tmp_path: Path,
+    tmp_path: Path, ensemble: bool
 ) -> None:
     from autofit.core.evaluate import fit_final_postprocess
 
     session, X, y = _graded_session(tmp_path)
-    # A second experiment, better and unsqueezed: the final model.
     exp = session / "002_plain"
     exp.mkdir()
     with open(exp / "pipeline.pkl", "wb") as f:
@@ -384,6 +384,8 @@ def test__experiment_model__cut_points__fit_on_the_experiment_s_own_predictions(
     np.save(exp / "oof_indices.npy", np.arange(len(y)))
     np.save(exp / "oof_preds.npy", X["a"].to_numpy()[None, :])
     record = {"name": "plain", "status": "success", "dir": str(exp)}
+    if ensemble:
+        record["ensemble"] = {"weights": {"001_baseline": 0.5, "002_plain": 0.5}}
     with open(session / "experiments.jsonl", "a") as f:
         f.write(json.dumps(record | {"metrics": {"score": 2.0}}) + "\n")
     af = Autofit(task="regression", metric="qwk", postprocess="cut_points")
@@ -391,7 +393,12 @@ def test__experiment_model__cut_points__fit_on_the_experiment_s_own_predictions(
     X_prep, y_prep, af.train_target_ = af._prepare_data(X, y)
     af._load_and_retrain(session, X_prep, y_prep)
 
-    base = af.experiment_model("001_baseline", X, y)
+    if ensemble:
+        assert len(af.ensemble_pipelines_) == 2
+        base = af.experiment_model("001_baseline")
+    else:
+        assert "001_baseline" not in af.fitted_pipelines_
+        base = af.experiment_model("001_baseline", X, y)
 
     own = fit_final_postprocess(
         session,
@@ -401,7 +408,6 @@ def test__experiment_model__cut_points__fit_on_the_experiment_s_own_predictions(
         target="target",
         task="regression",
     )
-    assert "001_baseline" not in af.fitted_pipelines_  # 002_plain alone
     assert base.postprocess_state_ == own != af.postprocess_state_
     assert base.predict(X).tolist() == y.tolist() == af.predict(X).tolist()
 
