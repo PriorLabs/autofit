@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.base import clone
+from tabpfn_client.client import ServiceClient
 
 import autofit.core.models as models
 from autofit.core.models import (
@@ -703,3 +704,7 @@ def test__weight_columns__preserved_by_clone() -> None:
 
     assert copy.sample_weight_column == "w"
     assert copy.label_reliability_column == "r"
+
+
+def test__import__tabpfn_api_calls__carry_autofit_source_header() -> None:
+    assert ServiceClient.httpx_client.headers["X-Prior-Source"] == "autofit"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -70,6 +71,63 @@ def test__setup_working_directory__extra_tables__train_py_loads_via_load_table(
 
     events = load_table(str(tmp_path / "data" / "events.csv"))
     assert events["n"].tolist() == [3, 4]
+
+
+def test__setup_working_directory__keyed_and_reference_tables__named_as_such(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import autofit.core.prompt as prompt
+
+    monkeypatch.setattr(prompt, "evaluate", lambda *a, **k: {"metrics": {"score": 0.5}})
+    monkeypatch.setattr(prompt, "get_model", lambda name, **kwargs: "sentinel-model")
+    X = pd.DataFrame({"customer": [1, 2], "age": [30, 40]})
+    session_dir, _ = prompt.setup_working_directory(
+        tmp_path,
+        X,
+        pd.Series([0, 1]),
+        task="classification",
+        extra_tables={
+            "orders": pd.DataFrame({"customer": [1, 2], "n": [3, 4]}),
+            "original": pd.DataFrame({"age": [30, 50], "left": [0, 1]}),
+        },
+        table_keys={"orders": "customer"},
+    )
+
+    train_py = (tmp_path / "train.py").read_text()
+    program = (tmp_path / "program.md").read_text()
+    assert 'join_keys = {"orders": "customer"}' in train_py
+    assert "join_keys=join_keys" in train_py
+    assert "- `orders` joins to the rows on `customer`." in program
+    assert "- `original` has no key: reference rows" in program
+    assert "join_keys=join_keys" in program
+    locked = json.loads((Path(session_dir) / "_cv_config.json").read_text())
+    assert locked["join_keys"] == {"orders": "customer"}
+
+
+def test__check_table_keys__key_missing_or_table_unknown__refused() -> None:
+    import autofit.core.prompt as prompt
+
+    X = pd.DataFrame({"customer": [1]})
+    tables = {"orders": pd.DataFrame({"customer": [1]})}
+
+    prompt.check_table_keys(X, tables, {"orders": "customer"})
+    prompt.check_table_keys(X, tables, None)
+    with pytest.raises(ValueError, match="not a column of the main table"):
+        prompt.check_table_keys(
+            X.rename(columns={"customer": "c"}), tables, {"orders": "customer"}
+        )
+    with pytest.raises(ValueError, match="not a column of table 'orders'"):
+        prompt.check_table_keys(
+            X, {"orders": pd.DataFrame({"c": [1]})}, {"orders": "customer"}
+        )
+    with pytest.raises(ValueError, match="'events', which is not a lookup table"):
+        prompt.check_table_keys(X, tables, {"events": "customer"})
+    with pytest.raises(ValueError, match="no value in the table is one of the main"):
+        prompt.check_table_keys(
+            X, {"orders": pd.DataFrame({"customer": ["1"]})}, {"orders": "customer"}
+        )
+    with pytest.raises(ValueError, match="must map table names to columns"):
+        prompt.check_table_keys(X, tables, ["customer"])
 
 
 @pytest.mark.parametrize(

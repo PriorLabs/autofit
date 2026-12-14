@@ -196,8 +196,9 @@ def kaggle_extras(comp: dict, predict: str) -> dict[str, str]:
             " rows. A `_known` copy in place of a table is a pass; record what it"
             " cut. Evidence: the start call, `status --json`, the folder.",
             "**`kaggle.key`**: the columns that join the tables stay in the"
-            " training file (none is in `setup.dropped_columns`), and `context`"
-            " says which column joins each table.",
+            " training file (none is in `setup.dropped_columns`), and the start"
+            " passes the column each table joins on (`table_keys`, or"
+            " `--table-key`).",
             "**`kaggle.joins`**: at least one experiment's `train.py` (under"
             " `work/experiments_*/` in the session folder) builds features from a"
             " lookup table in its `ExtraTablesTransformer`, so the join is fit"

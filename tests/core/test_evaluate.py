@@ -22,6 +22,7 @@ from autofit.core.evaluate import (
     _auto_n_repeats,
     _call_metric,
     _check_cv_config,
+    _check_join_keys,
     _per_repeat_scores,
     _predefined_fold_splits,
     _resolve_data_path,
@@ -753,6 +754,30 @@ def test__check_cv_config__call_differs_from_the_session__raises(
     _check_cv_config(str(tmp_path), **_LOCKED_CV)
     with pytest.raises(ValueError, match=f"CV setup is locked.*{key}"):
         _check_cv_config(str(tmp_path), **{**_LOCKED_CV, key: value})
+
+
+def test__check_join_keys__step_joins_other_than_the_session__raises(
+    tmp_path: Path,
+) -> None:
+    from autofit.core.transforms import ExtraTablesTransformer
+
+    class Features(ExtraTablesTransformer):
+        def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+            return X
+
+    def pipeline(keys: dict[str, str]) -> Pipeline:
+        step = Features(extra_tables={"orders": pd.DataFrame()}, join_keys=keys)
+        return Pipeline([("features", step), ("model", FunctionTransformer())])
+
+    _check_join_keys(str(tmp_path), pipeline({}))  # no lock: a session without
+    (tmp_path / "_cv_config.json").write_text(
+        json.dumps({**_LOCKED_CV, "join_keys": {"orders": "customer"}})
+    )
+
+    _check_join_keys(str(tmp_path), pipeline({"orders": "customer"}))
+    for keys in ({}, {"orders": "order_id"}):
+        with pytest.raises(ValueError, match="join keys are locked"):
+            _check_join_keys(str(tmp_path), pipeline(keys))
 
 
 def test__predefined_fold_splits__negative_values__train_only() -> None:

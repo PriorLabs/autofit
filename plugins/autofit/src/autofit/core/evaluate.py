@@ -157,6 +157,34 @@ def _check_cv_config(
         )
 
 
+def _check_join_keys(experiments_dir: str, pipeline: Pipeline) -> None:
+    """Reject a pipeline whose lookup-table steps join other than the session.
+
+    The session's join keys are locked in _cv_config.json at its start. A step
+    given other keys, or none, would pass a keyed table whole, so its `fit()`
+    would see the rows of the validation entities.
+    """
+    from autofit.core.transforms import ExtraTablesTransformer
+
+    cv_path = Path(experiments_dir) / "_cv_config.json"
+    if not cv_path.exists():
+        return
+    locked = json.loads(cv_path.read_text()).get("join_keys")
+    if locked is None:
+        return
+    for step in [pipeline, *pipeline.get_params(deep=True).values()]:
+        if not isinstance(step, ExtraTablesTransformer):
+            continue
+        keys = getattr(step, "join_keys", None)
+        if keys != locked:
+            raise ValueError(
+                f"The lookup tables' join keys are locked for this session: "
+                f"{type(step).__name__} has join_keys={keys!r}, the session "
+                f"{locked!r}. Pass `join_keys=join_keys`, as train.py sets it, "
+                "to every ExtraTablesTransformer and re-run."
+            )
+
+
 def _register_session_modules_by_value(root: Path) -> None:
     """Pickle agent-authored modules by value so `pipeline.pkl` is self-contained.
 
@@ -1311,6 +1339,7 @@ def evaluate(
         random_state,
         predefined=use_predefined_folds,
     )
+    _check_join_keys(experiments_dir, pipeline)
 
     if use_predefined_folds:
         # Predefined splits are deterministic — repeats and KFold's n_splits are

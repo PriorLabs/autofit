@@ -217,16 +217,23 @@ def score_csv(
     """The session's metric on a labeled test set: final model and plain TabPFN.
 
     `tables` are new versions of the lookup tables, as for `predict_csv`. Plain
-    TabPFN reads the test set alone. `experiments` (numbers, names or folders)
-    are scored too, each by its own model (`experiment_model`), on the same rows.
+    TabPFN reads the test set alone. Score each of `experiments` on the same
+    labeled rows. Count rows without a target in `unlabeled_rows`.
     """
     model = load_model(session_dir)
     meta = _meta(session_dir)
     target = (meta.get("data") or {}).get("target")
-    df = pd.read_csv(test)
+    # The target as text: a blank would make integer labels floats (1.0, not 1).
+    # They are read as numbers again once the blanks are left out.
+    df = pd.read_csv(test, dtype={target: str} if target else None)
     if not target or target not in df.columns:
         raise ValueError(f"the test set needs the target column {target!r}")
-    y = df[target]
+    # No metric can score a row without a target.
+    labeled = df[target].notna()
+    if not labeled.any():
+        raise ValueError(f"the test set has no values in its target column {target!r}")
+    df = df[labeled].reset_index(drop=True)
+    y = canonical_target(df[target])
     _check_labels(model, y)  # before the baseline's refit, which takes a while
     X_train, y_train, training_tables = _training(session_dir)
     new_tables = _lookup_tables(tables, training_tables)
@@ -253,6 +260,7 @@ def score_csv(
         "metric": metric,
         "greater_is_better": greater_is_better(read_budget(session), metric),
         "rows": len(y),
+        "unlabeled_rows": int((~labeled).sum()),
         "final_model": list(final.get("weights") or [final.get("best")])
         if final
         else None,
