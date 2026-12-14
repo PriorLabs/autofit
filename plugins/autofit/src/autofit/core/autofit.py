@@ -611,7 +611,7 @@ class Autofit(BaseEstimator):
 
         X = canonical_frame(X)
         # Both sides as the agent reads them, after the CSV codec.
-        check_table_keys(X, self.extra_tables_, self.table_keys)
+        check_table_keys(X, self.extra_tables_, getattr(self, "table_keys", None))
         X_features, _ = _extract_fold_column(X)
         self._fit_dtypes_ = dict(X_features.dtypes)
         self._fit_allnull_columns_ = _allnull_columns(X_features)
@@ -910,6 +910,10 @@ class Autofit(BaseEstimator):
             fitted = dict(zip(keys, executor.map(_retrain_one, keys)))
         self.best_pipeline_ = fitted[best_exp_key]
         self.fitted_pipelines_ = fitted
+        # The best experiment can sit outside the selected ensemble.
+        self.final_experiments_ = (
+            list(ensemble_info["weights"]) if ensemble_info else [best_exp_key]
+        )
         self.ensemble_pipelines_ = []
         self.ensemble_weights_ = []
         if ensemble_info:
@@ -974,7 +978,7 @@ class Autofit(BaseEstimator):
         """
         session_dir = Path(self.session_dir_)
         single = copy.copy(self)
-        pipeline = self.fitted_pipelines_.get(experiment)
+        pipeline = getattr(self, "fitted_pipelines_", {}).get(experiment)
         if pipeline is None:
             if X is None or y is None:
                 raise ValueError(
@@ -986,8 +990,17 @@ class Autofit(BaseEstimator):
             X_prepared, y_prepared, _ = single._prepare_data(X, y)
             X_fit, y_fit = single._prepare_for_model(X_prepared, y_prepared)
             pipeline = single._retrain(loaded, X_fit, y_fit)
+        elif self.extra_tables_:
+            # Prediction replaces tables on nested transformers in place.
+            # Keep the fitted estimator and training tables shared.
+            estimator = pipeline.steps[-1][1]
+            pipeline = copy.deepcopy(
+                pipeline,
+                {id(estimator): estimator, id(self.extra_tables_): self.extra_tables_},
+            )
         single.best_pipeline_ = pipeline
         single.fitted_pipelines_ = {experiment: pipeline}
+        single.final_experiments_ = [experiment]
         single.ensemble_pipelines_, single.ensemble_weights_ = [], []
         if getattr(self, "postprocess_step_", None) is not None:
             single.postprocess_state_ = single._fit_postprocess(

@@ -13,6 +13,7 @@ from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.dummy import DummyClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer
+from sklearn.tree import DecisionTreeClassifier
 
 from autofit.core import ExtraTablesTransformer
 from autofit.core.autofit import Autofit
@@ -481,6 +482,8 @@ def test__experiment_model__member_kept_other_fit_alone(tmp_path: Path) -> None:
     other = af.experiment_model("003_other", X, y)
 
     assert set(af.fitted_pipelines_) == {"001_baseline", "002_member"}
+    assert af.final_experiments_ == ["002_member", "001_baseline"]
+    assert member.final_experiments_ == ["001_baseline"]
     assert member.best_pipeline_ is af.fitted_pipelines_["001_baseline"]
     assert other.fitted_pipelines_ == {"003_other": other.best_pipeline_}
     assert member.ensemble_pipelines_ == other.ensemble_pipelines_ == []
@@ -598,6 +601,41 @@ class _LookupTotal(ExtraTablesTransformer):
     ) -> pd.DataFrame:
         totals = extra_tables["lookup"].set_index("id")["val"]
         return X.assign(total=X["id"].map(totals).fillna(0.0))
+
+
+def test__experiment_model__new_tables_leave_the_final_model_unchanged(
+    tmp_path: Path,
+) -> None:
+    X = pd.DataFrame({"id": [1, 2, 3, 2]})
+    y = pd.Series([0, 1, 0, 1])
+    lookup = pd.DataFrame({"id": [1, 2, 3], "val": [0.0, 10.0, 0.0]})
+    af = Autofit(table_keys={"lookup": "id"})
+    af.metric_, af.session_dir_ = "roc_auc", str(tmp_path)
+    X_fit, y_fit, af.train_target_ = af._prepare_data({"main": X, "lookup": lookup}, y)
+    exp = tmp_path / "002_totals"
+    _write_pipeline(
+        exp,
+        Pipeline(
+            [
+                ("lookup", _LookupTotal(join_keys=af.table_keys)),
+                ("tree", DecisionTreeClassifier(max_depth=1, random_state=0)),
+            ]
+        ),
+    )
+    record = {
+        "name": "totals",
+        "status": "success",
+        "dir": str(exp),
+        "metrics": {"score": 1.0},
+    }
+    (tmp_path / "experiments.jsonl").write_text(json.dumps(record) + "\n")
+    af._load_and_retrain(tmp_path, X_fit, y_fit)
+    member = af.experiment_model(exp.name)
+    updated = lookup.assign(val=[10.0, 0.0, 10.0])
+
+    assert member.best_pipeline_[-1] is af.best_pipeline_[-1]
+    assert member.predict({"main": X, "lookup": updated}).tolist() == [1, 0, 1, 0]
+    assert af.predict(X).tolist() == y.tolist()
 
 
 def test__load_and_retrain__new_lookup_tables__retrain_builds_features_from_them(
