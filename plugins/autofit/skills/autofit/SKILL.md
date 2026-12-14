@@ -729,7 +729,10 @@ answer, your default, an earlier session, a competition page):
 - the target and the task;
 - the metric, and its post-processing step when there is one;
 - how experiments are scored (folds, repeats or one fold, entity or time folds),
-  with what it means, worded as in the Rows option you used;
+  with what it means, worded as in the Rows option you used; with all folds on
+  a table of hundreds of thousands of rows and an account with a token limit,
+  that they may use it up in a few experiments, and that one fold takes an
+  eighth of the tokens;
 - the columns dropped, and why;
 - the budget, a spending cap if they set one, and whether they review each
   experiment (or the approval rule);
@@ -1064,11 +1067,12 @@ pages give other numbers, these win):
   on time, Autofit skips
   its other setup runs; start again with fewer folds or a smaller table, the
   user's choice.
-- Each fold is prepared and uploaded from the user's machine, one after the
-  other. Up to 40,000,000 cells that takes a few GB of free memory. From there
-  an experiment needs free memory of about 13 times the table's size in memory,
-  whatever the number of folds (8 bytes a number: 10,000,000 rows by 50 columns
-  is 4 GB, so about 52 GB; text takes more). Say so before the start on a table
+- Each fold is prepared and uploaded from the user's machine. Up to 40,000,000
+  cells of numbers that takes a few GB of free memory. From there folds go one
+  after the other, and an experiment needs free memory of about 13 times the
+  table's size in memory, whatever the number of folds (8 bytes a number:
+  10,000,000 rows by 50 columns is 4 GB, so about 52 GB). Long text takes more,
+  also on a smaller table. Say so before the start on a table
   that large, and offer fewer rows or columns if the machine has less. An
   experiment that would need more than the machine's memory fails at once with
   `TableTooLarge`, which says so.

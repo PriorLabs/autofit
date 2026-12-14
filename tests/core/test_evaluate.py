@@ -811,18 +811,20 @@ def test__fit_workers__table_size__fewer_at_once_as_it_grows(
 
 
 @pytest.mark.parametrize(
-    ("rows", "memory_gb", "refused"),
+    ("X", "memory_gb", "refused"),
     [
-        (5_000_000, 1.0, False),  # under 40M cells: never checked
-        (1_000_000, 5.0, False),  # 0.32 GB table: needs about 4.2 GB
-        (1_000_000, 4.0, True),
+        # 1M cells, 8 folds at once: 8 MB a fold, about 0.8 GB
+        (pd.DataFrame(np.zeros((100_000, 10))), 1.0, False),
+        # 40M cells, one fold at a time: 0.32 GB, about 4.2 GB
+        (pd.DataFrame(np.zeros((1_000_000, 40))), 5.0, False),
+        (pd.DataFrame(np.zeros((1_000_000, 40))), 4.0, True),
+        # 100k cells of long text, 8 folds at once: 1 GB, about 104 GB
+        (pd.DataFrame({"text": ["x" * 10_000] * 100_000}), 64.0, True),
     ],
 )
-def test__check_memory__large_table__refused_past_the_machines_memory(
-    monkeypatch: pytest.MonkeyPatch, rows: int, memory_gb: float, refused: bool
+def test__check_memory__table__refused_past_the_machines_memory(
+    monkeypatch: pytest.MonkeyPatch, X: pd.DataFrame, memory_gb: float, refused: bool
 ) -> None:
-    columns = 40 if rows == 1_000_000 else 7
-    X = pd.DataFrame(np.zeros((rows, columns)))
     sizes = {"SC_PAGE_SIZE": 1000, "SC_PHYS_PAGES": int(memory_gb * 1e6)}
     monkeypatch.setattr(evaluate_mod.os, "sysconf", sizes.__getitem__)
 
