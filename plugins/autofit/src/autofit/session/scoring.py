@@ -7,18 +7,13 @@ the session's metric on it for the final model, for plain TabPFN (the session's
 baseline pipeline, fit on the same training rows) and for any experiments the
 user picks: numbers, no verdict.
 
-An experiment's model is the final model with that experiment's pipeline alone
-(`Autofit.experiment_model`). The final model fit its best experiment and its
-ensemble members on all rows already; any other experiment is fit on demand and
-saved as `model-<experiment>.pkl` in the session's folder, so the next use
-reuses it.
+The best experiment and ensemble members reuse their fitted pipelines.
+Each call fits any other requested experiment on all training rows.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -39,7 +34,6 @@ from autofit.records import (
     greater_is_better,
     read_budget,
     read_json,
-    read_records,
 )
 from autofit.session.sessions import MAIN_TABLE
 
@@ -89,7 +83,8 @@ def predict_csv(
     X, dropped = _features(session_dir, df, X_train)
     used = None
     if experiment is not None:  # after the checks of the data: it may take a fit
-        model, used = experiment_model(session_dir, model, experiment)
+        key = experiment_dir_name(model.session_dir_, experiment, succeeded=True)
+        model, used = experiment_model(session_dir, model, key)
     features = {MAIN_TABLE: X, **new_tables} if new_tables else X
     out = pd.DataFrame(index=X.index)
     if model.task == "regression":
@@ -114,83 +109,14 @@ def predict_csv(
 
 
 def experiment_model(
-    session_dir: str | Path, model: object, ref: object
+    session_dir: str | Path, model: object, key: str
 ) -> tuple[object, dict]:
-    """The model of one experiment that succeeded, and what to know about it.
-
-    `ref` is its number, name or folder name. The final model's own pipeline
-    for it when it fit one (its best experiment, an ensemble member);
-    otherwise `model-<experiment>.pkl`, saved by an earlier call with this
-    model, or fit now on the session's training rows and saved (`fit_now`).
-    The post-processing step, when the session has one, is fit for the
-    experiment on its own out-of-fold predictions.
-    """
-    key = successful_experiment(Path(model.session_dir_), ref)
+    """Return a successful experiment's model and whether this call fit it."""
     if key in model.fitted_pipelines_:
         return model.experiment_model(key), {"experiment": key, "fit_now": False}
-    path = Path(session_dir) / f"model-{key}.pkl"
-    single = _load_saved_model(session_dir, path)
-    if single is not None:
-        return single, {"experiment": key, "fit_now": False}
-    source = _model_stat(session_dir)
     with open(Path(session_dir) / "train.pkl", "rb") as f:
-        X, y = cloudpickle.load(f)  # written by the session's host
-    single = model.experiment_model(key, X, y)
-    _save_model(session_dir, path, single, source)
-    return single, {"experiment": key, "fit_now": True}
-
-
-def _model_stat(session_dir: str | Path) -> tuple[int, int] | None:
-    """`model.pkl`'s modification time and size: changed when it is saved again."""
-    try:
-        stat = (Path(session_dir) / "model.pkl").stat()
-    except OSError:
-        return None
-    return stat.st_mtime_ns, stat.st_size
-
-
-def _load_saved_model(session_dir: str | Path, path: Path) -> object | None:
-    """A saved experiment model of the current model and versions, else None.
-
-    One older than `model.pkl` (a continued session: new lookup tables or rows
-    to predict), saved with other versions, or that does not load is fit again.
-    """
-    from autofit.session.sessions import check_model_versions
-
-    try:
-        if path.stat().st_mtime < (Path(session_dir) / "model.pkl").stat().st_mtime:
-            return None
-        check_model_versions(session_dir, path.name)
-        with open(path, "rb") as f:
-            return cloudpickle.load(f)  # written by `_save_model`, an earlier call
-    except Exception:
-        return None
-
-
-def _save_model(
-    session_dir: str | Path,
-    path: Path,
-    model: object,
-    source: tuple[int, int] | None,
-) -> None:
-    """Save an experiment's model with its versions, as the host saves `model.pkl`.
-
-    Not when `model.pkl` was saved again during the fit (`source`, its stat
-    before): the experiment was fit for the model before it. Each save writes a
-    temporary file of its own, so two at once (MCP calls run in threads) do not
-    mix their bytes.
-    """
-    from autofit.core import pickling
-    from autofit.session.sessions import write_model_versions
-
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
-    ) as f:
-        f.write(pickling.dumps(model))
-    os.replace(f.name, path)
-    write_model_versions(session_dir, path.name)
-    if _model_stat(session_dir) != source:
-        path.unlink(missing_ok=True)
+        X, y = cloudpickle.load(f)
+    return model.experiment_model(key, X, y), {"experiment": key, "fit_now": True}
 
 
 def _coerced(X: pd.DataFrame, X_train: pd.DataFrame) -> dict[str, int]:
@@ -306,16 +232,21 @@ def score_csv(
     new_tables = _lookup_tables(tables, training_tables)
     X, dropped = _features(session_dir, df.drop(columns=[target]), X_train)
     features = {MAIN_TABLE: X, **new_tables} if new_tables else X
-    # Every experiment resolves before any fit: a wrong one fails fast.
+    # Resolve all requests before spending a fit on any of them.
     session = Path(model.session_dir_)
-    for ref in experiments or []:
-        successful_experiment(session, ref)
-    baseline, _ = experiment_model(session_dir, model, _baseline_dir(session))
+    keys = [
+        experiment_dir_name(session, ref, succeeded=True) for ref in experiments or []
+    ]
+    baseline_key = experiment_dir_name(session, "baseline", succeeded=True)
+    baseline, baseline_info = experiment_model(session_dir, model, baseline_key)
     metric, custom_metric_path = session_metric(model.session_dir_)
     fn, _ = _resolve_metric(metric, custom_metric_path)
     picked = []
-    for ref in experiments or []:
-        single, info = experiment_model(session_dir, model, ref)
+    for key in keys:
+        if key == baseline_key:
+            single, info = baseline, baseline_info
+        else:
+            single, info = experiment_model(session_dir, model, key)
         picked.append({**info, "score": _score(single, fn, features, y, y_train)})
     final = read_json(session / FINAL_MODEL_FILE)
     return {
@@ -333,17 +264,6 @@ def score_csv(
     }
 
 
-def successful_experiment(session: Path, ref: object) -> str:
-    """The folder of an experiment that succeeded; ValueError for any other."""
-    key = experiment_dir_name(session, ref)
-    status = {Path(r["dir"]).name: r.get("status") for r in read_records(session)}
-    if status.get(key) != "success":
-        raise ValueError(
-            f"experiment {key} did not succeed ({status.get(key)}): it has no model"
-        )
-    return key
-
-
 def _check_labels(model: object, y: pd.Series) -> None:
     """A classifier can be scored only on labels it was trained on."""
     if model.task == "regression":
@@ -352,15 +272,6 @@ def _check_labels(model: object, y: pd.Series) -> None:
     unknown = sorted({str(v) for v in y if v not in known})
     if unknown:
         raise ValueError(f"the test set has labels the model never saw: {unknown}")
-
-
-def _baseline_dir(session: Path) -> str:
-    """Plain TabPFN as the session ran it: its successful baseline's folder."""
-    return next(
-        Path(r["dir"]).name
-        for r in read_records(session)
-        if r.get("name") == "baseline" and r.get("status") == "success"
-    )
 
 
 def _score(

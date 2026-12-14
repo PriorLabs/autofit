@@ -1166,9 +1166,9 @@ numbers from it as they are.
   and its `text` has the table. Show the table and report the numbers without
   judging them. When the user asks for one experiment's model or predictions,
   `predict` with `experiment` writes that experiment's predictions to their own
-  file. An experiment outside the final model is fit on all rows first (one
-  TabPFN fit, so it takes a moment and uses TabPFN tokens) and kept for the next
-  use; say so the first time.
+  file. Tell the user that each score or prediction for an experiment outside
+  the final model takes one TabPFN fit on all training rows and uses TabPFN
+  tokens.
 - With lookup tables, both use the tables the session was fit with, unless you
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new

@@ -235,32 +235,13 @@ def test__score_csv__unknown_label__error_before_the_baseline_refit(
         scoring.score_csv(fitted, test)
 
 
-def _count_fits(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The pipelines `Autofit._retrain` fits from now on, by their first step."""
-    fits: list[str] = []
-    retrain = Autofit._retrain
-
-    def counted(self: Autofit, pipeline: object, *args: object) -> object:
-        fits.append(pipeline.steps[0][0])
-        return retrain(self, pipeline, *args)
-
-    monkeypatch.setattr(Autofit, "_retrain", counted)
-    return fits
-
-
-def test__score_csv__experiments__final_model_s_own_kept_others_fit_once(
-    fitted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test__score_csv__experiments__reuse_members_and_fit_others_each_call(
+    fitted: Path, tmp_path: Path
 ) -> None:
-    # The fake session's final model is its baseline alone; 002 is not in it.
     test = churn_csv(tmp_path / "test.csv", n=300)
-    fits = _count_fits(monkeypatch)
 
     first = scoring.score_csv(fitted, test, experiments=["1", "fake_exp_1"])
-    fits_first = len(fits)
     second = scoring.score_csv(fitted, test, experiments=["002_fake_exp_1"])
-    fits_second = len(fits) - fits_first
-    (fitted / "model.pkl").touch()  # a model saved since: the saved one is stale
-    scoring.score_csv(fitted, test, experiments=["2"])
 
     baseline, other = first["experiments"]
     assert first["final_model"] == ["001_baseline"] and first["rows"] == 300
@@ -272,45 +253,8 @@ def test__score_csv__experiments__final_model_s_own_kept_others_fit_once(
     assert first["tabpfn"] == first["autofit"]  # the same rows, the same model
     assert other["experiment"] == "002_fake_exp_1" and other["fit_now"]
     assert 0.5 < other["score"] <= 1
-    assert (fits_first, fits_second, len(fits) - fits_first - fits_second) == (1, 0, 1)
-    assert second["experiments"] == [{**other, "fit_now": False}]
-    assert (fitted / "model-002_fake_exp_1.pkl").exists()
-    assert (fitted / "model-002_fake_exp_1_versions.json").exists()
+    assert second["experiments"][0]["fit_now"] is True
     assert "experiments" not in scoring.score_csv(fitted, test)
-
-
-def test__experiment_model__saved_one_unreadable__fit_again(
-    fitted: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = scoring.load_model(fitted)
-    scoring.experiment_model(fitted, model, "2")
-    (fitted / "model-002_fake_exp_1.pkl").write_bytes(b"not a pickle")
-    fits = _count_fits(monkeypatch)
-
-    _, info = scoring.experiment_model(fitted, model, "2")
-
-    assert info["fit_now"] and len(fits) == 1
-    assert scoring.experiment_model(fitted, model, "2")[1]["fit_now"] is False
-
-
-def test__experiment_model__model_saved_again_during_the_fit__not_kept(
-    fitted: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = scoring.load_model(fitted)
-    retrain = Autofit._retrain
-
-    def meanwhile(self: Autofit, *args: object) -> object:
-        fitted_pipeline = retrain(self, *args)
-        with open(fitted / "model.pkl", "ab") as f:  # a continue saved a new one
-            f.write(b" ")
-        return fitted_pipeline
-
-    monkeypatch.setattr(Autofit, "_retrain", meanwhile)
-
-    single, info = scoring.experiment_model(fitted, model, "2")
-
-    assert info["fit_now"] and single.fitted_pipelines_.keys() == {"002_fake_exp_1"}
-    assert not (fitted / "model-002_fake_exp_1.pkl").exists()
 
 
 def test__score_csv__failed_or_unknown_experiment__refused_before_any_fit(
@@ -326,6 +270,7 @@ def test__score_csv__failed_or_unknown_experiment__refused_before_any_fit(
             "dir": str(session / "004_broken"),
         }
         f.write(json.dumps(record) + "\n")
+        f.write('{"status": "error"}\n')
 
     def refit(*args: object) -> None:
         raise AssertionError("fit before the experiments were checked")
@@ -341,10 +286,9 @@ def test__score_csv__failed_or_unknown_experiment__refused_before_any_fit(
 
 
 def test__predict_csv__experiment__its_predictions_in_a_file_naming_it(
-    fitted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fitted: Path, tmp_path: Path
 ) -> None:
     new = churn_csv(tmp_path / "new.csv", n=40)
-    fits = _count_fits(monkeypatch)
 
     out = scoring.predict_csv(fitted, new, experiment="fake_exp_2")
     again = scoring.predict_csv(fitted, new, experiment="3")
@@ -353,7 +297,7 @@ def test__predict_csv__experiment__its_predictions_in_a_file_naming_it(
     assert path.name == "new.003_fake_exp_2.predictions.csv"
     assert not (tmp_path / "new.predictions.csv").exists()
     assert out["experiment"] == {"experiment": "003_fake_exp_2", "fit_now": True}
-    assert again["experiment"]["fit_now"] is False and len(fits) == 1
+    assert again["experiment"] == out["experiment"]
     predictions = pd.read_csv(path)
     assert list(predictions.columns) == ["prediction", "proba_False", "proba_True"]
     assert len(predictions) == 40
@@ -377,9 +321,7 @@ def test__score__experiments__a_table_final_model_first_tabpfn_last(
     ]
     assert lines[1].startswith("final model (001)")
     assert lines[2].endswith(f"{out['experiments'][0]['score']:.4f}")
-    assert lines[4] == (
-        "Fit on all training rows now and saved for the next use: 002_fake_exp_1."
-    )
+    assert lines[4] == "Fit on all training rows for this call: 002_fake_exp_1."
 
 
 def test__predict_csv__text_in_a_numeric_column__counted_as_read_missing(
@@ -598,9 +540,6 @@ def test__metric_file__fit_continue_and_score__every_score_by_its_locked_copy(
             },
         )
         first = h.wait_for(lambda e: e["type"] in ("fit.result", "fit.error"))
-        # An experiment model of this model, which the next model replaces.
-        for name in ("model-002_x.pkl", "model-002_x_versions.json"):
-            (tmp_path / "session" / name).write_text("old")
         # The user's file changes; the session goes on with its own copy.
         metric.write_text(CALL_COST.replace("5 *", "50 *"))
         h.request({"type": "continue", "iterations": 1})
@@ -616,7 +555,6 @@ def test__metric_file__fit_continue_and_score__every_score_by_its_locked_copy(
     assert second["type"] == "fit.result", second.get("message")
 
     session = tmp_path / "session"
-    assert not list(session.glob("model-*"))
     exps = next((session / "work").glob("experiments*"))
     budget = json.loads((exps / "_budget.json").read_text())
     assert budget["metric"] == "call_cost" and budget["greater_is_better"] is False

@@ -679,18 +679,12 @@ def predict(
         Field(description="Where to write the predictions; null: next to the data."),
     ] = None,
     tables: Tables = None,
-    experiment: Annotated[
-        str | None,
-        Field(
-            description="An experiment's number or name: its model predicts "
-            "instead of the final model. null: the final model."
-        ),
-    ] = None,
+    experiment: Experiment | None = None,
 ) -> dict:
     """Predict the rows of a CSV with a finished session's model.
 
-    An experiment the final model does not hold is fit on all training rows
-    first (one TabPFN fit) and saved for the next use.
+    With `experiment`, use that experiment's model. An experiment outside the
+    final model takes one TabPFN fit on all training rows per call.
 
     A file of a million cells (rows times columns) or more is predicted in the
     background: the result has `running` true and returns at once; then
@@ -721,19 +715,13 @@ def score_session(
         ),
     ],
     tables: Tables = None,
-    experiments: Annotated[
-        list[str] | None,
-        Field(
-            description="Experiments (numbers or names) to score too, each by "
-            "its own model, next to the final model."
-        ),
-    ] = None,
+    experiments: list[Experiment] | None = None,
 ) -> dict:
     """The session's metric on a test set: the final model and plain TabPFN.
 
-    With `experiments`, each of them too, on the same rows. An experiment the
-    final model does not hold is fit on all training rows first (one TabPFN fit)
-    and saved for the next use. `text` has the scores as a table.
+    Score each of `experiments` on the same rows. Each experiment outside the
+    final model takes one TabPFN fit on all training rows per call. `text` has
+    the scores as a table.
     """
     return control.score(
         session_id,

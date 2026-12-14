@@ -43,7 +43,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from autofit import diffs, steering
-from autofit.records import FINAL_MODEL_FILE, change_text, read_json
+from autofit.records import (
+    FINAL_MODEL_FILE,
+    change_text,
+    experiment_dir_name,
+    read_json,
+)
 from autofit.session import fingerprint, sessions
 from autofit.session.host import (
     LIMIT_STOPS,
@@ -1596,7 +1601,7 @@ def _predict_in_background(
         session = find_session_dir(d / "work")
         if session is None:
             raise ValueError("the session has no experiments yet")
-        key = scoring.successful_experiment(session, experiment)
+        key = experiment_dir_name(session, experiment, succeeded=True)
         output = output or scoring.default_output(data, key)
     predictions = (
         Path(output).expanduser().resolve() if output else scoring.default_output(data)
@@ -1712,10 +1717,7 @@ def _experiment_notes(used: list[dict]) -> list[str]:
     fit_now = [u["experiment"] for u in used if u.get("fit_now")]
     if not fit_now:
         return []
-    return [
-        f"Fit on all training rows now and saved for the next use: "
-        f"{', '.join(fit_now)}."
-    ]
+    return [f"Fit on all training rows for this call: {', '.join(fit_now)}."]
 
 
 def _use(

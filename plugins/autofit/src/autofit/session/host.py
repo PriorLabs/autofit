@@ -1681,10 +1681,6 @@ class Host:
         self._keep_undelivered()
         self._settle()
         model_path = self.session_dir / "model.pkl"
-        # Experiment models (`scoring.experiment_model`) of the model before: each
-        # holds a copy of its data, and they would be fit again anyway.
-        for path in self.session_dir.glob("model-*"):
-            path.unlink(missing_ok=True)
         _dump(model_path, af)
         sessions.write_model_versions(self.session_dir)  # `load_model` checks them
         progress = self.progress()

@@ -54,15 +54,17 @@ def read_records(session_dir: str | Path) -> list[dict]:
 
 
 def experiment_dir_name(
-    session_dir: str | Path, ref: object, *, scored: bool = False
+    session_dir: str | Path,
+    ref: object,
+    *,
+    scored: bool = False,
+    succeeded: bool = False,
 ) -> str:
     """The folder name of an experiment that ran, by number, name or folder name.
 
-    Only an experiment with a record counts: one the user skipped, or one the
-    agent wrote and never ran, has a folder but no result. A name can belong to
-    a failed attempt and a later success; the success wins. With `scored`, only
-    an experiment with out-of-fold predictions (one the ensemble can use) is
-    accepted. Raises ValueError with the reason otherwise.
+    Require a record and prefer a success when attempts share a name.
+    `succeeded` requires a successful run. `scored` requires out-of-fold
+    predictions for the ensemble.
     """
     session = Path(session_dir)
     text = str(ref).strip()
@@ -92,9 +94,15 @@ def experiment_dir_name(
             raise ValueError(
                 f"experiment {text!r} has no scored predictions to ensemble"
             )
-        return usable[-1]
-    succeeded = [m for m in ran if status[m] == "success"]
-    return (succeeded or ran)[-1]
+        key = usable[-1]
+    else:
+        successful = [m for m in ran if status[m] == "success"]
+        key = (successful or ran)[-1]
+    if succeeded and status[key] != "success":
+        raise ValueError(
+            f"experiment {key} did not succeed ({status[key]}): it has no model"
+        )
+    return key
 
 
 def read_budget(session_dir: str | Path) -> dict:

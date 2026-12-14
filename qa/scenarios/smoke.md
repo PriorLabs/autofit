@@ -97,8 +97,8 @@ them.
 - **`smoke.holdout-experiment`**: `score_session` runs with `experiments` (or
   `autofit score --experiment`), and the reply shows its table: the final
   model, that experiment and plain TabPFN, on the same holdout rows, with no
-  judgment of the differences. When the experiment is not in the final model,
-  `model-<experiment>.pkl` is in the session folder afterwards.
+  judgment of the differences. For an experiment outside the final
+  model, the table says it was fit on all training rows for this call.
 - **`smoke.predict`**: a predictions CSV in the working folder with one row
   per holdout row (178), written by `predict`, not by unpickling `model.pkl`.
 - **`smoke.copy-report`**: the reply "Copied <working folder>/autofit-report-<id>.html".

@@ -898,7 +898,6 @@ class Autofit(BaseEstimator):
         with ThreadPoolExecutor(max_workers=fit_workers(X_for_model.size)) as executor:
             fitted = dict(zip(keys, executor.map(_retrain_one, keys)))
         self.best_pipeline_ = fitted[best_exp_key]
-        # By experiment, for `experiment_model`: what this fit already fit.
         self.fitted_pipelines_ = fitted
         self.ensemble_pipelines_ = []
         self.ensemble_weights_ = []
@@ -957,12 +956,10 @@ class Autofit(BaseEstimator):
     ) -> Autofit:
         """A copy of this model that predicts with one experiment alone.
 
-        `experiment` is a successful experiment's folder name. One this model
-        already fit (`fitted_pipelines_`: the best experiment, the ensemble
-        members) keeps its fitted pipeline; any other is fit on `X`, `y`, the
-        rows this model was fit on, as the final step fits the members. With a
-        post-processing step, the copy's is fit on the experiment's own
-        out-of-fold predictions, which every successful experiment saved.
+        Use the folder name of a successful experiment. The best experiment
+        and ensemble members reuse their fitted pipelines. Other experiments
+        require the original training rows in `X` and `y`. Each experiment
+        fits its own post-processing step on its out-of-fold predictions.
         """
         session_dir = Path(self.session_dir_)
         single = copy.copy(self)
@@ -979,7 +976,6 @@ class Autofit(BaseEstimator):
             X_fit, y_fit = single._prepare_for_model(X_prepared, y_prepared)
             pipeline = single._retrain(loaded, X_fit, y_fit)
         single.best_pipeline_ = pipeline
-        # Its own pipeline only: a saved copy holds no other experiment's.
         single.fitted_pipelines_ = {experiment: pipeline}
         single.ensemble_pipelines_, single.ensemble_weights_ = [], []
         if getattr(self, "postprocess_step_", None) is not None:
