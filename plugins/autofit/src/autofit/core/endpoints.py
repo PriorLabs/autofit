@@ -626,7 +626,7 @@ def reachable(endpoint: settings.Endpoint, key: str | None = None) -> Check:
     if endpoint.platform == settings.SAGEMAKER:
         return _sagemaker_status(endpoint)
     url = str(endpoint.url)
-    key = key or settings.tabpfn_key(url)
+    key = settings.tabpfn_key(url) if key is None else key
     target = url
     if endpoint.platform == settings.CONTAINER:
         parts = urlsplit(url)

@@ -274,7 +274,7 @@ def origin(url: str) -> str:
 def tabpfn_key(url: str) -> str | None:
     """The key to send to `url`: `AUTOFIT_TABPFN_KEY`, else its origin's saved one."""
     if _override is not None and _override_key is not None:
-        return _override_key
+        return _override_key or None  # "": none, not the saved one
     variable = os.environ.get(KEY_VARIABLE, "").strip()
     if variable:
         return variable

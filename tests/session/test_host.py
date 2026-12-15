@@ -1868,3 +1868,23 @@ def test__check_tabpfn__pins_the_endpoint_and_its_request_limit(
         assert settings.endpoint() == endpoint
         assert os.environ["AUTOFIT_TABPFN_CONCURRENCY"] == "2"
         assert harness.host.tabpfn == endpoint.to_dict()
+
+
+def test__check_tabpfn_tokens__on_an_endpoint__the_api_never_asked(
+    harness: HostHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from autofit import settings
+    from autofit.core import usage
+
+    asked = threading.Event()
+    monkeypatch.setattr(usage, "tokens_left", asked.set)  # on a thread of its own
+    host = harness.host
+    host.state, host.phase = "fitting", "agent"
+    host.tabpfn = settings.parse("http://gpu:8080").to_dict()
+    _endpoint_records(host.work_dir, "UsageLimitReached: out of tokens")
+
+    host._check_tabpfn_tokens(host.progress())
+
+    assert not asked.wait(0.5)

@@ -673,7 +673,8 @@ class Host:
         n = progress.n_done
         with self.lock:
             if (
-                n == self._tokens_checked
+                self._endpoint is not None  # no TabPFN API tokens to run out of
+                or n == self._tokens_checked
                 or progress.best is None
                 or self.stopping
                 or self.state != "fitting"
@@ -1515,10 +1516,6 @@ class Host:
         self._pin_tabpfn(cmd["tabpfn"])
         source = dict(cmd["data"])
         X, y = load_data(source)
-        try:
-            check_size(self._endpoint, len(X), X.shape[1])
-        except EndpointError as e:
-            raise CommandError(str(e)) from None
         tables = load_tables(source.get("tables"))
         target = source.get("target") or str(y.name or "target")
         drop = drop_columns(X, source.pop("drop", None), target=target)
@@ -1528,6 +1525,10 @@ class Host:
         # data file; they go into the CV key instead.
         dataset = fingerprint.dataset(X, y, target=target, source=source)
         X = X.drop(columns=drop)
+        try:
+            check_size(self._endpoint, len(X), X.shape[1])
+        except EndpointError as e:
+            raise CommandError(str(e)) from None
         check_table_keys(X, tables, source.get("table_keys"))
         unlabeled = load_test_set(source.get("test_set"), X, target=target)
         config = dict(cmd.get("config") or {})

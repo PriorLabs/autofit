@@ -2415,6 +2415,12 @@ def test__check_setup__on_an_endpoint__its_row_no_prediction_no_token_no_tokens_
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("TABPFN_TOKEN")
     monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    from autofit.core import usage
+
+    def asked() -> None:
+        raise AssertionError("the TabPFN API was asked for tokens")
+
+    monkeypatch.setattr(usage, "tokens_left", asked)
     with fake_tabpfn_server() as server:
         settings.save(settings.parse(server.url))
         out = control.check_setup(tmp_path / "sessions", tabpfn_tokens=True)

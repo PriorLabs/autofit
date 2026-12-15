@@ -2026,8 +2026,14 @@ def check_setup(
             {"name": name, "ok": ok, "detail": detail, "fix": None if ok else fix}
         )
 
+    from autofit import settings
+
+    try:
+        endpoint_set = settings.endpoint() is not None
+    except settings.SettingsError:
+        endpoint_set = True  # not taken for the API: `tabpfn_endpoint` says why
     asked = None
-    if tabpfn_tokens:
+    if tabpfn_tokens and not endpoint_set:
         from concurrent.futures import ThreadPoolExecutor
 
         def ask() -> object:

@@ -77,6 +77,28 @@ def test_use_endpoint__failing_check__nothing_saved_and_the_field(
     assert settings.tabpfn_key(server.url) is None
 
 
+def test_use_endpoint__an_empty_key__checked_without_the_saved_one(
+    server: FakeServer,
+) -> None:
+    server.key = "K"
+    configure.use_endpoint(settings.parse(server.url), key="K")
+
+    out = configure.use_endpoint(settings.parse(server.url), key="")
+
+    assert not out["saved"] and out["field"] == "key"
+    assert settings.tabpfn_key(server.url) == "K"
+
+
+def test_use_endpoint__the_variable_overrides__said(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(settings.URL_VARIABLE, "api")
+
+    out = configure.use_endpoint(settings.parse(server.url))
+
+    assert out["saved"] and settings.URL_VARIABLE in out["text"]
+
+
 def test_use_endpoint__check_only__saves_nothing(server: FakeServer) -> None:
     out = configure.use_endpoint(settings.parse(server.url), save=False)
 
@@ -177,6 +199,18 @@ def test_ask__the_api__saved_and_signed_in() -> None:
     out, _ = _ask("1", "")
 
     assert out["saved"] and out["text"].endswith("Signed in.")
+
+
+def test_ask__ctrl_c_in_the_sign_in__the_api_said_saved(server: FakeServer) -> None:
+    configure.use_endpoint(settings.parse(server.url), check=False)
+
+    def interrupted() -> dict:
+        raise KeyboardInterrupt
+
+    out, _ = _ask("1", "", sign_in=interrupted)
+
+    assert out["saved"] and "Sign-in canceled" in out["text"]
+    assert settings.endpoint() is None
 
 
 def test_ask__ctrl_c__nothing_changed() -> None:

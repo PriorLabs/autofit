@@ -81,7 +81,8 @@ def use_endpoint(
 
     out: dict = {"tabpfn": endpoint.label, "endpoint": endpoint.to_dict()}
     if check:
-        result = endpoints.check(endpoint, key or None)
+        # "" is no key: the check must not pass on the saved one it forgets.
+        result = endpoints.check(endpoint, key)
         out.update(ok=result.ok, detail=result.detail, field=result.field)
         if not result.ok:
             return {**out, "saved": False, "text": f"Not saved: {result.detail}."}
@@ -91,7 +92,8 @@ def use_endpoint(
         settings.save_key(endpoint.url, key)
     settings.save(endpoint)
     said = f" {out['detail']}." if check else " Not checked."
-    return {**out, "saved": True, "text": f"Autofit now uses {endpoint.label}.{said}"}
+    text = f"Autofit now uses {endpoint.label}.{said}{_overridden()}"
+    return {**out, "saved": True, "text": text}
 
 
 def use_api() -> dict:
@@ -101,8 +103,22 @@ def use_api() -> dict:
         "tabpfn": "the Prior Labs TabPFN API",
         "saved": True,
         "text": "Autofit now uses the Prior Labs TabPFN API. Sign in with "
-        "`autofit login` if you have not.",
+        f"`autofit login` if you have not.{_overridden()}",
     }
+
+
+def _overridden() -> str:
+    """What still overrides the setting just saved, in this process, if anything."""
+    try:
+        c = settings.choice()
+    except settings.SettingsError:
+        return ""
+    if c.source not in ("variable", "session"):
+        return ""
+    return (
+        f" Here {settings.describe(c)} still comes first, until "
+        f"{settings.URL_VARIABLE} is unset or the session ends."
+    )
 
 
 def ask(
@@ -141,7 +157,12 @@ def _ask(
         signing_in = read("Sign in now? [Y/n]: ").strip().lower() not in ("n", "no")
         out = use_api()
         if signing_in:
-            out["text"] += " " + sign_in().get("text", "")
+            try:
+                out["text"] += " " + sign_in().get("text", "")
+            except (KeyboardInterrupt, EOFError):
+                # The API is saved already: say so, not "Nothing changed".
+                say("")
+                out["text"] += " Sign-in canceled: run `autofit login`."
         return out
     questions = _QUESTIONS[platform]
     answers: dict[str, str] = {}
@@ -163,7 +184,7 @@ def _ask(
             continue
         key = answers.get("key") if "key" in answers else None
         say("Checking with a test prediction...")
-        out = use_endpoint(endpoint, key=key or None)
+        out = use_endpoint(endpoint, key=key)
         say(out["text"])
         if out["saved"]:
             return out

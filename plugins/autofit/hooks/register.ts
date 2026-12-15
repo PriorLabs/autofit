@@ -419,6 +419,12 @@ type Actions = {
   setup: () => void
 }
 
+/**
+ * How long `/af configure key` waits for its check: a test fit and predict, of
+ * which one Azure request alone may take 185 s.
+ */
+const KEY_CHECK_MS = 600_000
+
 /** `/af configure key`'s card: the endpoint the key is for, a check on its way, and its last result. */
 type KeyCard = { platform: 'container' | 'azure'; url: string; checking: boolean; result: string | null }
 type KeyActions = { submit: (key: string) => void; cancel: () => void }
@@ -1471,7 +1477,7 @@ export function register(on: On, _options: PluginOptions = {}) {
       host.redraw()
       const args = ['configure', '--tabpfn-url', c.url, '--platform', c.platform, '--tabpfn-key-stdin', '--json']
       void host
-        .autofit(args, 180_000, key)
+        .autofit(args, KEY_CHECK_MS, key)
         .catch(failedRun)
         .then(run => {
           let out: { saved?: unknown; text?: unknown } = {}
