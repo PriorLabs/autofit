@@ -94,11 +94,18 @@ def _client_cv(
 ) -> dict[str, Any]:
     """Replace the client's `cross_val_predict_splits`; record what it is sent.
 
-    It returns one row of 0.5 per test row and class, or runs `outcome(splits)`.
+    It takes the splits one at a time, as the client does, and records each
+    per-split argument they bring as one list, as the client's arguments take
+    them. It returns one row of 0.5 per test row and class, or runs
+    `outcome(splits)` on the splits without their arguments.
     """
     sent: dict[str, Any] = {"retried": 0}
 
-    def fake(self: Any, splits: list[Any], **kwargs: Any) -> list[np.ndarray]:
+    def fake(self: Any, splits: Any, **kwargs: Any) -> list[np.ndarray]:
+        taken = list(splits)
+        for name in {name for *_, arguments in taken for name in arguments}:
+            sent[name] = [arguments.get(name) for *_, arguments in taken]
+        splits = [split[:3] for split in taken]
         sent.update(kwargs, splits=splits)
         if outcome is not None:
             return outcome(splits)
@@ -384,3 +391,48 @@ def test__cross_val_predict_splits__no_weight_columns__no_weights_sent(
 
     assert "sample_weight" not in sent and "label_reliability" not in sent
     assert list(sent["splits"][0][0].columns) == ["a", "w"]
+
+
+def test__cross_val_predict_splits__folds_transformed_as_the_client_takes_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gc
+    import weakref
+
+    transformed: list[int] = []
+    held: list[weakref.ref] = []
+
+    class _Counting(_Doubler):
+        def fit(self, X: pd.DataFrame, y: object = None) -> "_Counting":  # noqa: N803
+            transformed.append(len(X))
+            return self
+
+    def take(self: Any, splits: Any, **kwargs: Any) -> list[np.ndarray]:
+        outputs = []
+        for i, (x_train, _, x_test, _) in enumerate(splits):
+            # At most `workers` (2) folds are transformed by the time one is taken.
+            assert len(transformed) <= i + 2
+            gc.collect()
+            # An uploaded fold's frames are gone before the next one is taken.
+            assert all(ref() is None for ref in held)
+            held.extend([weakref.ref(x_train), weakref.ref(x_test)])
+            outputs.append(np.zeros(len(x_test)))
+            del x_train, x_test
+        return outputs
+
+    model = get_model("tabpfn-regressor")
+    monkeypatch.setattr(type(model), "cross_val_predict_splits", take)
+    monkeypatch.setattr(server_cv, "_call_with_retry", lambda fn: fn())
+
+    outputs, _ = server_cv.cross_val_predict_splits(
+        Pipeline([("count", _Counting()), ("model", model)]),
+        pd.DataFrame({"a": np.arange(12.0)}),
+        pd.Series(np.arange(12.0)),
+        _folds(12, 6),
+        is_classification=False,
+        workers=2,
+        timeout_s=60,
+    )
+
+    assert [len(o) for o in outputs] == [2] * 6
+    assert len(transformed) == 6

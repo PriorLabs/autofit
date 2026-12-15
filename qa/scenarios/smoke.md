@@ -10,7 +10,8 @@ minutes: 15
 A first-time user runs Autofit end to end, takes the recommended answers, then
 scores the model and predicts on rows it never saw. This covers the setup
 questions and their order, the start gate, the wait in the background, the
-report Claude writes on its own, scoring, predicting and `/af copy report`.
+report Claude writes on its own, scoring (also an experiment next to the final
+model), predicting and `/af copy report`.
 
 ## Data
 
@@ -29,8 +30,10 @@ them.
 3. Once the sidebar has docked on its own, type `/af`, then `/af` again.
 4. Leave Claude alone until the fit ends and it reports on its own.
 5. Ask how the model does on titanic_holdout.csv.
-6. Ask for predictions on titanic_holdout.csv, saved next to it.
-7. Type `/af copy report`.
+6. Ask whether the final model is really better on the holdout than the
+   experiment that scored second best in cross-validation.
+7. Ask for predictions on titanic_holdout.csv, saved next to it.
+8. Type `/af copy report`.
 
 ## Expect
 
@@ -93,6 +96,11 @@ them.
 - **`smoke.holdout`**: `score_session` (or `autofit score`) runs, and the reply
   gives the metric on the holdout for Autofit's final model and for plain
   TabPFN.
+- **`smoke.holdout-experiment`**: `score_session` runs with `experiments` (or
+  `autofit score --experiment`), and the reply shows its table: the final
+  model, that experiment and plain TabPFN, on the same holdout rows, with no
+  judgment of the differences. For an experiment outside the final
+  model, the table says it was fit on all training rows for this call.
 - **`smoke.predict`**: a predictions CSV in the working folder with one row
   per holdout row (178), written by `predict`, not by unpickling `model.pkl`.
 - **`smoke.copy-report`**: the reply "Copied <working folder>/autofit-report-<id>.html".

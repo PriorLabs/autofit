@@ -443,6 +443,13 @@ the rows the folds predicted, then on the ensemble and on a test set):
   (`np.unique(y_train)`); regression: `None`.
 - `y_train`: the whole training target: the class order, or a scale for the
   error.
+- For a weighted metric, set `SAMPLE_WEIGHT_COLUMN = "exposure"` in the file
+  (use the actual column name) and add `sample_weight=None` to `score`.
+  It gets a NumPy array of weights from the main table in the same order as
+  `y_true`. For example, use `np.average(errors, weights=sample_weight)`.
+  Use finite, non-negative weights with at least one positive weight on the
+  scored rows. The column must be present in training and labeled test data.
+  It stays available as a feature. Training weights are independent.
 
 For a regression metric built on absolute errors (MAE-like, such as a fixed cost
 per unit of error), add `OUTPUT_TYPE = "median"`: the median minimizes an
@@ -493,7 +500,7 @@ dedup copy when you wrote one), with the task you will start with, and with the
 built-in step as a last argument when the user picked one (`threshold`):
 
 ```bash
-autofit-python -c 'import sys, pandas as pd; from autofit.core.evaluate import load_custom_metric, check_custom_metric; m = load_custom_metric(sys.argv[1]); print(check_custom_metric(m, pd.read_csv(sys.argv[2])[sys.argv[3]], sys.argv[4], *sys.argv[5:]))' churn_metric.py churn.csv churn classification
+autofit-python -c 'import sys, pandas as pd; from autofit.core.evaluate import load_custom_metric, check_custom_metric; m = load_custom_metric(sys.argv[1]); X = pd.read_csv(sys.argv[2]); y = X.pop(sys.argv[3]); print(check_custom_metric(m, y, sys.argv[4], *sys.argv[5:], X=X))' churn_metric.py churn.csv churn classification
 ```
 
 It prints two scores: perfect predictions, then a constant guess (the class
@@ -556,9 +563,14 @@ of the baseline and setup runs, which run before the agent reads anything.
 ### Scoring
 
 Then, only where it applies, ask the Scoring step. Recommend the first
-option, unless the table is so large that several folds may not fit in an
-experiment's time (see what the TabPFN API takes, below): then recommend one fold
-and say why in its description. Repeats run only when the user picks them: never
+option, unless the table has about 1,000,000 rows or 40,000,000 cells (rows
+times columns) or more, where several folds may not fit in an experiment's time
+(see what the TabPFN API takes, below): then recommend one fold and say why in
+its description. A smaller table can still take more TabPFN tokens with every
+fold than an account with a daily or monthly limit has left (`check_setup`
+gives what is left): when the user's account has a limit and the table has
+hundreds of thousands of rows, say that all folds may use it up in a few
+experiments, and offer one fold. Repeats run only when the user picks them: never
 recommend them, and never choose them yourself, also not when you take the
 defaults.
 
@@ -760,7 +772,10 @@ answer, your default, an earlier session, a competition page):
 - the target and the task;
 - the metric, and its post-processing step when there is one;
 - how experiments are scored (folds, repeats or one fold, entity or time folds),
-  with what it means, worded as in the Rows option you used;
+  with what it means, worded as in the Rows option you used; with all folds on
+  a table of hundreds of thousands of rows and an account with a token limit,
+  that they may use it up in a few experiments, and that one fold takes an
+  eighth of the tokens;
 - the columns dropped, and why;
 - the budget, a spending cap if they set one, and whether they review each
   experiment (or the approval rule);
@@ -1090,8 +1105,8 @@ pages give other numbers, these win):
   inside one command of the agent, which ends after an hour); one that runs out
   fails and is not scored. The server scores a job's folds one after the other,
   so 8 folds take several times as long as one, and a job waits its turn there.
-  A table in the millions of rows may not fit several folds in that time: say
-  so before the start and offer one fold. A single
+  From about 1,000,000 rows or 40,000,000 cells, several folds may not fit in
+  that time: say so before the start and offer one fold. A single
   fold can get all 55 minutes with `experiment_timeout_s` 3300 on `start_session`
   (CLI: `--experiment-timeout 3300`); more does not help, as the command still
   ends after the hour. Times per experiment are under "What a run takes": give
@@ -1099,6 +1114,15 @@ pages give other numbers, these win):
   on time, Autofit skips
   its other setup runs; start again with fewer folds or a smaller table, the
   user's choice.
+- Each fold is prepared and uploaded from the user's machine. Up to 40,000,000
+  cells of numbers that takes a few GB of free memory. From there folds go one
+  after the other, and an experiment needs free memory of about 13 times the
+  table's size in memory, whatever the number of folds (8 bytes a number:
+  10,000,000 rows by 50 columns is 4 GB, so about 52 GB). Long text takes more,
+  also on a smaller table. Say so before the start on a table
+  that large, and offer fewer rows or columns if the machine has less. An
+  experiment that would need more than the machine's memory fails at once with
+  `TableTooLarge`, which says so.
 - More than 160 classes, or a table beyond these limits, does not fit; say so
   and check the docs for what does.
 
@@ -1236,7 +1260,13 @@ numbers from it as they are.
 - When the user has a labeled test set and asks for it: `score_session` gives the
   session's metric on it for the final model and for plain TabPFN. Report both
   numbers, again without judging them. When `unlabeled_rows` is above 0, say
-  that many rows had no target and were left out of both scores.
+  how many rows had no target and were left out of all scores.
+- To compare specific experiments with the final model and plain TabPFN on
+  the same rows, pass their numbers or names in `experiments` to `score_session`.
+  Show the table in `text` without judging the numbers. Pass `experiment` to
+  `predict` to write one experiment's predictions to a separate file. Tell the
+  user that each call for an experiment outside the final model takes one
+  TabPFN fit on all training rows and uses TabPFN tokens.
 - With lookup tables, both use the tables the session was fit with, unless you
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new
@@ -1262,8 +1292,8 @@ numbers from it as they are.
 | `stop_session` | `autofit stop -s ID` |
 | `continue_session` | `autofit continue -s ID -n 5 --note "..."` |
 | `session_results` | `autofit results -s ID` |
-| `predict` | `autofit predict -s ID new.csv [-o out.csv] [--table NAME=PATH]...` |
-| `score_session` | `autofit score -s ID test.csv [--table NAME=PATH]...` |
+| `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
+| `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
 | (none) | `autofit configure --show`, `autofit configure --tabpfn-url URL [--check-only] [--tabpfn-key-stdin] [--aws-profile NAME]`, `autofit configure --tabpfn-api` |
 | `list_sessions` | `autofit sessions [--data data.csv] [--archived]` |

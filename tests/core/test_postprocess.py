@@ -370,14 +370,13 @@ def test__load_and_retrain__cut_points__predict_gives_the_grades(
     assert len(final["postprocess"]["state"]["cut_points"]) == 4
 
 
-def test__baseline_model__cut_points__fit_on_the_baseline_s_own_predictions(
-    tmp_path: Path,
+@pytest.mark.parametrize("ensemble", [False, True])
+def test__experiment_model__cut_points__fit_on_the_experiment_s_own_predictions(
+    tmp_path: Path, ensemble: bool
 ) -> None:
     from autofit.core.evaluate import fit_final_postprocess
-    from autofit.session.scoring import _baseline_model
 
     session, X, y = _graded_session(tmp_path)
-    # A second experiment, better and unsqueezed: the final model.
     exp = session / "002_plain"
     exp.mkdir()
     with open(exp / "pipeline.pkl", "wb") as f:
@@ -385,6 +384,8 @@ def test__baseline_model__cut_points__fit_on_the_baseline_s_own_predictions(
     np.save(exp / "oof_indices.npy", np.arange(len(y)))
     np.save(exp / "oof_preds.npy", X["a"].to_numpy()[None, :])
     record = {"name": "plain", "status": "success", "dir": str(exp)}
+    if ensemble:
+        record["ensemble"] = {"weights": {"001_baseline": 0.5, "002_plain": 0.5}}
     with open(session / "experiments.jsonl", "a") as f:
         f.write(json.dumps(record | {"metrics": {"score": 2.0}}) + "\n")
     af = Autofit(task="regression", metric="qwk", postprocess="cut_points")
@@ -392,7 +393,12 @@ def test__baseline_model__cut_points__fit_on_the_baseline_s_own_predictions(
     X_prep, y_prep, af.train_target_ = af._prepare_data(X, y)
     af._load_and_retrain(session, X_prep, y_prep)
 
-    base = _baseline_model(af, X, y)
+    if ensemble:
+        assert len(af.ensemble_pipelines_) == 2
+        base = af.experiment_model("001_baseline")
+    else:
+        assert "001_baseline" not in af.fitted_pipelines_
+        base = af.experiment_model("001_baseline", X, y)
 
     own = fit_final_postprocess(
         session,
@@ -982,3 +988,75 @@ def test__evaluate__the_ensemble_fails__recorded_and_the_experiment_scored(
     assert record["metrics"]["ensemble_error"] == "RuntimeError: no blends"
     logged = (tmp_path / "experiments_a" / "experiments.jsonl").read_text()
     assert "ensemble_error" in logged
+
+
+def test__weighted_metric__validation_rows_only_for_threshold_and_ensemble(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit.core.evaluate import compute_session_ensemble, fit_final_postprocess
+
+    monkeypatch.setattr(evaluate_mod, "allowed_model_classes", lambda: (_Chance,))
+    metric = tmp_path / "metric.py"
+    metric.write_text("""\
+import numpy as np
+
+NAME = "weighted_error"
+GREATER_IS_BETTER = False
+DESCRIPTION = "Fraction of mistakes weighted by exposure."
+SAMPLE_WEIGHT_COLUMN = "exposure"
+
+
+def score(y_true, y_pred, y_proba, y_train=None, sample_weight=None):
+    assert len(y_train) == 6
+    return np.average(np.asarray(y_true) != y_pred, weights=sample_weight)
+""")
+    # A cut below 0.3 saves the costly positive at the expense of two negatives.
+    data = pd.DataFrame(
+        {
+            "fold": [-1, 1, 0, -1, 1, 0],
+            "p": [0.2, 0.3, 0.4, 0.9, 0.45, 0.8],
+            "target": [0, 1, 0, 1, 0, 1],
+            "exposure": [80, 10, 1, 90, 2, 1],
+        }
+    )
+    path = tmp_path / "train.csv"
+    data.to_csv(path, index=False)
+    session = tmp_path / "experiments"
+    session.mkdir()
+    (session / "_budget.json").write_text(json.dumps({"postprocess": "threshold"}))
+    for name in ("first", "second"):
+        (session / name).mkdir()
+        record = evaluate(
+            Pipeline([("model", _Chance())]),
+            data_path=str(path),
+            task="classification",
+            metric="weighted_error",
+            custom_metric_path=str(metric),
+            postprocess="threshold",
+            experiment_name=name,
+            experiment_dir=str(session / name),
+        )
+        assert record["metrics"]["score"] == pytest.approx(3 / 14)
+        assert record["metrics"]["score_raw"] == pytest.approx(10 / 14)
+
+    assert record["metrics"]["score_ensemble"] == pytest.approx(3 / 14)
+    result = compute_session_ensemble(
+        str(session),
+        data_path=str(path),
+        target="target",
+        task="classification",
+        metric="weighted_error",
+        custom_metric_path=str(metric),
+    )
+    assert result["score_raw"] == pytest.approx(10 / 14)
+    state = fit_final_postprocess(
+        session,
+        {"first": 1},
+        step=BUILT_IN["threshold"],
+        data_path=str(path),
+        target="target",
+        task="classification",
+        metric="weighted_error",
+        custom_metric_path=str(metric),
+    )
+    assert state["threshold"] < 0.3

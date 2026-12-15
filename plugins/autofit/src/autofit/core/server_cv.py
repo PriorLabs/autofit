@@ -11,10 +11,13 @@ fails, `evaluate()` runs the splits one by one instead.
 
 from __future__ import annotations
 
+import itertools
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -127,9 +130,12 @@ def cross_val_predict_splits(
 ) -> tuple[list[np.ndarray], dict]:
     """Per fold, the predictions for its validation rows, and job metadata.
 
-    `workers` splits are transformed at once: each holds its own copy of the
-    table. The job gets `timeout_s` once the splits are transformed (`JobTimeout`),
-    and never runs past `deadline` (a `time.time()`), which counts the transform.
+    The folds go to the server as one job. The client takes them one at a time
+    and uploads each as it comes, and a fold is transformed only once the
+    client has taken the one `workers` before it: at most `workers` folds are
+    held at once, so a large table never holds every fold. The job gets
+    `timeout_s` (`JobTimeout`), which counts the transforms, and never runs past
+    `deadline` (a `time.time()`).
 
     Each fold's steps before the model are fitted here on its training rows and
     transform its training and validation rows; the server fits and predicts the
@@ -163,33 +169,52 @@ def cross_val_predict_splits(
         X_val = model.drop_row_weights(_as_frame(X_val))
         return (X_train, y_train.reset_index(drop=True), X_val), weights
 
-    started = time.monotonic()
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(folds)))) as pool:
-        prepared_folds = list(pool.map(prepare, folds))
-    prepared = time.monotonic()
-    splits = [split for split, _ in prepared_folds]
-
     kwargs: dict[str, Any] = (
         {"method": "predict_proba"}
         if is_classification
         else {"output_type": getattr(model, "output_type", None) or "mean"}
     )
-    for param in model.weight_columns():
-        kwargs[param] = [weights[param] for _, weights in prepared_folds]
     resolve = getattr(model, "_resolve_categorical_indices", None)
-    categorical = [resolve(x) if resolve else None for x, _, _ in splits]
+    weight_columns = model.weight_columns()
+    prepare_s = 0.0
+
+    def splits() -> Iterator[tuple[Any, ...]]:
+        """Each fold's split and per-split arguments, transformed as it is taken."""
+        nonlocal prepare_s
+        pending: deque[Future] = deque()
+        upcoming = iter(folds)
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(folds)))) as pool:
+            for fold in itertools.islice(upcoming, max(1, workers)):
+                pending.append(pool.submit(prepare, fold))
+            while pending:
+                started = time.monotonic()
+                (X_train, y_train, X_val), weights = pending.popleft().result()
+                prepare_s += time.monotonic() - started
+                # The split brings what its transform found: the categorical
+                # columns among its own, and its training rows' weights.
+                arguments = {param: weights[param] for param in weight_columns}
+                arguments["categorical_features_indices"] = (
+                    resolve(X_train) if resolve else None
+                )
+                yield X_train, y_train, X_val, arguments
+                del X_train, y_train, X_val, weights, arguments
+                # The client took the fold: the next one starts, so `workers`
+                # folds are held at most, the one uploading among them.
+                fold = next(upcoming, None)
+                if fold is not None:
+                    pending.append(pool.submit(prepare, fold))
+
     if deadline is not None:
         timeout_s = max(1.0, min(timeout_s, deadline - time.time()))
+    started = time.monotonic()
     outputs = _within(
         timeout_s,
         lambda: _call_with_retry(
-            lambda: clone(model).cross_val_predict_splits(
-                splits, categorical_features_indices=categorical, **kwargs
-            )
+            lambda: clone(model).cross_val_predict_splits(splits(), **kwargs)
         ),
     )
     meta = {
-        "prepare_s": round(prepared - started, 2),
-        "job_s": round(time.monotonic() - prepared, 2),
+        "prepare_s": round(prepare_s, 2),
+        "job_s": round(time.monotonic() - started - prepare_s, 2),
     }
     return outputs, meta
