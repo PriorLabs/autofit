@@ -955,3 +955,8 @@ def score(y_true, y_pred, y_proba, sample_weight=None):
 
     assert result["autofit"] == pytest.approx(expected)
     assert result["tabpfn"] == pytest.approx(expected)
+
+    rows.loc[0, "tenure"] = np.nan
+    rows.to_csv(test, index=False)
+    with pytest.raises(ValueError, match="tenure"):
+        scoring.score_csv(session, test)

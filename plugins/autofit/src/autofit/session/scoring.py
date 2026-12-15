@@ -210,9 +210,9 @@ def score_csv(
     new_tables = _lookup_tables(tables, training_tables)
     X, dropped = _features(session_dir, df.drop(columns=[target]), X_train)
     features = {MAIN_TABLE: X, **new_tables} if new_tables else X
-    baseline = _baseline_model(model, X_train, y_train)
     metric, custom_metric_path = session_metric(model.session_dir_)
     fn, _ = _resolve_metric(metric, custom_metric_path, X=X)
+    baseline = _baseline_model(model, X_train, y_train)
     return {
         "metric": metric,
         "rows": len(y),

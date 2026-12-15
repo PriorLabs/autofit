@@ -356,6 +356,40 @@ def test__load_custom_metric__invalid_weight_column__refused(
         )
 
 
+@pytest.mark.parametrize("weights", [[1, "bad"], [1, np.inf], [1, -2], [0, 0]])
+def test__check_custom_metric__invalid_weights__names_column(
+    tmp_path: Path, weights: list
+) -> None:
+    metric = load_custom_metric(_file(tmp_path, WEIGHTED_MAE))
+    with pytest.raises(ValueError, match="exposure"):
+        check_custom_metric(
+            metric,
+            pd.Series([1, 2]),
+            "regression",
+            X=pd.DataFrame({"exposure": weights}),
+        )
+
+
+def test__evaluate__unknown_metric__fails_before_logging_experiment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = importlib.import_module("autofit.core.evaluate")
+    monkeypatch.setattr(module, "allowed_model_classes", lambda: (DummyRegressor,))
+    experiment = tmp_path / "baseline"
+    experiment.mkdir()
+    with pytest.raises(ValueError, match="Unknown metric"):
+        evaluate(
+            Pipeline([("model", DummyRegressor())]),
+            X=pd.DataFrame({"a": range(10)}),
+            y=pd.Series(range(10)),
+            task="regression",
+            metric="unknown",
+            experiment_name="baseline",
+            experiment_dir=str(experiment),
+        )
+    assert not (tmp_path / "experiments.jsonl").exists()
+
+
 def test__evaluate__missing_second_target__folds_and_weights_stay_aligned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

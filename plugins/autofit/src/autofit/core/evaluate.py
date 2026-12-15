@@ -417,6 +417,10 @@ METRIC_FUNCTIONS = {
 # ---------------------------------------------------------------------------
 
 
+class _MetricSetupError(ValueError):
+    """A metric configuration error must not consume an experiment."""
+
+
 class CustomMetric(NamedTuple):
     """A metric that is not built in: its function, name and direction."""
 
@@ -441,7 +445,14 @@ class CustomMetric(NamedTuple):
         if X is None or column not in X:
             raise ValueError(f"metric {self.name!r} needs weight column {column!r}")
         values = X[column] if rows is None else X[column].iloc[rows]
-        weights = values.to_numpy(dtype=float, copy=True)
+        weights = pd.to_numeric(values, errors="coerce").to_numpy(
+            dtype=float, na_value=np.nan, copy=True
+        )
+        if not np.isfinite(weights).all() or (weights < 0).any() or not weights.any():
+            raise ValueError(
+                f"metric {self.name!r} needs finite, non-negative weights in "
+                f"{column!r} with at least one positive weight among the scored rows"
+            )
         weights.setflags(write=False)
         return partial(self.fn, sample_weight=weights)
 
@@ -1487,9 +1498,12 @@ def evaluate(
                 covered_mask[val_idx] = True
 
         all_idx = np.flatnonzero(covered_mask)
-        metric_fn, lower_is_better, raw_fn = session_scorer(
-            metric, custom_metric_path, postprocess, X=X, rows=all_idx
-        )
+        try:
+            metric_fn, lower_is_better, raw_fn = session_scorer(
+                metric, custom_metric_path, postprocess, X=X, rows=all_idx
+            )
+        except ValueError as exc:
+            raise _MetricSetupError(str(exc)) from exc
         _check_memory(X, len(folds))  # before any fold is transformed
         # With a fixed test set, each fold's steps also see its validation rows,
         # without the target (`unlabeled_rows`), as the final model sees the test
@@ -1685,6 +1699,8 @@ def evaluate(
 
         return record
 
+    except _MetricSetupError:
+        raise
     except Exception as e:
         error_msg = f"{type(e).__name__}: {e}"
         print(f"[ERROR] {experiment_name}: {error_msg}")
