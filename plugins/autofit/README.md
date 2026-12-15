@@ -151,45 +151,6 @@ without a restart. With an API key from
 [platform.priorlabs.ai](https://platform.priorlabs.ai/account/api-keys) instead,
 set `TABPFN_TOKEN` in the shell you start Claude Code from.
 
-### Your own TabPFN endpoint (on-prem, Azure, SageMaker)
-
-If your organization runs TabPFN-4 itself instead of using the TabPFN API, type
-this instead of `/af login`:
-
-```text
-/af configure
-```
-
-A card above the prompt guides you through it: first where TabPFN runs, then
-only what that needs, with a hint where to find each value; it checks that the
-endpoint answers with TabPFN-4 and saves once you confirm. Autofit then never
-calls the TabPFN API. `/af configure azure <scoring URL>` (or `container`,
-`sagemaker`) starts at that step, and Claude can open it for you when you ask
-it to switch. What each platform asks:
-
-| Where TabPFN runs | Address | Sign-in |
-| --- | --- | --- |
-| Your own container | `http://gpu-box:8080` (`/predict` unless you give another path) | none |
-| Azure AI Foundry or Azure ML | the endpoint's scoring URL, such as `https://<name>.<region>.inference.ml.azure.com/predict` | the endpoint's key, in the card's Key field |
-| AWS SageMaker | its region and name (`sagemaker://<region>/<endpoint-name>`) | an AWS profile, picked in the card and saved with it |
-
-The key is saved in `~/.autofit/tabpfn_key`, readable by you alone, and is only
-sent to the host it was saved for. Outside Claude Code, `autofit configure` asks
-the same in the terminal, the key without echo; `autofit configure --tabpfn-url
-URL [--tabpfn-key-stdin] [--aws-profile NAME]` sets it without asking, reading
-the key from standard input; `AUTOFIT_TABPFN_URL`, `AUTOFIT_TABPFN_KEY` and
-`AUTOFIT_AWS_PROFILE` set them for one shell, for CI. New sessions use the change; a running session keeps the TabPFN it started
-with.
-
-Autofit does not create, scale or delete endpoints. Some limits to know:
-
-- SageMaker ends a real-time request after 60 seconds and takes at most 6 MB,
-  which caps the table size per request. Autofit sends one request at a time to
-  a SageMaker endpoint and three to an Azure one; set
-  `AUTOFIT_TABPFN_CONCURRENCY` for a larger deployment.
-- An endpoint that fails every request (a test prediction of a few rows too)
-  pauses the session: restart or redeploy it, then resume.
-
 Then run:
 
 ```text
@@ -209,6 +170,47 @@ Open Claude Code in the folder with your data and ask:
 > Run Autofit on churn.csv and predict churn.
 
 In fullscreen layout in a wide window, the sidebar opens with the run, or type `/af`.
+
+### Run TabPFN on your own endpoint
+
+Autofit can run TabPFN-4 on your own endpoint instead of the Prior Labs TabPFN
+API. You then need no Prior Labs sign-in or tokens, and the rows go only to
+that endpoint. Set it once in a terminal:
+
+```sh
+autofit configure        # asks where TabPFN runs and what that needs, checks, saves
+```
+
+Or with flags (a key is read from standard input, never from the command line):
+
+| Platform | Setting | Client |
+|---|---|---|
+| A TabPFN container | `autofit configure --tabpfn-url http://gpu-box:8080` | `tabpfn_client.hosted` |
+| Azure AI Foundry / Azure ML | `autofit configure --tabpfn-url https://<endpoint>/score --platform azure --tabpfn-key-stdin` | `tabpfn_client.foundry` |
+| AWS SageMaker | `autofit configure --tabpfn-url sagemaker://<region>/<name> [--aws-profile NAME]` | `tabpfn_client.sagemaker` |
+| SageMaker, async inference | `... --sagemaker-s3 s3://<bucket>/<prefix>` | `tabpfn_client.sagemaker` (`use_async`) |
+
+Or with variables, which win over the saved setting: `AUTOFIT_TABPFN_URL` (a
+URL, `sagemaker://...`, or `api`), `AUTOFIT_TABPFN_PLATFORM` (`azure`),
+`AUTOFIT_TABPFN_KEY`, `AUTOFIT_AWS_PROFILE` and `AUTOFIT_TABPFN_S3`.
+`autofit configure --show` says which TabPFN is in use, and `--tabpfn-api`
+switches back to the API. In Claude Code, you can also ask Claude to set an
+endpoint, or type `/af configure`; `/af configure key` takes a key in a field of
+its own, never through the chat.
+
+- An endpoint is checked with a test prediction before it is saved, and again
+  when a session starts. `autofit doctor` only checks that it answers.
+- A key is saved in `~/.autofit/tabpfn_keys.json`, readable by you alone, for
+  the endpoint's host alone; it is sent nowhere else.
+- A session keeps the endpoint it started with, AWS profile included, for its
+  later rounds, predictions and scores.
+- A session sends one request at a time to a real-time SageMaker endpoint, 4 to
+  an async one, 3 to Azure, and as many as a container's health allows;
+  `AUTOFIT_TABPFN_CONCURRENCY` sets another number. A real-time SageMaker
+  request takes at most 6 MB and 60 s: a larger table needs async inference.
+- If the endpoint fails three experiments in a row, the session pauses until
+  you fix it and resume.
+- Autofit does not create, scale or delete endpoints.
 
 ### Update
 
@@ -254,19 +256,16 @@ some data a handful of experiments will not beat it.
 - **Claude.** The agent is Claude Code, running under your own login or API
   key. It reads your table the same way Claude Code reads any file you work on.
   No other LLM provider is involved.
-- **TabPFN API**, unless you set your own endpoint. The rows are sent to the
-  TabPFN API (`api.priorlabs.ai`) to fit and score each experiment and to
-  predict. The TabPFN client uploads the
+- **Your own TabPFN endpoint.** With one set (`autofit configure`), the rows go
+  only to that endpoint, and none to Prior Labs; the bullet below does not
+  apply.
+- **TabPFN API.** The rows are sent to the TabPFN API (`api.priorlabs.ai`) to
+  fit and score each experiment and to predict. The TabPFN client uploads the
   table and downloads the predictions through short-lived signed links to
   Google Cloud Storage (`storage.googleapis.com`) that the API hands out. The
   Prior Labs [privacy policy](https://priorlabs.ai/privacy-policy) and
   [docs](https://docs.priorlabs.ai) describe what the API keeps.
   Autofit tags its API calls with the `X-Prior-Source: autofit` header.
-- **Your own TabPFN endpoint**, when you set one with `/af configure`. The rows
-  go only to that endpoint: your container or Azure deployment over HTTP(S),
-  with its key, or your SageMaker endpoint through AWS, signed with your AWS
-  profile. Autofit then makes no call to the TabPFN API and needs no sign-in,
-  so no rows go to Prior Labs.
 - **Signing in.** `/af login` opens the Prior Labs sign-in page
   (`platform.priorlabs.ai`) in your browser; Autofit then gets its token from
   the TabPFN API.

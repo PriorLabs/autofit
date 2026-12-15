@@ -57,7 +57,7 @@ A run, start to end:
 
   autofit login                                  # sign in to the TabPFN API
                                                  # (or `autofit configure`: your
-                                                 # own TabPFN server instead)
+                                                 # own TabPFN endpoint instead)
   autofit doctor                                 # token, Claude Code, its login, uv
   autofit start churn.csv --target churn --context "one row per customer"
   autofit wait                                   # until it needs you or ends
@@ -360,35 +360,32 @@ def _run(args: argparse.Namespace) -> dict | list:
 
 def _configure(args: argparse.Namespace) -> dict:
     """`autofit configure`: by its flags, else by asking in a terminal."""
-    from autofit import configure
+    from autofit import configure, settings
 
-    if (
-        args.check_only or args.no_check or args.tabpfn_key_stdin
-    ) and not args.tabpfn_url:
+    endpoint_flags = (
+        args.platform or args.aws_profile or args.sagemaker_s3 or args.tabpfn_key_stdin
+    )
+    if (endpoint_flags or args.check_only or args.no_check) and not args.tabpfn_url:
         raise ValueError(
-            "--check-only, --no-check and --tabpfn-key-stdin go with --tabpfn-url"
+            "--platform, --aws-profile, --sagemaker-s3, --tabpfn-key-stdin, "
+            "--check-only and --no-check go with --tabpfn-url"
         )
-    if args.aws_profile and not (args.tabpfn_url or args.aws):
-        raise ValueError("--aws-profile goes with --tabpfn-url or --aws")
     if args.check_only and args.no_check:
         raise ValueError("--check-only and --no-check exclude each other")
     if args.show:
         return configure.show()
-    if args.aws:
-        return configure.aws(args.aws_profile)
-    if args.tabpfn_url:
-        # Read whole, so a key never shows in the process list or the shell's
-        # history; an empty one removes the key saved.
-        key = sys.stdin.read().strip() if args.tabpfn_key_stdin else None
-        return configure.use_server(
-            args.tabpfn_url,
-            key=key,
-            aws_profile=args.aws_profile,
-            check=not args.no_check,
-            save=not args.check_only,
-        )
     if args.tabpfn_api:
         return configure.use_api()
+    if args.tabpfn_url:
+        endpoint = settings.parse(
+            args.tabpfn_url, args.platform, args.aws_profile, args.sagemaker_s3
+        )
+        # Read whole from standard input, so a key never shows in the process
+        # list or the shell's history; an empty one forgets the saved key.
+        key = sys.stdin.read().strip() if args.tabpfn_key_stdin else None
+        return configure.use_endpoint(
+            endpoint, key=key, check=not args.no_check, save=not args.check_only
+        )
     if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ValueError(
             "no terminal to ask in: give --show, --tabpfn-url URL or --tabpfn-api"
@@ -466,6 +463,8 @@ def _render(command: str, out: dict | list) -> str:
         return "\n".join([*rows, "", out["text"] if out["ok"] else "Fix the NO rows."])
     if command == "recap":
         return _render_recap(out)
+    if command == "configure":
+        return out["text"]
     lines = []
     if command == "diff":
         change = out["changes"]
@@ -792,56 +791,58 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="wait for the approval of the code `--start` printed, and save the token",
     )
-    configure = add(
+    configure_cmd = add(
         "configure",
-        "which TabPFN Autofit uses: the TabPFN API or your own TabPFN server; "
-        "asks in a terminal",
+        "which TabPFN Autofit uses: the TabPFN API or your own endpoint (a "
+        "container, Azure or SageMaker); asks in a terminal without flags",
     )
-    choice = configure.add_mutually_exclusive_group()
+    choice = configure_cmd.add_mutually_exclusive_group()
     choice.add_argument(
-        "--show",
-        action="store_true",
-        help="only say which TabPFN Autofit uses and where that was set",
+        "--show", action="store_true", help="only say which TabPFN Autofit uses"
     )
     choice.add_argument(
         "--tabpfn-url",
         metavar="URL",
-        help="use your TabPFN endpoint at URL once it answers with TabPFN-4: a "
-        "container (http://gpu-box:8080, /predict by default), an Azure scoring URL, "
-        "or sagemaker://<region>/<endpoint-name>",
-    )
-    choice.add_argument(
-        "--aws",
-        action="store_true",
-        help="only list the AWS profiles and SageMaker regions, and who the profile "
-        "signs in as (for /af configure)",
+        help="use your endpoint once it answers a test prediction with TabPFN-4: "
+        "a container (http://gpu-box:8080), an Azure scoring URL (with --platform "
+        "azure), or sagemaker://<region>/<endpoint-name>",
     )
     choice.add_argument(
         "--tabpfn-api",
         action="store_true",
         help="use the Prior Labs TabPFN API (sign in with `autofit login`)",
     )
-    configure.add_argument(
-        "--check-only",
-        action="store_true",
-        help="with --tabpfn-url: only check the server, save nothing",
+    configure_cmd.add_argument(
+        "--platform",
+        choices=("container", "azure", "sagemaker"),
+        help="where --tabpfn-url runs (default: container, or sagemaker for "
+        "sagemaker://)",
     )
-    configure.add_argument(
-        "--no-check",
-        action="store_true",
-        help="with --tabpfn-url: save without asking the server (it may be down)",
-    )
-    configure.add_argument(
+    configure_cmd.add_argument(
         "--tabpfn-key-stdin",
         action="store_true",
-        help="with --tabpfn-url: read the endpoint's key (Azure, or a container "
-        "behind one) from standard input; empty removes the saved key",
+        help="read the endpoint's key from standard input; saved for its host "
+        "alone, and empty forgets it",
     )
-    configure.add_argument(
+    configure_cmd.add_argument(
         "--aws-profile",
         metavar="NAME",
-        help="with a sagemaker:// --tabpfn-url: the AWS profile that signs its "
-        "requests, saved with it; with --aws: whose identity to show",
+        help="the AWS profile that signs a SageMaker endpoint's requests "
+        "(default: AWS's own credentials)",
+    )
+    configure_cmd.add_argument(
+        "--sagemaker-s3",
+        metavar="S3_URI",
+        help="s3://<bucket>/<prefix>: run a SageMaker endpoint through async "
+        "inference, staged there (no 6 MB or 60 s limit)",
+    )
+    configure_cmd.add_argument(
+        "--check-only", action="store_true", help="only check, save nothing"
+    )
+    configure_cmd.add_argument(
+        "--no-check",
+        action="store_true",
+        help="save without a test prediction (the endpoint may be down)",
     )
     start = add("start", "start the Autofit loop on a CSV; returns at once")
     start.add_argument("data", help="a CSV with the target column")
@@ -1211,7 +1212,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2, default=str))
     else:
         print(_render(args.command, out))
-    return 0
+    # A failed check of an endpoint fails the command, for scripts.
+    failed = args.command == "configure" and out.get("ok") is False
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

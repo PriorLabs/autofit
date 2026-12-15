@@ -19,7 +19,6 @@ from autofit.core.models import (
     MAX_FEATURES_PER_ESTIMATOR,
     MODEL_NAME,
     N_ESTIMATORS,
-    EndpointBroken,
     UsageLimitReached,
     get_model,
 )
@@ -879,7 +878,7 @@ def setup_working_directory(
                 portfolio_rows.append((exp_dirname, description))
             return result
 
-        refused = False  # the TabPFN API refused a run for the token limit
+        refused = False  # the token limit, or the user's endpoint, refused a run
 
         def held() -> bool:
             """The setup's probes are optional: none after a stop or at a limit."""
@@ -893,8 +892,9 @@ def setup_working_directory(
             portfolio_attempted += 1
             result = run_config(i, name, description, model_kwargs)
             error = str(result.get("metrics", {}).get("error") or "")
+            # Out of tokens, or the user's endpoint failing: no more probes.
             refused = error.startswith(
-                (f"{UsageLimitReached.__name__}: ", f"{EndpointBroken.__name__}: ")
+                (f"{UsageLimitReached.__name__}: ", "EndpointError: ")
             )
             score = result.get("metrics", {}).get("score")
             if result.get("status") == "success" and baseline_ok and score is not None:

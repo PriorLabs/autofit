@@ -53,6 +53,8 @@ class FakeServer:
     headers: list[dict[str, str]] = field(default_factory=list)
     # The key it takes (as a Bearer token); None: no key.
     key: str | None = None
+    # What its health says it takes at once; None: it does not say.
+    max_concurrent_requests: int | None = None
 
 
 def _parts(content_type: str, body: bytes) -> dict[str, bytes]:
@@ -124,6 +126,11 @@ def _handler(server: FakeServer) -> type[BaseHTTPRequestHandler]:
                         "models": server.models,
                         "default_model": server.models[-1] if server.models else None,
                         "devices": ["cuda:0", "cuda:1"],
+                        **(
+                            {"max_concurrent_requests": server.max_concurrent_requests}
+                            if server.max_concurrent_requests
+                            else {}
+                        ),
                     },
                 },
             )
@@ -145,7 +152,8 @@ def _handler(server: FakeServer) -> type[BaseHTTPRequestHandler]:
                 request["_parts"] = sorted(parts)
             else:
                 request = json.loads(body)
-                rows = len(request.get("X_test") or [])
+                # `hosted` and `sagemaker` send `X_test`, `foundry` `x_test`.
+                rows = len(request.get("X_test") or request.get("x_test") or [])
                 labels = pd.Series([r[0] for r in request.get("y_train") or [[0.0]]])
             server.requests.append(request)
             server.headers.append(dict(self.headers))
@@ -179,13 +187,50 @@ def fake_tabpfn_server(models: list[str] | None = None) -> Iterator[FakeServer]:
         httpd.server_close()
 
 
-class FakeSageMakerRuntime:
-    """boto3's `sagemaker-runtime` client for an endpoint that runs `server`."""
+class FakeS3:
+    """boto3's `s3` client, in memory: what async inference stages there."""
 
-    def __init__(self, server: FakeServer, region: str) -> None:
+    class exceptions:  # noqa: N801 - boto3's own name
+        class NoSuchKey(Exception):
+            pass
+
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], bytes] = {}
+
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes, **_: object) -> dict:
+        self.objects[(Bucket, Key)] = Body
+        return {}
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict:
+        if (Bucket, Key) not in self.objects:
+            raise self.exceptions.NoSuchKey(Key)
+        return {"Body": io.BytesIO(self.objects[(Bucket, Key)])}
+
+
+class FakeSageMakerRuntime:
+    """boto3's `sagemaker-runtime` client for an endpoint that runs `server`.
+
+    Async inference reads its input from `s3` and writes the answer there, as
+    SageMaker does.
+    """
+
+    def __init__(self, server: FakeServer, region: str, s3: FakeS3 | None = None):
         self.server = server
         self.meta = type("Meta", (), {"region_name": region})()
         self.endpoints: list[str] = []
+        self.s3 = s3 or FakeS3()
+        self.async_calls: list[str] = []
+
+    def invoke_endpoint_async(
+        self, *, EndpointName: str, InputLocation: str, InferenceId: str, **_: object
+    ) -> dict:
+        self.async_calls.append(InputLocation)
+        bucket, key = InputLocation.removeprefix("s3://").split("/", 1)
+        body = self.s3.objects[(bucket, key)]
+        answer = self.invoke_endpoint(EndpointName=EndpointName, Body=body)
+        out = f"async-out/{InferenceId}.json"
+        self.s3.objects[(bucket, out)] = answer["Body"].read()
+        return {"OutputLocation": f"s3://{bucket}/{out}"}
 
     def invoke_endpoint(self, *, EndpointName: str, Body: bytes, **_: object) -> dict:
         from botocore.exceptions import ClientError

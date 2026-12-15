@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import time
 from collections.abc import Iterator
@@ -21,11 +22,10 @@ from session_helpers import (
     yes_no,
 )
 
-from autofit import settings, steering
+from autofit import steering
 from autofit.core import models
 from autofit.session.host import PROTOCOL_VERSION
 from autofit.session.sessions import read_meta
-from tests.fake_tabpfn_server import fake_tabpfn_server
 
 
 @pytest.fixture
@@ -104,55 +104,6 @@ def test__steer__after_the_fit__note_for_the_next_round_then_continue(
     assert [e["round"] for e in fitting] == [1, 2]  # round 2 from its start
     states = [m["state"] for m in read_meta(harness.host.session_dir)["messages"]]
     assert len(states) == 2 and "note" not in states  # both reached the agent
-
-
-def test__fit__on_a_tabpfn_server__no_token_kept_for_the_session(
-    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("TABPFN_TOKEN")  # a server needs none
-    with fake_tabpfn_server() as server:
-        monkeypatch.setenv(settings.URL_VARIABLE, server.url)
-        result = _fit(harness, tmp_path)
-        assert result["type"] == "fit.result", result.get("message")
-        # Every TabPFN call of the session went to the server.
-        assert server.requests
-        assert {r["model_version"] for r in server.requests} == {"v4"}
-        assert read_meta(harness.host.session_dir)["tabpfn"] == {
-            "url": server.url + "/predict"
-        }
-
-        # The setting changes; the session keeps the server it started with.
-        monkeypatch.setenv(settings.URL_VARIABLE, "api")
-        harness.request({"type": "continue", "iterations": 1})
-        harness.wait_for(
-            lambda e: e["type"] == "fit.result" and e["round"] == 2, timeout=120
-        )
-        assert harness.host.tabpfn == {"url": server.url + "/predict"}
-        url = server.url
-
-    # The server is gone: the next round is refused before it starts.
-    reply = harness.request({"type": "continue", "iterations": 1})
-    assert reply["type"] == "host.error"
-    assert reply["message"].startswith(
-        f"the TabPFN server cannot run Autofit: no answer from {url}"
-    )
-
-
-def test__fit__tabpfn_server_without_tabpfn_4__refused_before_it_starts(
-    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with fake_tabpfn_server(["v3.5"]) as server:
-        monkeypatch.setenv(settings.URL_VARIABLE, server.url)
-        reply = harness.request(
-            {
-                "type": "fit",
-                "data": {"csv": str(churn_csv(tmp_path / "c.csv")), "target": "churn"},
-                "config": CONFIG,
-            }
-        )
-    assert reply["type"] == "host.error"
-    assert "has no TabPFN-4 (it has v3.5)" in reply["message"]
-    assert not server.requests
 
 
 @pytest.mark.parametrize(
@@ -1808,3 +1759,112 @@ def test__question__model_being_built_or_stopping__not_paused(
     host.on_hook(dict(ASKED))
 
     assert not steering.read_control(host.work_dir).get("paused")
+
+
+# --- the user's own TabPFN endpoint ---------------------------------------------
+
+
+def _endpoint_records(work: Path, *errors: str | None) -> None:
+    """A baseline that scored, then one experiment per error (None: scored)."""
+    session = work / "experiments_abc"
+    session.mkdir(parents=True, exist_ok=True)
+    rows = [("baseline", None), *((f"exp{i}", e) for i, e in enumerate(errors, 2))]
+    (session / "experiments.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "name": name,
+                    "description": name,
+                    "status": "error" if error else "success",
+                    "metrics": {"error": error} if error else {"score": 0.8},
+                    "dir": str(session / f"{n:03d}_{name}"),
+                }
+            )
+            + "\n"
+            for n, (name, error) in enumerate(rows, 1)
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("errors", "paused"),
+    [
+        (["EndpointError: down"] * 3, True),
+        (["EndpointError: down"] * 2, False),
+        (["EndpointError: down", "ValueError: bad", "EndpointError: down"], False),
+    ],
+)
+def test__pause_at_endpoint_failures__three_in_a_row_whatever_the_cause(
+    harness: HostHarness, errors: list[str], paused: bool
+) -> None:
+    from autofit import settings
+
+    host = harness.host
+    host.state, host.phase = "fitting", "agent"
+    host.tabpfn = settings.parse("http://gpu:8080").to_dict()
+    _endpoint_records(host.work_dir, *errors)
+
+    host._pause_at_endpoint_failures(host.progress())
+
+    control = steering.read_control(host.work_dir)
+    assert bool(control.get("paused")) is paused
+    if paused:
+        assert control["limit"] == {"kind": "endpoint", "reason": "down"}
+
+
+def test__pause_at_endpoint_failures__resumed__not_paused_again_until_a_new_failure(
+    harness: HostHarness,
+) -> None:
+    from autofit import settings
+
+    host = harness.host
+    host.state, host.phase = "fitting", "agent"
+    host.tabpfn = settings.parse("http://gpu:8080").to_dict()
+    _endpoint_records(host.work_dir, *["EndpointError: down"] * 3)
+    host._pause_at_endpoint_failures(host.progress())
+    steering.write_control(host.work_dir, paused=False, limit=None)  # resumed
+
+    host._pause_at_endpoint_failures(host.progress())
+
+    assert not steering.read_control(host.work_dir).get("paused")
+
+
+def test__pause_at_endpoint_failures__on_the_api__never(harness: HostHarness) -> None:
+    host = harness.host
+    host.state, host.phase, host.tabpfn = "fitting", "agent", "api"
+    _endpoint_records(host.work_dir, *["EndpointError: down"] * 3)
+
+    host._pause_at_endpoint_failures(host.progress())
+
+    assert not steering.read_control(host.work_dir).get("paused")
+
+
+def test__check_tabpfn__an_endpoint_that_fails_its_check__refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+    from autofit.session.host import CommandError, Host
+
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    with pytest.raises(CommandError, match="cannot run on your TabPFN container"):
+        Host._check_tabpfn(settings.parse("http://127.0.0.1:9"))
+
+
+def test__check_tabpfn__pins_the_endpoint_and_its_request_limit(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+    from tests.fake_tabpfn_server import fake_tabpfn_server
+
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    with fake_tabpfn_server() as server:
+        server.max_concurrent_requests = 2
+        endpoint = settings.parse(server.url)
+        kept = harness.host._check_tabpfn(endpoint)
+        harness.host._pin_tabpfn(kept)
+        # A setting changed later does not reach the session.
+        settings.save(settings.parse("sagemaker://us-east-1/other"))
+
+        assert settings.endpoint() == endpoint
+        assert os.environ["AUTOFIT_TABPFN_CONCURRENCY"] == "2"
+        assert harness.host.tabpfn == endpoint.to_dict()

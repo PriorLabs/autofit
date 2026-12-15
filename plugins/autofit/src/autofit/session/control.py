@@ -1337,8 +1337,9 @@ def _controls(work: Path, *, live: bool) -> dict:
         # Whether the question paused it, so an answer resumes it: else the
         # pause before it (a data issue, the user's) holds on.
         "question_paused": bool(live and control.get("question_paused")),
-        # The limit of the user's accounts that paused the session: `kind`
-        # (claude or tabpfn) and `reason`, with the reset when it is known
+        # The limit that paused the session: `kind` (claude or tabpfn, an
+        # account's, with the reset when it is known; or endpoint, the user's
+        # TabPFN endpoint failing, theirs to fix) and `reason`
         # (`host._pause_at_limit`).
         "limit": (live and control.get("limit")) or None,
     }
@@ -1928,8 +1929,18 @@ def _use(
 
     `predict` and `score` run in the caller's process, so this record is how
     `status` (and the sidebar) learns that the model is in use, and how that ended.
+    They run on the TabPFN the session ran on, whatever the setting says now.
     """
+    from autofit import settings
+
     d = info.session_dir
+    session_tabpfn = settings.session_endpoint(sessions.read_meta(d))
+    given = run
+
+    def run() -> dict:
+        with settings.using(session_tabpfn):
+            return given()
+
     # A background prediction's id comes from the process that started it.
     started_by = os.environ.pop("AUTOFIT_USE_ID", None)
     use = {
@@ -2030,9 +2041,9 @@ def check_setup(
         pool.shutdown(wait=False)
 
     plugin = os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
-    on_server, server_url = _check_tabpfn_server(check, plugin)
+    on_endpoint = _check_tabpfn_endpoint(check)
     accepted: bool | None = None
-    if not on_server:
+    if not on_endpoint:
         token, source = token_source()
         accepted = token_accepted(token) if token else False
         if token is None:
@@ -2126,68 +2137,56 @@ def check_setup(
             },
         },
     }
-    if on_server:
-        out["tabpfn_server"] = server_url
-    if asked is not None:
-        # A refused token's answer says nothing about the account; a server has
-        # no tokens to count.
-        left = asked.result() if accepted is not False and not on_server else None
+    if asked is not None and not on_endpoint:
+        # A refused token's answer says nothing about the account; an endpoint
+        # takes no tokens.
+        left = asked.result() if accepted is not False else None
         out["tabpfn_tokens_left"] = asdict(left) if left else None
     return out
 
 
-def _check_tabpfn_server(
-    check: Callable[..., None], plugin: bool
-) -> tuple[bool, str | None]:
-    """`check_setup`'s `tabpfn_server` row when a TabPFN server is set.
+def _check_tabpfn_endpoint(check: Callable[..., None]) -> bool:
+    """`check_setup`'s `tabpfn_endpoint` row; whether it replaces the token's.
 
-    Whether the row replaces the token's, and the server's URL. (False, None) when
-    Autofit uses the TabPFN API: the token is checked instead. A setting that is
-    not a URL fails here, with no URL, and is not taken for the API.
+    Only whether the endpoint answers (`endpoints.reachable`): no prediction,
+    which would be billed on every start of Claude Code. A setting that cannot
+    be read fails here and is not taken for the API.
     """
     from autofit import settings
 
-    where = settings.CONFIGURE if plugin else f"`{settings.CONFIGURE_SHELL}`"
     try:
-        in_use = settings.tabpfn()
-    except ValueError as e:
+        c = settings.choice()
+    except settings.SettingsError as e:
         check(
-            "tabpfn_server",
+            "tabpfn_endpoint",
             False,
-            f"TabPFN server setting not valid: {e}",
-            f"Set the server's URL with {where}, or switch to the Prior Labs TabPFN "
-            "API there.",
+            f"TabPFN setting not valid: {e}",
+            f"Fix it with {settings.HOW_TO_CONFIGURE}.",
         )
-        return True, None
-    if not in_use.server:
-        return False, None
-    url = str(in_use.url)
-    server = settings.check_server(url)
-    lead = f"TabPFN: {settings.describe(in_use, plugin=plugin)}"
-    change = (
-        f"change it with {where}"
-        if in_use.source == "file"
-        else f"change {settings.URL_VARIABLE}"
+        return True
+    if c.endpoint is None:
+        return False
+    from autofit.core.endpoints import reachable
+
+    result = reachable(c.endpoint)
+    lead = f"TabPFN: {settings.describe(c)}"
+    fix = {
+        "key": f"Give the endpoint's key with `autofit configure` or "
+        f"{settings.KEY_VARIABLE} (in Claude Code: /af configure key).",
+        "aws": "Sign in to AWS (`aws sso login`, AWS_PROFILE) with access to the "
+        "endpoint, or set its profile with `autofit configure`.",
+    }.get(
+        result.field or "",
+        f"Check the endpoint is up and serves TabPFN-4, or change it with "
+        f"{settings.HOW_TO_CONFIGURE}.",
     )
-    if in_use.kind == settings.SAGEMAKER:
-        region, name = in_use.sagemaker
-        fix = (
-            f"Sign in to AWS (AWS_PROFILE, `aws sso login`) with access to the "
-            f"SageMaker endpoint {name} in {region} and check it is InService, or "
-            f"{change}."
-        )
-    else:
-        fix = (
-            f"Start the TabPFN server at {url}, or check its key ({where}, or "
-            f"{settings.KEY_VARIABLE}), or {change}."
-        )
     check(
-        "tabpfn_server",
-        server.ok,
-        f"{lead}, {server.detail}" if server.ok else f"{lead}: {server.detail}",
+        "tabpfn_endpoint",
+        result.ok,
+        f"{lead}: {result.detail}",
         fix,
     )
-    return True, url
+    return True
 
 
 def list_sessions(
@@ -2650,6 +2649,12 @@ def _next_step(s: dict) -> str:
                 )
             if s["control"].get("limit"):
                 reason = str(s["control"]["limit"].get("reason") or "").rstrip(".")
+                if s["control"]["limit"].get("kind") == "endpoint":
+                    return (
+                        f"Paused: your TabPFN endpoint failed experiment after "
+                        f"experiment: {reason}. Fix it (`autofit doctor` checks it), "
+                        "then resume; or stop to finish with the best model so far."
+                    )
                 return (
                     f"Paused at a limit: {reason}. Nothing runs or is spent while "
                     "paused. Resume once the limit has reset, or stop to finish "

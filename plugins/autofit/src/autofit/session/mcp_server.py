@@ -750,7 +750,10 @@ def score_session(
 
 @_tool
 def check_setup() -> dict:
-    """Whether Autofit can run here: the TabPFN token, Claude Code and its login.
+    """Whether Autofit can run here: TabPFN, Claude Code and its login.
+
+    TabPFN is the API's token, or the user's own endpoint (`tabpfn_endpoint`,
+    then no token and no `tabpfn_tokens_left`).
 
     Call it before the setup questions of each new session, or when a start fails
     on setup; pass each failed check's `fix` on to the user in plain words. It
@@ -759,6 +762,57 @@ def check_setup() -> dict:
     has left (`tabpfn_tokens_left`), for the budget question.
     """
     return control.check_setup(_root, tabpfn_tokens=True)
+
+
+@_tool
+def configure_tabpfn(
+    url: Annotated[
+        str | None,
+        Field(
+            description="Where TabPFN runs: a container's URL (http://gpu-box:8080), "
+            "an Azure scoring URL (https://...), or sagemaker://<region>/<name>. "
+            "Leave out to only say what Autofit uses now."
+        ),
+    ] = None,
+    platform: Annotated[
+        Literal["api", "container", "azure", "sagemaker"] | None,
+        Field(
+            description="`api` for the Prior Labs TabPFN API; `azure` for an Azure "
+            "URL. Default: container, or sagemaker for sagemaker://."
+        ),
+    ] = None,
+    aws_profile: Annotated[
+        str | None,
+        Field(description="SageMaker: the AWS profile that signs requests."),
+    ] = None,
+    sagemaker_s3: Annotated[
+        str | None,
+        Field(
+            description="SageMaker: s3://<bucket>/<prefix> to run through async "
+            "inference (no 6 MB or 60 s limit per request)."
+        ),
+    ] = None,
+    check_only: Annotated[
+        bool, Field(description="Only check the endpoint; save nothing.")
+    ] = False,
+) -> dict:
+    """Set which TabPFN Autofit uses: the Prior Labs API or the user's endpoint.
+
+    An endpoint is checked with a test prediction and saved once it passes; a
+    failed check's `field` names what to fix (`address`, `key`, `name`, `aws`).
+    It never takes a key: when one is needed (`field` is `key`), tell the user
+    to give it themselves, never in the chat: `autofit configure` in a
+    terminal, the AUTOFIT_TABPFN_KEY variable, or in Claude Code `/af configure
+    key`. A changed setting reaches new sessions, not running ones.
+    """
+    from autofit import configure, settings
+
+    if platform == settings.API:
+        return configure.use_api()
+    if url is None:
+        return configure.show()
+    endpoint = settings.parse(url, platform, aws_profile, sagemaker_s3)
+    return configure.use_endpoint(endpoint, save=not check_only)
 
 
 @_tool

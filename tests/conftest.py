@@ -35,15 +35,13 @@ os.environ["TABPFN_CLIENT_API_URL"] = "http://127.0.0.1:9"
 # Nor the tokens the Claude Code plugin and `autofit login` saved for this user.
 os.environ["AUTOFIT_TOKEN_FILE"] = str(_REFUSE / "no_tabpfn_token")
 os.environ["AUTOFIT_LOGIN_TOKEN_FILE"] = str(_REFUSE / "no_login_token")
-# Nor the user's own settings: every test runs on the TabPFN API (faked) unless
-# it sets a TabPFN server itself.
-os.environ["AUTOFIT_CONFIG_FILE"] = str(_REFUSE / "no_config.json")
-os.environ.pop("AUTOFIT_TABPFN_URL", None)
-os.environ.pop("AUTOFIT_TABPFN_KEY", None)
-os.environ.pop("AUTOFIT_TABPFN_CONCURRENCY", None)
-# Nor the user's AWS sign-in: a SageMaker test fakes the runtime client.
-for _key in [k for k in os.environ if k.startswith("AWS_")]:
+# Nor the user's TabPFN setting and keys: every test runs on the TabPFN API
+# (faked) unless it sets an endpoint itself.
+os.environ["AUTOFIT_CONFIG_FILE"] = str(_REFUSE / "autofit" / "config.json")
+for _key in [k for k in os.environ if k.startswith(("AUTOFIT_TABPFN_", "AWS_"))]:
     os.environ.pop(_key)
+os.environ.pop("AUTOFIT_AWS_PROFILE", None)
+# Nor the user's AWS sign-in: a SageMaker test fakes the clients.
 os.environ["AWS_CONFIG_FILE"] = str(_REFUSE / "no_aws_config")
 os.environ["AWS_SHARED_CREDENTIALS_FILE"] = str(_REFUSE / "no_aws_credentials")
 os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
@@ -63,10 +61,7 @@ def _tabpfn_pin_undone(monkeypatch: pytest.MonkeyPatch) -> None:
     """Undo the TabPFN a host in the test's own process pins in its environment.
 
     Set empty, which counts as unset, so that monkeypatch takes it out again
-    after the test: a later test in the worker starts on the API.
+    after the test, as it does the request limit a check pinned.
     """
-    monkeypatch.setenv("AUTOFIT_TABPFN_URL", "")
-    # Nor what a test prediction said of an endpoint in an earlier test.
-    import autofit.core.models as models
-
-    monkeypatch.setattr(models, "_probe_verdict", None)
+    monkeypatch.setenv("AUTOFIT_TABPFN_PINNED", "")
+    monkeypatch.setenv("AUTOFIT_TABPFN_CONCURRENCY", "")

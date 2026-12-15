@@ -46,38 +46,25 @@ user in right away, before any setup question:
 A `TABPFN_TOKEN` that is refused is not fixed by a sign-in: pass on
 `check_setup`'s fix.
 
-Autofit runs TabPFN either on the Prior Labs TabPFN API (the sign-in above) or
-on the user's own TabPFN endpoint, which has no Prior Labs sign-in: an on-prem
-container (`http://gpu-box:8080`, `/predict` by default), an Azure AI Foundry
-or Azure ML deployment (its scoring URL, with a key), or an AWS SageMaker
-endpoint (`sagemaker://<region>/<endpoint-name>`, signed with the user's AWS
-credentials, such as `AWS_PROFILE`). `check_setup` then has a `tabpfn_server`
-check, with the endpoint's address, in place of the token's, and no
-`tabpfn_tokens_left`: never sign in or ask about TabPFN tokens for an endpoint.
-When there is no token yet and the user has said nothing about where TabPFN
-runs, ask once, before signing in: "the Prior Labs TabPFN API (Recommended)" or
-"your own TabPFN endpoint". To set one up, call `open_tabpfn_setup` (a tool of
-the Autofit plugin, in the terminal): it opens `/af configure`'s guided card
-above the prompt, at the step for the platform (`container`, `azure`,
-`sagemaker`, or `api`) with the address the user gave filled in; the user
-answers the rest there, an Azure key and an AWS profile included, sees the
-check, and saves. Then say so in a line, and do not ask for the key yourself.
-Without that tool (not in a terminal), run `autofit configure --tabpfn-url
-<URL> --json` when the user names the endpoint ("use our TabPFN at
-gpu-box:8080"): it checks that the endpoint answers with TabPFN-4 (its health,
-else a test prediction of a few rows) and saves it only when the check passes;
-pass on its `error` when it fails. An endpoint's key (Azure) is never typed in
-the chat nor put on a command line: send the user to the card, to `autofit
-configure` in a terminal, which asks without echo, or to `AUTOFIT_TABPFN_KEY`.
-If they paste a key in the chat anyway, do not repeat it, and suggest they
-rotate it. `autofit configure
---tabpfn-api --json` switches back to the API, and `autofit configure --show
---json` says which is in use (`kind`: `http` or `sagemaker`; `key_set`). New
-sessions use the change; a running session keeps the TabPFN it started with. A
-failed `tabpfn_server` check means the endpoint does not answer, refuses the key
-or the AWS credentials, or has no TabPFN-4, or the setting is not an address
-(then `tabpfn_server` is null): pass on its fix; a sign-in does not help.
-Autofit neither creates nor scales endpoints: that stays with the user.
+Autofit runs TabPFN on the Prior Labs TabPFN API (the sign-in above) or on the
+user's own TabPFN endpoint, which has no sign-in: a TabPFN container
+(`http://gpu-box:8080`), an Azure AI Foundry / Azure ML deployment (its https
+scoring URL and a key), or an AWS SageMaker endpoint
+(`sagemaker://<region>/<name>`, signed with the user's AWS credentials; with an
+S3 location, through async inference, with no 6 MB or 60 s limit). On an
+endpoint `check_setup` has a `tabpfn_endpoint` check in place of the token's
+and no `tabpfn_tokens_left`: never sign in or ask about TabPFN tokens then.
+When the user names an endpoint, call `configure_tabpfn` with its address (and
+`platform` `azure` for Azure; `aws_profile` and `sagemaker_s3` for SageMaker
+when they give them): it checks it with a test prediction and saves it once it
+passes; pass on its `detail` when it fails, which `field` it points at
+(`address`, `key`, `name`, `aws`). `configure_tabpfn` with `platform` `api`
+switches back; with no arguments it says what is in use. It never takes a key:
+when one is needed, send the user to `autofit configure` in a terminal (it asks
+without echo), to `AUTOFIT_TABPFN_KEY`, or in Claude Code to `/af configure
+key`. Never ask for a key in the chat; if they paste one anyway, do not repeat
+it, and suggest they rotate it. New sessions use the change; a running session
+keeps the TabPFN it started with. Autofit neither creates nor scales endpoints.
 
 If the `autofit` tools are missing altogether, the plugin is still
 installing Autofit, which takes about a minute and connects the tools when it is
@@ -668,8 +655,8 @@ Say it at the Budget question, in the question and its options' descriptions
     usage limits instead.
 - TabPFN, from `tabpfn_tokens_left`: the tokens the account has left of its
   `period` budget and when it `resets`, or, with `left` null, that it has no
-  limit; nothing when `tabpfn_tokens_left` is null. On a TabPFN server
-  (`tabpfn_server`), nothing: it counts no tokens. What one experiment takes
+  limit; nothing when `tabpfn_tokens_left` is null or absent (an endpoint
+  counts no tokens). What one experiment takes
   comes with `start_session`'s text, which says when the budget does not fit.
 
 ### Lookup tables
@@ -968,16 +955,15 @@ contain the experiments scored with the issue. The user decides. A paused
 session costs nothing while it waits.
 
 When `control.limit` is set, Autofit paused the session at a limit of the user's
-accounts: `kind` `claude` (Claude's usage limit or spend cap), `tabpfn` (the
-TabPFN API's daily or monthly tokens) or `endpoint` (the user's own TabPFN
-endpoint fails every request, a test prediction too: it needs a restart or a
-redeploy), and `reason`, which says when it resets when it knows. Tell the user
-at once, in their terms: which limit, when it resets (or, for `endpoint`, that
-they fix the endpoint), that nothing runs or is spent while paused, and that
-the agent keeps where it was. Offer two ways on: `resume_session` once the limit
-has reset or the endpoint is fixed (an experiment refused again pauses it
-again), or `stop_session`, which finishes with the best model so far. The user
-decides.
+accounts: `kind` `claude` (Claude's usage limit or spend cap) or `tabpfn` (the
+TabPFN API's daily or monthly tokens), and `reason`, which says when it resets
+when it knows. `kind` `endpoint` is the user's own TabPFN endpoint failing
+experiment after experiment: no reset, they fix it (`autofit doctor` checks
+it), then resume. Tell the user at once, in their terms: which limit, when it
+resets, that nothing runs or is spent while paused, and that the agent keeps
+where it was. Offer two ways on: `resume_session` once the limit has reset (an
+experiment refused again pauses it again), or `stop_session`, which finishes
+with the best model so far. The user decides.
 
 When `control.question` is set, the agent stopped to ask the user something it
 cannot decide itself (the scores are wrong, it cannot do what they asked), and
@@ -1011,8 +997,9 @@ When you name a typed command, use one of these, never a guess: `/af` opens the
 sidebar (without one, it prints the session); `/af p` pauses or resumes; `/af a` turns approval on or off; `/af 1`
 approves and `/af 2` skips the waiting experiment; `/af stop`, `/af budget <n>`,
 `/af steer <text>`, `/af continue [n]`; `/af doctor` checks the setup and the
-layout; `/af login` signs in to TabPFN; `/af configure` picks the TabPFN API or
-the user's own TabPFN server. `/autofit` is the long form of `/af`.
+layout; `/af login` signs in to TabPFN; `/af configure` says which TabPFN is in
+use, and `/af configure key` takes an endpoint's key in a field of its own.
+`/autofit` is the long form of `/af`.
 
 ## 4. An experiment waits for a decision (approval on)
 
@@ -1295,7 +1282,7 @@ numbers from it as they are.
 | `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
 | `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
-| (none) | `autofit configure --show`, `autofit configure --tabpfn-url URL [--check-only] [--tabpfn-key-stdin] [--aws-profile NAME]`, `autofit configure --tabpfn-api` |
+| `configure_tabpfn` | `autofit configure [--show \| --tabpfn-api \| --tabpfn-url URL [--platform azure] [--tabpfn-key-stdin] [--aws-profile NAME] [--sagemaker-s3 S3_URI] [--check-only]]` |
 | `list_sessions` | `autofit sessions [--data data.csv] [--archived]` |
 | `name_session` | `autofit name -s ID "first try"` |
 | `archive_session` | `autofit archive -s ID [--undo]` |

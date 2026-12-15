@@ -1,0 +1,223 @@
+"""`autofit configure`: flags, the terminal's questions, the MCP tool."""
+
+from __future__ import annotations
+
+import io
+import json
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from autofit import configure, login, settings
+from autofit.session import feedback, mcp_server
+from autofit.session.cli import main
+from tests.fake_tabpfn_server import FakeServer, fake_tabpfn_server
+
+
+@pytest.fixture(autouse=True)
+def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "config.json"
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(path))
+    return path
+
+
+@pytest.fixture
+def server() -> Iterator[FakeServer]:
+    with fake_tabpfn_server() as s:
+        yield s
+
+
+def _answers(*lines: str) -> tuple[Callable[[str], str], list[str]]:
+    """A terminal that answers `lines` in turn, then ends (EOF)."""
+    left = list(lines)
+    asked: list[str] = []
+
+    def read(prompt: str) -> str:
+        asked.append(prompt)
+        if not left:
+            raise EOFError
+        return left.pop(0)
+
+    return read, asked
+
+
+def _ask(
+    *lines: str, sign_in: Callable[[], dict] = lambda: {"text": "Signed in."}
+) -> tuple[dict, list]:
+    read, asked = _answers(*lines)
+    said: list[str] = []
+    out = configure.ask(sign_in, read=read, read_secret=read, say=said.append)
+    return out, asked
+
+
+# --- flags -----------------------------------------------------------------------
+
+
+def test_use_endpoint__checked__saved_with_its_key(server: FakeServer) -> None:
+    server.key = "K"
+    endpoint = settings.parse(server.url)
+
+    out = configure.use_endpoint(endpoint, key="K")
+
+    assert out["saved"] and out["ok"]
+    assert settings.endpoint() == endpoint
+    assert settings.tabpfn_key(server.url) == "K"
+
+
+def test_use_endpoint__failing_check__nothing_saved_and_the_field(
+    server: FakeServer,
+) -> None:
+    server.key = "K"
+
+    out = configure.use_endpoint(settings.parse(server.url), key="WRONG")
+
+    assert not out["saved"] and out["field"] == "key"
+    assert settings.endpoint() is None
+    assert settings.tabpfn_key(server.url) is None
+
+
+def test_use_endpoint__check_only__saves_nothing(server: FakeServer) -> None:
+    out = configure.use_endpoint(settings.parse(server.url), save=False)
+
+    assert out["ok"] and not out["saved"] and settings.endpoint() is None
+
+
+def test_use_api__drops_the_endpoint_and_its_keys(server: FakeServer) -> None:
+    configure.use_endpoint(settings.parse(server.url), key="K", check=False)
+
+    configure.use_api()
+
+    assert settings.endpoint() is None and not settings.key_file().exists()
+    assert configure.show()["text"] == "Autofit uses the Prior Labs TabPFN API."
+
+
+def test_cli__key_on_stdin_never_argv__exit_1_on_a_failed_check(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    server.key = "K"
+    monkeypatch.setattr("sys.stdin", io.StringIO("WRONG\n"))
+    argv = ["configure", "--tabpfn-url", server.url, "--tabpfn-key-stdin", "--json"]
+
+    assert main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["field"] == "key"
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("K\n"))
+    assert main(argv) == 0
+    assert settings.tabpfn_key(server.url) == "K"
+
+
+def test_cli__sagemaker_async_saved_without_a_check(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    argv = ["configure", "--tabpfn-url", "sagemaker://us-east-1/x"]
+    code = main(
+        [*argv, "--aws-profile", "prod", "--sagemaker-s3", "s3://b/p", "--no-check"]
+    )
+
+    assert code == 0
+    assert settings.endpoint() == settings.parse(
+        "sagemaker://us-east-1/x", aws_profile="prod", s3="s3://b/p"
+    )
+
+
+def test_cli__endpoint_flags_without_a_url__refused(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    assert main(["configure", "--platform", "azure"]) == 1
+    assert "go with --tabpfn-url" in capsys.readouterr().err
+
+
+def test_cli__azure_over_http__refused(capsys: pytest.CaptureFixture) -> None:
+    code = main(
+        ["configure", "--tabpfn-url", "http://x.example", "--platform", "azure"]
+    )
+
+    assert code == 1 and "https" in capsys.readouterr().err
+
+
+# --- the terminal ----------------------------------------------------------------
+
+
+def test_ask__a_choice_not_on_the_list__asked_again(server: FakeServer) -> None:
+    out, asked = _ask("12", "x", "2", server.url, "")
+
+    assert out["saved"] and settings.endpoint() == settings.parse(server.url)
+    assert sum(p.startswith("Choose") for p in asked) == 3
+
+
+def test_ask__a_refused_key__asked_again_from_the_key(server: FakeServer) -> None:
+    server.key = "K"
+
+    out, asked = _ask("2", server.url, "WRONG", "y", "K")
+
+    assert out["saved"] and settings.tabpfn_key(server.url) == "K"
+    # After the failure, only the key is asked again, the URL kept.
+    assert [p for p in asked if p.startswith("The container's URL")] == [
+        "The container's URL (such as http://gpu-box:8080): "
+    ]
+
+
+def test_ask__a_url_not_valid__asked_again(server: FakeServer) -> None:
+    out, _ = _ask("2", "gpu-box", "", server.url, "")
+
+    assert out["saved"]
+
+
+def test_ask__the_api__sign_in_asked_before_saving(server: FakeServer) -> None:
+    configure.use_endpoint(settings.parse(server.url), check=False)
+
+    out, _ = _ask("1")  # the end of input at the sign-in question
+
+    assert out == {"saved": False, "text": "Nothing changed."}
+    assert settings.endpoint() == settings.parse(server.url)
+
+
+def test_ask__the_api__saved_and_signed_in() -> None:
+    out, _ = _ask("1", "")
+
+    assert out["saved"] and out["text"].endswith("Signed in.")
+
+
+def test_ask__ctrl_c__nothing_changed() -> None:
+    def interrupted(prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    out = configure.ask(
+        lambda: {}, read=interrupted, read_secret=interrupted, say=print
+    )
+
+    assert not out["saved"] and settings.endpoint() is None
+
+
+# --- elsewhere -----------------------------------------------------------------
+
+
+def test_mcp__configure_tabpfn__sets_and_checks_an_address_never_a_key(
+    server: FakeServer,
+) -> None:
+    out = mcp_server.configure_tabpfn.__wrapped__(url=server.url)
+
+    assert out["saved"] and settings.endpoint() == settings.parse(server.url)
+    assert "key" not in mcp_server.configure_tabpfn.__wrapped__.__annotations__
+
+
+def test_mcp__configure_tabpfn__api_and_show(server: FakeServer) -> None:
+    configure.use_endpoint(settings.parse(server.url), check=False)
+
+    assert mcp_server.configure_tabpfn.__wrapped__(platform="api")["saved"]
+    assert "Prior Labs" in mcp_server.configure_tabpfn.__wrapped__()["text"]
+
+
+def test_login__on_an_endpoint__nothing_to_sign_in_to() -> None:
+    settings.save(settings.parse("http://gpu:8080"))
+
+    out = login.login(open_browser=False, say=print)
+
+    assert out["already"] and "nothing to sign in to" in out["text"]
+
+
+def test_feedback__endpoint_keys_are_taken_out() -> None:
+    settings.save_key("https://a.example", "azure-key-0123456789")
+
+    assert "azure-key-0123456789" in feedback._secrets([])
