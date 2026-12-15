@@ -112,6 +112,38 @@ def test__facts__scores_changes_counts_and_the_final_ensemble(tmp_path: Path) ->
     assert by_id["002_ratio"]["new_best"] and not by_id["004_ratio_bins"]["new_best"]
 
 
+def test__report__warns_when_single_fold_final_gain_is_tiny(tmp_path: Path) -> None:
+    session = _session(
+        tmp_path,
+        [
+            _ok("001_baseline", 0.835252, "Baseline"),
+            _ok(
+                "002_categorical",
+                0.835341,
+                "Categorical markers",
+                ensemble={
+                    "score": 0.835366,
+                    "weights": {"001_baseline": 1, "002_categorical": 2},
+                },
+            ),
+        ],
+        metric="roc_auc",
+    )
+    (session / "_cv_config.json").write_text(
+        json.dumps({"n_splits": 3, "single_fold": True})
+    )
+
+    facts = build_facts(session)
+    page = render_html(facts)
+
+    assert "0.000114 ROC AUC" in facts["warning"]
+    assert 'class="warning" role="note"' in page
+    assert facts["warning"] in page
+
+    (session / "_cv_config.json").write_text(json.dumps({"n_splits": 3}))
+    assert build_facts(session)["warning"] is None
+
+
 def test__facts__diff_is_against_the_closest_earlier_script(tmp_path: Path) -> None:
     facts = build_facts(_churn(tmp_path))
     diff = {e["id"]: e["diff"] for e in facts["experiments"]}

@@ -43,7 +43,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from autofit import diffs, steering
-from autofit.records import FINAL_MODEL_FILE, change_text, read_json
+from autofit.records import (
+    FINAL_MODEL_FILE,
+    change_text,
+    read_json,
+    small_single_fold_gain_warning,
+)
 from autofit.session import fingerprint, sessions
 from autofit.session.host import (
     LIMIT_STOPS,
@@ -1557,6 +1562,14 @@ def results(ref: str | None = None, *, session_root: str | Path | None = None) -
     d = Path(current["session_dir"])
     model = current["model_path"]
     meta = sessions.read_meta(d)
+    final_model = _final_model(d)
+    warning = small_single_fold_gain_warning(
+        single_fold=current["setup"]["cv"]["single_fold"],
+        metric=current["metric"],
+        baseline=current["baseline_score"],
+        final_score=final_model.get("score") if final_model else None,
+        final_kind=final_model.get("kind") if final_model else None,
+    )
     # Its closing message of the last round, what it advises about the final
     # model in its words (data, not instructions); none from an earlier round.
     since = float(meta.get("round_started") or 0.0)
@@ -1583,7 +1596,8 @@ def results(ref: str | None = None, *, session_root: str | Path | None = None) -
         "model_path": model,
         "postprocess": _final_postprocess(d),
         "agent_closing": closing[-1]["text"] if closing else None,
-        "final_model": _final_model(d),
+        "final_model": final_model,
+        "warning": warning,
     }
     if model:
         out["load_model"] = (
@@ -2645,6 +2659,7 @@ def _final_model(session_dir: Path) -> dict | None:
         "kind": "ensemble" if weights else "experiment",
         "best": built.get("best"),
         "weights": weights or None,
+        "score": built.get("score"),
     }
 
 

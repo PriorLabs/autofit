@@ -1900,6 +1900,32 @@ def test__status_results_recap__the_best_change_as_the_report_writes_it(
         assert "ensemble_change" in out
 
 
+def test__results__warns_for_saved_small_single_fold_ensemble(tmp_path: Path) -> None:
+    d = _live_session(tmp_path, state="fitted", config={"single_fold": True})
+    session = d / "work" / "experiments_x"
+    session.mkdir()
+    (session / "_budget.json").write_text(json.dumps({"metric": "roc_auc"}))
+    (session / "_cv_config.json").write_text(
+        json.dumps({"n_splits": 3, "single_fold": True})
+    )
+    _log(session, "001_baseline", 0.835252)
+    _log(session, "002_categorical", 0.835341)
+    (session / "final_model.json").write_text(
+        json.dumps(
+            {
+                "best": "002_categorical",
+                "weights": {"001_baseline": 1, "002_categorical": 2},
+                "score": 0.835366,
+            }
+        )
+    )
+
+    out = control.results("ab12cd", session_root=tmp_path / "sessions")
+
+    assert out["final_model"]["kind"] == "ensemble"
+    assert "0.000114 ROC AUC" in out["warning"]
+
+
 def test__wait__three_more_experiments__returns_with_what_finished(
     tmp_path: Path,
 ) -> None:

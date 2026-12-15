@@ -50,6 +50,7 @@ h2{margin:0;font-weight:600;font-size:26px;line-height:1.25;letter-spacing:-.01e
 .bar i{position:absolute;left:0;top:0;bottom:0}
 .band .note{font-size:13px;color:#9c9cc3;max-width:860px}
 .band .note code{color:#f8f8f9}
+.band .warning{border-left:4px solid #ffd400;padding:10px 14px;background:rgba(255,212,0,.12);max-width:860px}
 section{padding:52px 0;border-bottom:1px solid #cfcfe3;display:flex;flex-direction:column;gap:20px}
 .row{display:flex;flex-wrap:wrap;gap:32px 48px}
 .grow{flex:999 1 520px;min-width:0}
@@ -519,8 +520,15 @@ def _band(facts: dict) -> str:
         else ""
     )
     return (
-        '<div class="band"><div class="cards">' + "".join(html) + "</div>"
-        f'<div class="note">{e(metric["name"])}, {e(metric["direction"])}. '
+        '<div class="band"><div class="cards">'
+        + "".join(html)
+        + "</div>"
+        + (
+            f'<div class="warning" role="note">{e(facts["warning"])}</div>'
+            if facts.get("warning")
+            else ""
+        )
+        + f'<div class="note">{e(metric["name"])}, {e(metric["direction"])}. '
         + (
             f"A custom metric: {e(metric['description'])} "
             if metric.get("description")

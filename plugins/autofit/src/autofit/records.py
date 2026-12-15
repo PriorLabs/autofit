@@ -11,6 +11,9 @@ import json
 from pathlib import Path
 
 LOWER_IS_BETTER = {"rmse", "mae", "log_loss"}
+# ROC AUC is bounded, so an absolute difference has a useful fixed scale.
+# Other metrics (notably error metrics) need their own scale-aware threshold.
+SMALL_SINGLE_FOLD_AUC_GAIN = 0.001
 # What the fit built as the final model, in the experiments folder.
 FINAL_MODEL_FILE = "final_model.json"
 
@@ -66,6 +69,36 @@ def greater_is_better(budget: dict, metric: str | None = None) -> bool:
 def better(a: float, b: float, greater: bool) -> bool:
     """Whether score `a` beats score `b` in the metric's direction."""
     return a > b if greater else a < b
+
+
+def small_single_fold_gain_warning(
+    *,
+    single_fold: bool,
+    metric: str,
+    baseline: float | None,
+    final_score: float | None,
+    final_kind: str | None,
+) -> str | None:
+    """Flag an unconfirmed, tiny gain in a saved single-fold ROC AUC ensemble.
+
+    This is advice, not a model-selection rule: the final model stays as built.
+    """
+    if not single_fold or metric not in {"roc_auc", "roc_auc_ovr"}:
+        return None
+    if not isinstance(baseline, (int, float)) or not isinstance(
+        final_score, (int, float)
+    ):
+        return None
+    if final_kind != "ensemble":
+        return None
+    gain = final_score - baseline
+    if not 0 < gain < SMALL_SINGLE_FOLD_AUC_GAIN:
+        return None
+    return (
+        f"Warning: the final ensemble gained only {gain:.6f} ROC AUC over the "
+        "baseline on one validation fold. This small gain is unconfirmed; "
+        "check another fold or a held-out set before treating it as reliable."
+    )
 
 
 def score_of(record: dict) -> float | None:

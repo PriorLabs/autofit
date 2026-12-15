@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from session_helpers import churn_csv, fake_env
 
-from autofit.session.cli import main
+from autofit.session.cli import _render, main
 
 
 @pytest.fixture
@@ -61,6 +61,19 @@ def test__main__stop_without_a_fit__exit_code_1_and_message(
 
     assert code == 1
     assert "autofit stop: no sessions under" in capsys.readouterr().err
+
+
+def test__render__results__shows_single_fold_warning() -> None:
+    out = {
+        "metric": "roc_auc",
+        "baseline_score": 0.835252,
+        "best": {"name": "categorical", "score": 0.835341},
+        "ensemble_score": 0.835366,
+        "experiments_done": 2,
+        "warning": "Warning: small single-fold gain is unconfirmed.",
+    }
+
+    assert out["warning"] in _render("results", out)
 
 
 def test__import__cli__loads_without_the_autofit_loop() -> None:

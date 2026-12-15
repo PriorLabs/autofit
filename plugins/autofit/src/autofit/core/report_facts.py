@@ -28,6 +28,7 @@ from autofit.records import (
     read_json,
     read_records,
     score_of,
+    small_single_fold_gain_warning,
 )
 
 _logger = logging.getLogger(__name__)
@@ -559,6 +560,13 @@ def build_facts(
         "baseline": ref(baseline_exp),
         "best": ref(best_exp),
         "final": final,
+        "warning": small_single_fold_gain_warning(
+            single_fold=bool(cv.get("single_fold")),
+            metric=metric_id,
+            baseline=baseline,
+            final_score=final["score"] if final else None,
+            final_kind=final["kind"] if final else None,
+        ),
         "experiments": experiments,
         "baseline_script": _baseline_script(records, session),
         "metric_source": _metric_source(budget, session),
