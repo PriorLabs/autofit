@@ -494,6 +494,28 @@ def test__experiment_model__member_kept_other_fit_alone(tmp_path: Path) -> None:
         af.experiment_model("003_other")
 
 
+def test__experiment_model__prediction_leaves_final_transformer_rng_unchanged(
+    tmp_path: Path,
+) -> None:
+    def jitter(X: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
+        return X + rng.normal(size=X.shape)
+
+    X = pd.DataFrame({"a": [0.0, 1.0] * 10})
+    y = X["a"].astype(int).rename("target")
+    af = Autofit(task="classification", shuffle=False)
+    af.session_dir_ = str(tmp_path)
+    X_fit, y_fit, _ = af._prepare_data(X, y)
+    noise = FunctionTransformer(jitter, kw_args={"rng": np.random.default_rng(42)})
+    tree = DecisionTreeClassifier(max_depth=1, random_state=0)
+    af.best_pipeline_ = Pipeline([("noise", noise), ("tree", tree)]).fit(X_fit, y_fit)
+    af.fitted_pipelines_ = {"002_noise": af.best_pipeline_}
+
+    member = af.experiment_model("002_noise")
+
+    assert member.best_pipeline_[-1] is af.best_pipeline_[-1]
+    np.testing.assert_array_equal(member.predict(X), af.predict(X))
+
+
 def test__predict__ensemble_member_crashes_on_unseen_test_rows__raises(
     tmp_path: Path,
 ) -> None:

@@ -990,8 +990,8 @@ class Autofit(BaseEstimator):
             X_prepared, y_prepared, _ = single._prepare_data(X, y)
             X_fit, y_fit = single._prepare_for_model(X_prepared, y_prepared)
             pipeline = single._retrain(loaded, X_fit, y_fit)
-        elif self.extra_tables_:
-            # Prediction replaces tables on nested transformers in place.
+        elif len(pipeline.steps) > 1:
+            # Prediction can advance a transformer's RNG or replace its tables.
             # Keep the fitted estimator and training tables shared.
             estimator = pipeline.steps[-1][1]
             pipeline = copy.deepcopy(
