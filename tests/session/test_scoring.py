@@ -1095,3 +1095,43 @@ def test__fit__test_set__kept_flagged_for_the_folds_and_in_status(
     assert json.loads(cv.read_text())["test_set"] is True
     status = control.status(session, session_root=tmp_path)
     assert status["setup"]["test_set"] == str(test)
+
+
+def test__score_csv__metric_weights_from_labeled_test_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    metric = tmp_path / "metric.py"
+    metric.write_text("""\
+import numpy as np
+
+NAME = "weighted_accuracy"
+GREATER_IS_BETTER = True
+DESCRIPTION = "Accuracy weighted by tenure."
+SAMPLE_WEIGHT_COLUMN = "tenure"
+
+
+def score(y_true, y_pred, y_proba, sample_weight=None):
+    return np.average(np.asarray(y_true) == y_pred, weights=sample_weight)
+""")
+    session = _fit_session(
+        tmp_path,
+        monkeypatch,
+        config={**CONFIG, "metric": None, "metric_file": str(metric)},
+    )
+    test, labeled = _blank_first_targets(
+        churn_csv(tmp_path / "test.csv", n=120), "churn", 3
+    )
+    rows = pd.read_csv(labeled)
+    pred = pd.read_csv(scoring.predict_csv(session, labeled)["predictions"])
+    expected = np.average(rows["churn"] == pred["prediction"], weights=rows["tenure"])
+
+    result = scoring.score_csv(session, test, experiments=["2"])
+
+    assert result["autofit"] == pytest.approx(expected)
+    assert result["tabpfn"] == pytest.approx(expected)
+    assert result["experiments"][0]["score"] == pytest.approx(expected)
+
+    rows.loc[0, "tenure"] = np.nan
+    rows.to_csv(test, index=False)
+    with pytest.raises(ValueError, match="tenure"):
+        scoring.score_csv(session, test)

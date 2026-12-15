@@ -2475,6 +2475,7 @@ def check_data(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
             y,
             config["task"],
             config.get("postprocess"),
+            X=X,
         )
 
 

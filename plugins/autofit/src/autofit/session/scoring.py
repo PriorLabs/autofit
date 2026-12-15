@@ -245,7 +245,7 @@ def score_csv(
     )
     baseline_key = experiment_dir_name(session, "baseline", succeeded=True)
     metric, custom_metric_path = session_metric(session)
-    fn, _ = _resolve_metric(metric, custom_metric_path)
+    fn, _ = _resolve_metric(metric, custom_metric_path, X=X)
     baseline, baseline_info = experiment_model(model, baseline_key, training)
     tabpfn = _score(baseline, fn, X, y, y_train)
     picked = []
