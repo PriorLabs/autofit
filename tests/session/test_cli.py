@@ -175,6 +175,7 @@ def test__render__score__rows_without_a_target_said_when_there_are_any(
     unlabeled: int, said: bool
 ) -> None:
     from autofit.session.cli import _render
+    from autofit.session.control import _score_text
 
     out = {
         "session_id": "ab",
@@ -185,9 +186,9 @@ def test__render__score__rows_without_a_target_said_when_there_are_any(
         "tabpfn": 0.8,
     }
 
-    text = _render("score", out)
+    text = _render("score", {**out, "text": _score_text(out, "test.csv")})
 
-    assert "roc_auc on 97 test rows" in text
+    assert "test.csv, 97 rows, roc_auc (higher is better)" in text
     assert ("Left out 3 rows without a target." in text) is said
     assert ("Left out" in text) is said
 
@@ -525,6 +526,29 @@ def test__table__start_predict_and_score__by_name_to_control(
         main(["start", "x.csv", "--target", "y", "--table-key", "customer_id"])
     assert main(["start", "x.csv", "--target", "y", *keys, *keys]) != 0
     assert "--table-key orders given more than once" in capsys.readouterr().err
+
+
+def test__experiment__predict_one_score_several__to_control(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+
+    def run(*args: object, **kwargs: object) -> dict:
+        seen.update(kwargs)
+        return {"session_id": "abc123", "text": "the table"}
+
+    monkeypatch.setattr(control, "predict", run)
+    monkeypatch.setattr(control, "score", run)
+
+    main(["predict", "-s", "abc123", "new.csv", "--experiment", "7"])
+    main(["score", "-s", "abc123", "t.csv", "--experiment", "7", "--experiment", "9"])
+
+    assert seen["experiment"] == "7" and seen["experiments"] == ["7", "9"]
+    assert capsys.readouterr().out.splitlines()[-1] == "the table"
+    assert main(["predict", "new.csv", "--experiment", "7", "--experiment", "9"]) != 0
+    assert "--experiment" in capsys.readouterr().err
 
 
 def test__single__on_and_off__to_control_ensemble_and_shown_in_status(
