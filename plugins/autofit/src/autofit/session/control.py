@@ -2160,15 +2160,22 @@ def _quote_line(quote: dict | None, n_folds: int, repeats: int) -> str:
     if fit_all >= budget:
         on = " on all folds" if several else ""
         return line + f" A budget of {budget} fits{on}."
-    advised = " One fold is advised." if quote["one_fold_advised"] else ""
     if fit_one == 0:
-        return line + " Not one experiment fits until the limit resets." + advised
+        line += " The next experiment can run once the limit resets."
+        if quote["one_fold_advised"]:
+            line += (
+                f" One fold is recommended: a budget of {budget} fits in the whole "
+                "limit on one fold."
+            )
+        return line
     if not several:
-        return line + f" Only about {fit_all} of the {budget} experiments fit."
-    return (
-        line + f" A budget of {budget} does not fit on all folds: about {fit_all} of "
-        f"the experiments fit on all folds, about {fit_one} on one fold." + advised
-    )
+        return line + f" About {fit_all} of the {budget} experiments fit today."
+    if quote["one_fold_advised"]:
+        line += f" One fold is recommended: about {_count(fit_one, 'experiment')}"
+        line += " fit in what is left"
+        line += f", {fit_all} on all folds." if fit_all else "."
+        return line
+    return line + f" About {fit_all} experiments fit on all folds, {fit_one} on one."
 
 
 def _tokens_left_clause(fit: dict) -> str:

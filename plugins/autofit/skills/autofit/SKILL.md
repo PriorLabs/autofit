@@ -542,13 +542,20 @@ and say why in its description:
   what the TabPFN API takes, below). This holds also without a token limit.
 
 When the account has a limit, put the quotes in the options' descriptions, with
-how many experiments fit: "8 folds, once: about 120,000 TabPFN tokens per
-experiment; about 12 fit in the 1,500,000 left today", "One fold only: about
-15,000 per experiment; the whole budget fits". When not one experiment fits even
-on one fold (`one_fold.experiments_that_fit` 0), say in the question text that
-the API refuses the baseline until the limit resets, and when. Without a limit
-(`tokens_left` null), or when `tabpfn` is null, say nothing about tokens and go
-by the table's size alone.
+how many experiments fit. Word it as a recommendation: say what the recommended
+option gives, and for each other option only what it takes and what it gives.
+Leave out what the API would do or refuse ("not even the baseline", "the API
+would refuse"): an option whose experiment takes more than the whole limit says
+just that. For example: "One fold only (Recommended): about 15,000 TabPFN
+tokens per experiment, so the whole budget fits in the 1,500,000 left today",
+"8 folds, once: about 120,000 per experiment, about 12 experiments today;
+steadier scores", "8 folds, once: about 6,000,000 per experiment, more than the
+5,000,000 a day the account has; steadier scores". In the question text, at
+most what the account has left and when it `resets`. When not one experiment fits even on
+one fold (`one_fold.experiments_that_fit` 0), say in the question text that the
+run can start once the limit resets, and when. Without a limit (`tokens_left`
+null), or when `tabpfn` is null, say nothing about tokens and go by the table's
+size alone.
 
 When you take the defaults, quote all the same, and take one fold when it is
 advised; the summary says why.

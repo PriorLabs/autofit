@@ -2493,8 +2493,8 @@ def test__quote_tokens__repeats__the_folds_again(
             _LEFT,
             20,
             True,
-            "A budget of 20 does not fit on all folds: about 12 of the experiments "
-            "fit on all folds, about 100 on one fold. One fold is advised.",
+            "One fold is recommended: about 100 experiments fit in what is left, "
+            "12 on all folds.",
         ),
         (8, _LEFT, 10, False, "A budget of 10 fits on all folds."),
         (  # nothing left now, and the budget fits not even the whole limit
@@ -2502,14 +2502,15 @@ def test__quote_tokens__repeats__the_folds_again(
             TokensLeft(500, "monthly", "2026-12-01 00:00:00 UTC", 100_000),
             20,
             True,
-            "Not one experiment fits until the limit resets. One fold is advised.",
+            "The next experiment can run once the limit resets. One fold is "
+            "recommended: a budget of 20 fits in the whole limit on one fold.",
         ),
         (  # nothing left now, but the whole limit holds the budget
             8,
             TokensLeft(500, "daily", "2026-11-28 00:00:00 UTC", 200_000),
             20,
             False,
-            "Not one experiment fits until the limit resets.",
+            "The next experiment can run once the limit resets.",
         ),
         (8, TokensLeft(None, None, None), 20, False, "the account has no token limit."),
         (  # a time holdout: one fold already, and the budget does not fit
@@ -2517,7 +2518,7 @@ def test__quote_tokens__repeats__the_folds_again(
             TokensLeft(3_000, "daily", "2026-11-28 00:00:00 UTC", 200_000),
             20,
             False,
-            "Only about 3 of the 20 experiments fit.",
+            "About 3 of the 20 experiments fit today.",
         ),
     ],
 )

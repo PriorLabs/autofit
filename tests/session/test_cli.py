@@ -585,4 +585,4 @@ def test__main__quote__the_tables_tokens_on_all_folds_and_on_one(
 
     assert "16 rows, 1 column, 8 folds, 2 times." in out
     assert "about 32,000 TabPFN tokens on 8 folds, 2 times, about 2,000 on one" in out
-    assert "A budget of 20 does not fit on all folds: about 1 of the" in out
+    assert "One fold is recommended: about 25 experiments fit in what is" in out
