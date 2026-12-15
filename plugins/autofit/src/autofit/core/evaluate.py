@@ -883,6 +883,43 @@ def fit_workers(n_cells: int) -> int:
     return max(1, min(cap, _CELLS_PER_WORKER // max(n_cells, 1)))
 
 
+# An experiment peaks at about this many times the table's size in memory for
+# each fold in flight (`fit_workers`): the table, the fold's slices and
+# transformed copies, and the upload's frame and parquet.
+_PEAK_TABLE_COPIES = 13
+
+
+class TableTooLarge(MemoryError):
+    """A table whose experiments would need more memory than the machine has."""
+
+
+def _check_memory(X: pd.DataFrame, n_folds: int) -> None:
+    """Raise `TableTooLarge` if an experiment on `X` would not fit in memory.
+
+    Measured in bytes, so long text counts whatever the number of cells, for
+    each of the `n_folds` folds that run at once. Compared with the machine's physical
+    memory, not what is free now, so it refuses only a table that cannot fit;
+    skipped where the size is unknown.
+    """
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        return
+    size = int(X.memory_usage(deep=True).sum())
+    in_flight = max(1, min(fit_workers(X.size), n_folds))
+    need = _PEAK_TABLE_COPIES * in_flight * size
+    if need > total:
+        fewer = "rows or columns"
+        if in_flight > 1:  # fewer folds hold fewer at once
+            fewer = f"folds (it runs {in_flight} at once), rows or columns"
+        raise TableTooLarge(
+            f"an experiment on this table ({len(X):,} rows, {X.shape[1]:,} "
+            f"columns, {size / 1e9:.1f} GB in memory) needs "
+            f"about {need / 1e9:.0f} GB of memory, more than this machine's "
+            f"{total / 1e9:.0f} GB. Start again with fewer {fewer}."
+        )
+
+
 # Kept free of the agent's command limit for the upload before a server job and
 # for scoring after it, so the experiment still returns a record.
 _COMMAND_MARGIN_S = 300
@@ -1406,6 +1443,7 @@ def evaluate(
             for fold_idx, (train_idx, val_idx) in enumerate(splits):
                 folds.append((repeat_idx, fold_idx, len(splits), train_idx, val_idx))
 
+        _check_memory(X, len(folds))  # before any fold is transformed
         # With a fixed test set, each fold's steps also see its validation rows,
         # without the target (`unlabeled_rows`), as the final model sees the test
         # set: the score shows what statistics from those rows add.

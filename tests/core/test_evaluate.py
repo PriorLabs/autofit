@@ -810,6 +810,37 @@ def test__fit_workers__table_size__fewer_at_once_as_it_grows(
     assert fit_workers(n_cells) == expected
 
 
+@pytest.mark.parametrize(
+    ("X", "n_folds", "memory_gb", "refused"),
+    [
+        # 1M cells, 8 folds at once: 8 MB a fold, about 0.8 GB
+        (pd.DataFrame(np.zeros((100_000, 10))), 8, 1.0, False),
+        # 40M cells, one fold at a time: 0.32 GB, about 4.2 GB
+        (pd.DataFrame(np.zeros((1_000_000, 40))), 8, 5.0, False),
+        (pd.DataFrame(np.zeros((1_000_000, 40))), 8, 4.0, True),
+        # 100k cells of long text, 8 folds at once: 1 GB, about 104 GB
+        (pd.DataFrame({"text": ["x" * 10_000] * 100_000}), 8, 64.0, True),
+        # the same with one fold: only one in flight, about 13 GB
+        (pd.DataFrame({"text": ["x" * 10_000] * 100_000}), 1, 64.0, False),
+    ],
+)
+def test__check_memory__table__refused_past_the_machines_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    X: pd.DataFrame,
+    n_folds: int,
+    memory_gb: float,
+    refused: bool,
+) -> None:
+    sizes = {"SC_PAGE_SIZE": 1000, "SC_PHYS_PAGES": int(memory_gb * 1e6)}
+    monkeypatch.setattr(evaluate_mod.os, "sysconf", sizes.__getitem__)
+
+    if refused:
+        with pytest.raises(evaluate_mod.TableTooLarge, match="Start again with fewer"):
+            evaluate_mod._check_memory(X, n_folds)
+    else:
+        evaluate_mod._check_memory(X, n_folds)
+
+
 def _server_cv_on(monkeypatch: pytest.MonkeyPatch, outcome: Exception) -> None:
     """Server CV taken for the stub model, with its one job ending in `outcome`."""
     monkeypatch.setattr(
@@ -989,17 +1020,13 @@ def _fake_tabpfn_api(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         return _store_means(*self.fake_train_, X)
 
     def cross_val_predict_splits(
-        self: TabPFNRegressor,
-        splits: list,
-        *,
-        categorical_features_indices: list,
-        output_type: str,
+        self: TabPFNRegressor, splits: Any, *, output_type: str
     ) -> list[np.ndarray]:
-        for (x_train, _, _), categorical in zip(
-            splits, categorical_features_indices, strict=True
-        ):
-            record(self, x_train, categorical)
-        return [_store_means(*split) for split in splits]
+        outputs = []
+        for x_train, y_train, x_test, arguments in splits:
+            record(self, x_train, arguments["categorical_features_indices"])
+            outputs.append(_store_means(x_train, y_train, x_test))
+        return outputs
 
     monkeypatch.setattr(TabPFNRegressor, "fit", fit)
     monkeypatch.setattr(TabPFNRegressor, "predict", predict)
@@ -1212,14 +1239,10 @@ def _fake_output_type_api(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, st
         return np.zeros(len(X))
 
     def cross_val_predict_splits(
-        self: TabPFNRegressor,
-        splits: list,
-        *,
-        categorical_features_indices: list,
-        output_type: str,
+        self: TabPFNRegressor, splits: Any, *, output_type: str
     ) -> list[np.ndarray]:
         seen.append(("server", output_type))
-        return [np.zeros(len(x_val)) for _, _, x_val in splits]
+        return [np.zeros(len(x_val)) for _, _, x_val, _ in splits]
 
     monkeypatch.setattr(TabPFNRegressor, "fit", fit)
     monkeypatch.setattr(TabPFNRegressor, "predict", predict)
@@ -1392,14 +1415,13 @@ def _fake_weighted_api(monkeypatch: pytest.MonkeyPatch) -> list[np.ndarray]:
         assert list(X.columns) == ["a"]
         return _weighted_proba(X, self.weights_)
 
-    def splits(
-        self: Any, splits: list[Any], *, sample_weight: list[Any], **kwargs: object
-    ) -> list[np.ndarray]:
-        sent.extend(np.asarray(w) for w in sample_weight)
-        return [
-            _weighted_proba(x_test, np.asarray(w))
-            for (_, _, x_test), w in zip(splits, sample_weight, strict=True)
-        ]
+    def splits(self: Any, splits: Any, **kwargs: object) -> list[np.ndarray]:
+        outputs = []
+        for _, _, x_test, arguments in splits:
+            weights = np.asarray(arguments["sample_weight"])
+            sent.append(weights)
+            outputs.append(_weighted_proba(x_test, weights))
+        return outputs
 
     monkeypatch.setattr(models, "_authorize", lambda: None)
     monkeypatch.setattr(TabPFNClassifier, "fit", fit)
