@@ -267,16 +267,23 @@ def _run(args: argparse.Namespace) -> dict | list:
     if args.command == "results":
         return control.results(args.session, session_root=root)
     if args.command == "predict":
+        if args.experiment and len(args.experiment) > 1:
+            raise ValueError("predict accepts only one --experiment")
         return control.predict(
             args.session,
             args.data,
             output=args.output,
             tables=_tables(args.table),
+            experiment=args.experiment[0] if args.experiment else None,
             session_root=root,
         )
     if args.command == "score":
         return control.score(
-            args.session, args.test, tables=_tables(args.table), session_root=root
+            args.session,
+            args.test,
+            tables=_tables(args.table),
+            experiments=args.experiment,
+            session_root=root,
         )
     if args.command == "base":
         return control.base(args.session, args.experiment, session_root=root)
@@ -406,17 +413,6 @@ def _render(command: str, out: dict | list) -> str:
             lines.append(change["diff"] or "no change to the script")
             if change.get("more"):
                 lines.append("(more changes not shown)")
-    elif command == "score":
-        lines.append(
-            f"{out['metric']} on {out['rows']} test rows: Autofit "
-            f"{_fmt(out['autofit'])}, TabPFN {_fmt(out['tabpfn'])}."
-        )
-        if out.get("unlabeled_rows"):
-            lines.append(f"Left out {out['unlabeled_rows']} rows without a target.")
-        if out.get("dropped_columns"):
-            lines.append(
-                f"Ignored columns the model never saw: {out['dropped_columns']}"
-            )
     elif command == "results":
         best = out.get("best") or {}
         lines.append(
@@ -966,6 +962,12 @@ def _parser() -> argparse.ArgumentParser:
     predicted.add_argument(
         "-o", "--output", help="where to write (default: <data>.predictions.csv)"
     )
+    predicted.add_argument(
+        "--experiment",
+        action="append",
+        help="predict with this experiment's model (its number or name), not the "
+        "final model's",
+    )
     _add_tables(
         predicted,
         "a new version of a lookup table the session started with; give every one, "
@@ -973,6 +975,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     scored = add("score", "the metric on a labeled test set: Autofit and TabPFN")
     scored.add_argument("test", help="a CSV with the target column, unseen by the loop")
+    scored.add_argument(
+        "--experiment",
+        action="append",
+        help="score this experiment's model too (its number or name; repeatable)",
+    )
     _add_tables(
         scored,
         "a new version of a lookup table the session started with; give every one, "

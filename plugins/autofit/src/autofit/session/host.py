@@ -59,7 +59,13 @@ from typing import IO, TYPE_CHECKING, Any
 import cloudpickle
 
 from autofit import hooks, steering
-from autofit.records import FINAL_MODEL_FILE, read_budget, read_json, read_jsonl
+from autofit.records import (
+    FINAL_MODEL_FILE,
+    experiment_dir_name,
+    read_budget,
+    read_json,
+    read_jsonl,
+)
 from autofit.session import fingerprint, sessions
 from autofit.session.progress import (
     AutofitProgress,
@@ -86,8 +92,6 @@ PROTOCOL_VERSION = 10
 # States in which the host is working (it does not exit while in one).
 _WORKING = ("fitting",)
 _WATCH_INTERVAL_S = 0.5
-# An experiment the ensemble can use has out-of-fold predictions on disk.
-_OOF_FILES = ("oof_probas.npy", "oof_preds.npy")
 
 # How long a host started with --resume waits for an exiting host's lock.
 _LOCK_WAIT_S = 30.0
@@ -1860,45 +1864,14 @@ class Host:
                 hooks.send_command({"type": "steer", "text": prompt})
 
     def _experiment_dir(self, ref: object, *, scored: bool = False) -> str:
-        """The directory name of an experiment that ran, by number, name or dir.
-
-        Only an experiment with a record counts: one the user skipped, or one the
-        agent wrote and never ran, has a directory but no result. A name can
-        belong to a failed attempt and a later success; the success wins. With
-        `scored`, only an experiment with out-of-fold predictions (one the
-        ensemble can use) is accepted.
-        """
+        """The folder name of an experiment that ran (`experiment_dir_name`)."""
         session = find_session_dir(self.work_dir) if self.work_dir.exists() else None
         if session is None:
             raise CommandError("the session has no experiments yet")
-        text = str(ref).strip()
-        status = {Path(r["dir"]).name: r.get("status") for r in read_records(session)}
-        matches = []
-        for name in sorted(p.name for p in session.iterdir() if p.is_dir()):
-            number, _, rest = name.partition("_")
-            if text in (name, rest) or (
-                text.isdigit() and number.isdigit() and int(text) == int(number)
-            ):
-                matches.append(name)
-        ran = [m for m in matches if m in status]
-        if not ran and matches:
-            raise CommandError(
-                f"experiment {text!r} never ran (skipped, or not run yet): only "
-                "experiments with a result can be used"
-            )
-        if not ran:
-            raise CommandError(f"no experiment {text!r} in this session")
-        if scored:
-            usable = [
-                m for m in ran if any((session / m / f).exists() for f in _OOF_FILES)
-            ]
-            if not usable:
-                raise CommandError(
-                    f"experiment {text!r} has no scored predictions to ensemble"
-                )
-            return usable[-1]
-        succeeded = [m for m in ran if status[m] == "success"]
-        return (succeeded or ran)[-1]
+        try:
+            return experiment_dir_name(session, ref, scored=scored)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
 
     @command("base", states={"fitting", "fitted", "interrupted"})
     def _base(self, cmd: dict) -> None:

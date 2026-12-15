@@ -1220,7 +1220,13 @@ numbers from it as they are.
 - When the user has a labeled test set and asks for it: `score_session` gives the
   session's metric on it for the final model and for plain TabPFN. Report both
   numbers, again without judging them. When `unlabeled_rows` is above 0, say
-  that many rows had no target and were left out of both scores.
+  how many rows had no target and were left out of all scores.
+- To compare specific experiments with the final model and plain TabPFN on
+  the same rows, pass their numbers or names in `experiments` to `score_session`.
+  Show the table in `text` without judging the numbers. Pass `experiment` to
+  `predict` to write one experiment's predictions to a separate file. Tell the
+  user that each call for an experiment outside the final model takes one
+  TabPFN fit on all training rows and uses TabPFN tokens.
 - With lookup tables, both use the tables the session was fit with, unless you
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new
@@ -1246,8 +1252,8 @@ numbers from it as they are.
 | `stop_session` | `autofit stop -s ID` |
 | `continue_session` | `autofit continue -s ID -n 5 --note "..."` |
 | `session_results` | `autofit results -s ID` |
-| `predict` | `autofit predict -s ID new.csv [-o out.csv] [--table NAME=PATH]...` |
-| `score_session` | `autofit score -s ID test.csv [--table NAME=PATH]...` |
+| `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
+| `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
 | `list_sessions` | `autofit sessions [--data data.csv] [--archived]` |
 | `name_session` | `autofit name -s ID "first try"` |

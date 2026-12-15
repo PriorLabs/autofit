@@ -13,6 +13,8 @@ from pathlib import Path
 LOWER_IS_BETTER = {"rmse", "mae", "log_loss"}
 # What the fit built as the final model, in the experiments folder.
 FINAL_MODEL_FILE = "final_model.json"
+# An experiment's out-of-fold predictions: probabilities, or regression values.
+OOF_FILES = ("oof_probas.npy", "oof_preds.npy")
 
 
 def read_jsonl(path: str | Path) -> list[dict]:
@@ -49,6 +51,69 @@ def read_records(session_dir: str | Path) -> list[dict]:
         for r in read_jsonl(Path(session_dir) / "experiments.jsonl")
         if isinstance(r, dict)
     ]
+
+
+def experiment_dir_name(
+    session_dir: str | Path,
+    ref: object,
+    *,
+    scored: bool = False,
+    succeeded: bool = False,
+) -> str:
+    """The folder name of an experiment that ran, by number, name or folder name.
+
+    Match a folder or number first, then the recorded name, then the folder
+    suffix. Prefer a success when attempts share a name.
+    `succeeded` requires a successful run. `scored` requires out-of-fold
+    predictions for the ensemble.
+    """
+    session = Path(session_dir)
+    text = str(ref).strip()
+    if not text:
+        raise ValueError("give an experiment number or name")
+    records = {Path(r["dir"]).name: r for r in read_records(session) if r.get("dir")}
+    identifiers = []
+    named = []
+    suffixes = []
+    for name in sorted(p.name for p in session.iterdir() if p.is_dir()):
+        number, _, rest = name.partition("_")
+        if text == name or (
+            text.isdecimal() and number.isdecimal() and int(text) == int(number)
+        ):
+            identifiers.append(name)
+        elif text == records.get(name, {}).get("name"):
+            named.append(name)
+        elif text == rest:
+            suffixes.append(name)
+    matches = identifiers or named or suffixes
+    ran = [m for m in matches if m in records]
+    if not ran and matches:
+        raise ValueError(
+            f"experiment {text!r} never ran (skipped, or not run yet): only "
+            "experiments with a result can be used"
+        )
+    if not ran:
+        raise ValueError(f"no experiment {text!r} in this session")
+    if scored:
+        usable = [m for m in ran if any((session / m / f).exists() for f in OOF_FILES)]
+        if not usable:
+            raise ValueError(
+                f"experiment {text!r} has no scored predictions to ensemble"
+            )
+        ran = usable
+    else:
+        successful = [m for m in ran if records[m].get("status") == "success"]
+        if successful:
+            ran = successful
+    key = ran[-1]
+    status = records[key].get("status")
+    if succeeded and status != "success":
+        raise ValueError(
+            f"experiment {key} did not succeed ({status}): it has no model"
+        )
+    if len(ran) > 1 and (scored or status == "success"):
+        raise ValueError(f"experiment {text!r} is ambiguous, use its folder name")
+    return key
 
 
 def read_budget(session_dir: str | Path) -> dict:
