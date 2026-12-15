@@ -408,6 +408,12 @@ the rows the folds predicted, then on the ensemble and on a test set):
   (`np.unique(y_train)`); regression: `None`.
 - `y_train`: the whole training target: the class order, or a scale for the
   error.
+- For a weighted metric, set `SAMPLE_WEIGHT_COLUMN = "exposure"` in the file
+  (use the actual column name) and add `sample_weight=None` to `score`.
+  It gets a NumPy array of weights from the main table in the same order as
+  `y_true`. For example, use `np.average(errors, weights=sample_weight)`.
+  The column must be present in training and labeled test data. This setting
+  leaves the column available as a feature and does not change training weights.
 
 For a regression metric built on absolute errors (MAE-like, such as a fixed cost
 per unit of error), add `OUTPUT_TYPE = "median"`: the median minimizes an
@@ -458,7 +464,7 @@ dedup copy when you wrote one), with the task you will start with, and with the
 built-in step as a last argument when the user picked one (`threshold`):
 
 ```bash
-autofit-python -c 'import sys, pandas as pd; from autofit.core.evaluate import load_custom_metric, check_custom_metric; m = load_custom_metric(sys.argv[1]); print(check_custom_metric(m, pd.read_csv(sys.argv[2])[sys.argv[3]], sys.argv[4], *sys.argv[5:]))' churn_metric.py churn.csv churn classification
+autofit-python -c 'import sys, pandas as pd; from autofit.core.evaluate import load_custom_metric, check_custom_metric; m = load_custom_metric(sys.argv[1]); X = pd.read_csv(sys.argv[2]); y = X.pop(sys.argv[3]); print(check_custom_metric(m, y, sys.argv[4], *sys.argv[5:], X=X))' churn_metric.py churn.csv churn classification
 ```
 
 It prints two scores: perfect predictions, then a constant guess (the class

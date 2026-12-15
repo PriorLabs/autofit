@@ -770,7 +770,8 @@ def _parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="a custom metric instead of --metric: a .py file with NAME, "
         "GREATER_IS_BETTER, DESCRIPTION and score(y_true, y_pred, y_proba, "
-        "y_train=None); the session scores with a copy of it",
+        "y_train=None). Set SAMPLE_WEIGHT_COLUMN to pass that column to score "
+        "as sample_weight. The session scores with a copy of the file",
     )
     start.add_argument(
         "--postprocess",

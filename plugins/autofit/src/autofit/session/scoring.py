@@ -212,7 +212,7 @@ def score_csv(
     features = {MAIN_TABLE: X, **new_tables} if new_tables else X
     baseline = _baseline_model(model, X_train, y_train)
     metric, custom_metric_path = session_metric(model.session_dir_)
-    fn, _ = _resolve_metric(metric, custom_metric_path)
+    fn, _ = _resolve_metric(metric, custom_metric_path, X=X)
     return {
         "metric": metric,
         "rows": len(y),

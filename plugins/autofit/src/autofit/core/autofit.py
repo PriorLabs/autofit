@@ -241,7 +241,9 @@ class Autofit(BaseEstimator):
             scores are better (default).
         metric_file: Path of a metric file, a custom metric as Python source:
             `NAME`, `GREATER_IS_BETTER`, `DESCRIPTION` (one line on what it
-            measures) and `score(y_true, y_pred, y_proba, y_train=None)`. The
+            measures) and `score(y_true, y_pred, y_proba, y_train=None)`. Set
+            `SAMPLE_WEIGHT_COLUMN` in the file to pass that column of the main
+            table to `score` as the keyword argument `sample_weight`. The
             session keeps a copy and scores every experiment with it. `metric`
             is then None or the file's `NAME`. A custom metric (a file or a
             callable) must score perfect predictions better than a constant one
@@ -664,7 +666,7 @@ class Autofit(BaseEstimator):
                 wdir = Path(tempfile.mkdtemp(prefix="autofit_"))
             self.working_dir_ = str(wdir)
 
-            self.metric_, custom_metric_info = self._resolve_metric_config(y)
+            self.metric_, custom_metric_info = self._resolve_metric_config(y, X=X)
             if self.metric_ in REGRESSION_OUTPUT_TYPE and self.task != "regression":
                 raise ValueError(
                     f"metric {self.metric_!r} scores the target as a regression: "
@@ -988,7 +990,9 @@ class Autofit(BaseEstimator):
     # Metric helpers
     # ------------------------------------------------------------------
 
-    def _resolve_metric_config(self, y: Target) -> tuple[str, dict | None]:
+    def _resolve_metric_config(
+        self, y: Target, *, X: pd.DataFrame | None = None
+    ) -> tuple[str, dict | None]:
         """The metric's name and, for a custom one, its name, direction and description.
 
         A custom metric is checked on the training target first
@@ -1016,7 +1020,7 @@ class Autofit(BaseEstimator):
                     n_classes = pd.Series(y_vals).nunique(dropna=True)
                     metric = "roc_auc" if n_classes == 2 else "log_loss"
             return metric, None
-        check_custom_metric(custom, y, self.task, self.postprocess)
+        check_custom_metric(custom, y, self.task, self.postprocess, X=X)
         return custom.name, {
             "name": custom.name,
             "greater_is_better": custom.greater_is_better,
