@@ -551,29 +551,35 @@ class Host:
         self.emit("question", text=text)
         self.emit("control", **control, state=self.state)
 
-    def _cv_folds(self) -> tuple[int, int]:
-        """The session's folds: one in how many rows is held out, and how many folds."""
+    def _held_out(self) -> list[int]:
+        """The rows each fold of an experiment predicts, every repeat's included."""
+        from autofit.core.usage import kfold_held_out
+
         profile = self.profile or {}
+        rows = int(profile.get("rows") or 0)
         single = bool(self.config.get("single_fold"))
         if profile.get("folds"):  # predefined folds run once
-            return int(profile["folds"]), 1 if single else int(profile["folds"])
+            # Sessions from before `fold_rows` was kept: about equal folds.
+            sizes = profile.get("fold_rows") or kfold_held_out(
+                rows, int(profile["folds"])
+            )
+            return list(sizes[:1] if single else sizes)
         n_splits = int(self.config.get("n_splits") or 8)
         repeats = self.config.get("n_repeats") or 1
         if repeats == "auto":
             repeats = profile.get("n_repeats") or 1
-        return n_splits, 1 if single else n_splits * int(repeats)
+        sizes = kfold_held_out(rows, n_splits)
+        return sizes[:1] if single else sizes * int(repeats)
 
     def _experiment_tokens(self) -> int | None:
         """The TabPFN tokens an experiment takes, as the API quotes it; None unknown."""
         if self._tokens_per_experiment is None and self.profile:
             from autofit.core.usage import experiment_tokens
 
-            n_splits, n_folds = self._cv_folds()
             self._tokens_per_experiment = experiment_tokens(
                 int(self.profile.get("rows") or 0),
                 int(self.profile.get("features") or 0),
-                n_splits,
-                n_folds,
+                self._held_out(),
             )
         return self._tokens_per_experiment
 
@@ -582,27 +588,12 @@ class Host:
 
         None when the API cannot tell either, or the account has no limit.
         """
-        from concurrent.futures import ThreadPoolExecutor
+        from autofit.core.usage import budget_fit, with_tokens_left
 
-        from autofit.core.usage import tokens_left
-
-        # Two questions to the API at once: each may take up to its timeout.
-        with ThreadPoolExecutor(2, thread_name_prefix="tabpfn-usage") as pool:
-            asked_left = pool.submit(tokens_left)
-            per = self._experiment_tokens()
-            left = asked_left.result()
+        per, left = with_tokens_left(self._experiment_tokens)
         self._keep_tabpfn_left(left)
-        if per is None or left is None or left.left is None:
-            return None
-        return {
-            "budget": experiments,
-            "tokens_per_experiment": per,
-            "tokens_for_budget": per * experiments,
-            "tokens_left": left.left,
-            "period": left.period,
-            "resets": left.resets,
-            "experiments_that_fit": left.left // per,
-        }
+        fit = budget_fit(per, left, experiments)
+        return fit if fit and fit["tokens_left"] is not None else None
 
     def _ask_accounts(self) -> None:
         """Who pays for the agent's Claude use, and the TabPFN tokens left."""
@@ -2343,8 +2334,8 @@ def data_profile(X: pd.DataFrame, y: pd.Series, task: str) -> dict:
         "folds": None,
     }
     if folds:
-        values = pd.to_numeric(X[folds[0]], errors="coerce")
-        out["folds"] = int(values[values >= 0].nunique())
+        out["fold_rows"] = fold_rows(X[folds[0]])
+        out["folds"] = len(out["fold_rows"])
     if task == "classification":
         shares = y.value_counts(normalize=True, dropna=True)
         out["classes"] = int(len(shares))
@@ -2434,10 +2425,40 @@ def _earlier_note(scripts: dict) -> str:
     )
 
 
-def check_data(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
-    """Data a fit cannot run on, refused before it starts."""
+def fold_rows(column: pd.Series) -> list[int]:
+    """The rows each predefined fold validates on, in the order they run.
+
+    One per non-negative value of the `fold` column, lowest first (the one a
+    single fold keeps); negative rows only ever train.
+    """
     import pandas as pd
 
+    values = pd.to_numeric(column, errors="coerce")
+    counts = values[values >= 0].astype(int).value_counts().sort_index()
+    return [int(n) for n in counts]
+
+
+def check_fold_column(column: pd.Series) -> None:
+    """Refuse a `fold` column that leaves no fold with rows to train on.
+
+    One fold is a holdout (the latest rows of a time order) and needs rows
+    that train: a negative value.
+    """
+    import pandas as pd
+
+    n_folds = len(fold_rows(column))
+    if n_folds < 1 or (
+        n_folds == 1 and not (pd.to_numeric(column, errors="coerce") < 0).any()
+    ):
+        raise ValueError(
+            f"the {column.name!r} column validates on no fold with rows left to "
+            "train on: give at least 2 folds, or 1 fold and the training rows "
+            "a negative value"
+        )
+
+
+def check_data(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
+    """Data a fit cannot run on, refused before it starts."""
     folds = [c for c in X.columns if str(c).lower() == "fold"]
     if folds:
         # Predefined folds (Autofit's reserved `fold` column) replace n_splits:
@@ -2450,14 +2471,7 @@ def check_data(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
                 f"the {folds[0]!r} column sets the folds, and Autofit runs them "
                 "once: leave out cv_repeats (n_repeats)"
             )
-        values = pd.to_numeric(X[folds[0]], errors="coerce")
-        n_folds = values[values >= 0].nunique()
-        if n_folds < 1 or (n_folds == 1 and not (values < 0).any()):
-            raise ValueError(
-                f"the {folds[0]!r} column validates on no fold with rows left to "
-                "train on: give at least 2 folds, or 1 fold and the training rows "
-                "a negative value"
-            )
+        check_fold_column(X[folds[0]])
     elif not config.get("single_fold") and len(X) < 2 * (
         n_splits := int(config.get("n_splits") or 8)
     ):

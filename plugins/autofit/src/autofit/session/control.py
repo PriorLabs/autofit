@@ -489,12 +489,10 @@ def _claude_line(account: str | None, model: str | None) -> str | None:
 def _tabpfn_line(tabpfn: dict) -> str:
     """What the budget takes of the TabPFN tokens left, and a budget that fits."""
     budget = int(tabpfn["budget"])
-    resets = f", resets {tabpfn['resets']}" if tabpfn.get("resets") else ""
     line = (
         f"TabPFN: an experiment takes about {tabpfn['tokens_per_experiment']:,} "
-        f"tokens, the budget of {budget} about {tabpfn['tokens_for_budget']:,}; the "
-        f"account has {tabpfn['tokens_left']:,} left of its {tabpfn['period']} "
-        f"limit{resets}."
+        f"tokens, the budget of {budget} about {tabpfn['tokens_for_budget']:,}; "
+        f"{_tokens_left_clause(tabpfn)}."
     )
     fit = int(tabpfn["experiments_that_fit"])
     if fit >= budget:
@@ -2056,6 +2054,132 @@ def check_setup(
         left = asked.result() if accepted is not False else None
         out["tabpfn_tokens_left"] = asdict(left) if left else None
     return out
+
+
+def quote_tokens(
+    data: str | Path,
+    *,
+    target: str,
+    drop_columns: list[str] | None = None,
+    cv_folds: int | None = None,
+    cv_repeats: int | str | None = None,
+    budget: int = 20,
+) -> dict:
+    """The TabPFN tokens of one experiment on this CSV, on all folds and on one.
+
+    For the scoring question, before the session starts. The data is counted
+    and checked as `start` does: rows, and columns without the target, a `fold`
+    column and `drop_columns`. A `fold` column's folds, by their own rows,
+    replace `cv_folds` (8) and take no `cv_repeats` (a number or "auto").
+    `tabpfn` is `usage.fold_quote`'s answer for `budget` experiments, or None
+    when the API cannot tell. Lookup tables are left out: the columns they add
+    take a little more.
+    """
+    import pandas as pd
+
+    from autofit.core import usage
+    from autofit.session.host import check_fold_column, fold_rows
+    from autofit.session.host import drop_columns as checked_drops
+
+    path = _csv_file(data)
+    header = [str(c) for c in pd.read_csv(path, nrows=0).columns]
+    if target not in header:
+        raise ControlError(f"no column {target!r} in {path.name}")
+    try:
+        drops = checked_drops(
+            pd.DataFrame(columns=[c for c in header if c != target]),
+            drop_columns,
+            target=target,
+        )
+    except ValueError as e:
+        raise ControlError(str(e)) from e
+    folds = [c for c in header if c.lower() == "fold"]
+    columns = sum(c not in {target, *folds, *drops} for c in header)
+    if folds:
+        if cv_repeats not in (None, 1):
+            raise ControlError(
+                f"the {folds[0]!r} column sets the folds, and Autofit runs them "
+                "once: leave out cv_repeats"
+            )
+        column = pd.read_csv(path, usecols=[folds[0]])[folds[0]]
+        try:
+            check_fold_column(column)
+        except ValueError as e:
+            raise ControlError(str(e)) from e
+        rows, held_out, repeats = len(column), fold_rows(column), 1
+    else:
+        # The target's labels are short whatever the table holds: read in parts,
+        # quoted line breaks counted right.
+        chunks = pd.read_csv(path, usecols=[target], chunksize=200_000)
+        rows = sum(len(chunk) for chunk in chunks)
+        n_splits = cv_folds or 8
+        if n_splits < 2:
+            raise ControlError(f"cv_folds must be at least 2, not {n_splits}")
+        if cv_repeats == "auto":
+            from autofit.core.evaluate import _auto_n_repeats
+
+            repeats = _auto_n_repeats(rows)
+        else:
+            repeats = 1 if cv_repeats is None else int(cv_repeats)
+            if repeats < 1:
+                raise ControlError(f"cv_repeats must be at least 1, not {repeats}")
+        held_out = usage.kfold_held_out(rows, n_splits)
+    if rows == 0:
+        raise ControlError(f"{path.name} has no rows")
+    quote = usage.fold_quote(rows, columns, held_out, repeats, budget)
+    return {
+        "rows": rows,
+        "columns": columns,
+        "folds": len(held_out),
+        "fold_column": folds[0] if folds else None,
+        "repeats": repeats,
+        "budget": budget,
+        "tabpfn": quote,
+        "text": _quote_line(quote, len(held_out), repeats),
+    }
+
+
+def _quote_line(quote: dict | None, n_folds: int, repeats: int) -> str:
+    """`quote_tokens`' answer in a line: the tokens per experiment, and what fits."""
+    if quote is None:
+        return "The TabPFN API could not quote this table's tokens."
+    every, one = quote["all_folds"], quote["one_fold"]
+    budget = every["budget"]
+    several = n_folds * repeats > 1
+    scoring = _count(n_folds, "fold") + (f", {repeats} times" if repeats > 1 else "")
+    line = f"An experiment takes about {every['tokens_per_experiment']:,} TabPFN tokens"
+    line += (
+        f" on {scoring}, about {one['tokens_per_experiment']:,} on one"
+        if several
+        else " on its one fold"
+    )
+    line += "; " + _tokens_left_clause(every) + "."
+    fit_all, fit_one = every["experiments_that_fit"], one["experiments_that_fit"]
+    if fit_all is None:
+        return line
+    if fit_all >= budget:
+        on = " on all folds" if several else ""
+        return line + f" A budget of {budget} fits{on}."
+    advised = " One fold is advised." if quote["one_fold_advised"] else ""
+    if fit_one == 0:
+        return line + " Not one experiment fits until the limit resets." + advised
+    if not several:
+        return line + f" Only about {fit_all} of the {budget} experiments fit."
+    return (
+        line + f" A budget of {budget} does not fit on all folds: about {fit_all} of "
+        f"the experiments fit on all folds, about {fit_one} on one fold." + advised
+    )
+
+
+def _tokens_left_clause(fit: dict) -> str:
+    """What the TabPFN account has left, from `usage.budget_fit`'s answer."""
+    if fit["tokens_left"] is None:
+        return "the account has no token limit"
+    resets = f", resets {fit['resets']}" if fit.get("resets") else ""
+    return (
+        f"the account has {fit['tokens_left']:,} left of its {fit['period']} "
+        f"limit{resets}"
+    )
 
 
 def list_sessions(
