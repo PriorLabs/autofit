@@ -14,6 +14,7 @@ import time
 import traceback
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import partial
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -237,17 +238,22 @@ def compute_session_ensemble(
     it. Returns the ensemble dict, or None with fewer than 2 usable candidates.
     """
     _validate_task(task)
-    metric_fn, lower_is_better, raw_fn = session_scorer(
-        metric, custom_metric_path, read_budget(experiments_dir).get("postprocess")
-    )
-    _X, y = load_data(_resolve_data_path(data_path, experiments_dir), target=target)
+    X, y = load_data(_resolve_data_path(data_path, experiments_dir), target=target)
     if isinstance(y, pd.DataFrame) and y.shape[1] > 1:
         valid = y.notna().all(axis=1)
+        X = X.loc[valid]
         y = y.loc[valid].reset_index(drop=True)
     log_path = str(Path(experiments_dir) / "experiments.jsonl")
     # OOF arrays hold only the rows CV covered (a strict subset in single-fold
     # sessions); score the ensemble on those rows, like evaluate() does.
     idx = _modal_oof_indices(experiments_dir)
+    metric_fn, lower_is_better, raw_fn = session_scorer(
+        metric,
+        custom_metric_path,
+        read_budget(experiments_dir).get("postprocess"),
+        X=X,
+        rows=idx,
+    )
     result = greedy_ensemble(
         metric_fn,
         y if idx is None else y.iloc[idx],
@@ -411,6 +417,10 @@ METRIC_FUNCTIONS = {
 # ---------------------------------------------------------------------------
 
 
+class _MetricSetupError(ValueError):
+    """A metric configuration error must not consume an experiment."""
+
+
 class CustomMetric(NamedTuple):
     """A metric that is not built in: its function, name and direction."""
 
@@ -425,13 +435,34 @@ class CustomMetric(NamedTuple):
     # distribution for this metric when an experiment does not choose; None
     # leaves it to the mean (`regression_output_type`).
     output_type: str | None = None
+    sample_weight_column: str | None = None
+
+    def for_rows(self, X: pd.DataFrame | None, rows: np.ndarray | None) -> Callable:
+        """Bind the original rows' weights once for every score on these rows."""
+        column = self.sample_weight_column
+        if column is None:
+            return self.fn
+        if X is None or column not in X:
+            raise ValueError(f"metric {self.name!r} needs weight column {column!r}")
+        values = X[column] if rows is None else X[column].iloc[rows]
+        weights = pd.to_numeric(values, errors="coerce").to_numpy(
+            dtype=float, na_value=np.nan, copy=True
+        )
+        if not np.isfinite(weights).all() or (weights < 0).any() or not weights.any():
+            raise ValueError(
+                f"metric {self.name!r} needs finite, non-negative weights in "
+                f"{column!r} with at least one positive weight among the scored rows"
+            )
+        weights.setflags(write=False)
+        return partial(self.fn, sample_weight=weights)
 
 
 def load_custom_metric(path: str | Path) -> CustomMetric:
     """A custom metric from a metric file (`.py`) or the bundle Autofit pickles.
 
     A metric file defines `NAME`, `GREATER_IS_BETTER`, `DESCRIPTION` (one line on
-    what it measures) and `score(y_true, y_pred, y_proba, y_train=None)`, and
+    what it measures) and `score(y_true, y_pred, y_proba, y_train=None)`. Set
+    `SAMPLE_WEIGHT_COLUMN` to pass that column as `sample_weight` to `score`. It
     may define a post-processing step: `fit(y_true, y_pred, y_proba,
     y_train=None)` returning its state and `transform(state, y_pred, y_proba)`
     returning the new `(y_pred, y_proba)` (`autofit.core.postprocess`).
@@ -466,6 +497,7 @@ def _load_metric_module(path: Path) -> CustomMetric:
     description = getattr(module, "DESCRIPTION", None)
     fn = getattr(module, "score", None)
     output_type = getattr(module, "OUTPUT_TYPE", None)
+    weight_column = getattr(module, "SAMPLE_WEIGHT_COLUMN", None)
     problems = []
     if not isinstance(name, str) or not name.strip():
         problems.append("NAME must be a non-empty string")
@@ -477,6 +509,11 @@ def _load_metric_module(path: Path) -> CustomMetric:
         problems.append("DESCRIPTION must be a non-empty string")
     if not callable(fn):
         problems.append("score(y_true, y_pred, y_proba, y_train=None) is missing")
+    if weight_column is not None:
+        if not isinstance(weight_column, str) or not weight_column.strip():
+            problems.append("SAMPLE_WEIGHT_COLUMN must be a non-empty column name")
+        elif weight_column.lower() == "fold":
+            problems.append("SAMPLE_WEIGHT_COLUMN cannot use the reserved fold column")
     if output_type is not None and output_type not in OUTPUT_TYPES:
         problems.append(
             f"OUTPUT_TYPE must be one of {list(OUTPUT_TYPES)}; got {output_type!r}"
@@ -496,7 +533,7 @@ def _load_metric_module(path: Path) -> CustomMetric:
         cloudpickle.register_pickle_by_value(module)
         step = PostProcess(f"{name.strip()} post-processing", fit, transform)
     return CustomMetric(
-        fn, name.strip(), greater, description.strip(), step, output_type
+        fn, name.strip(), greater, description.strip(), step, output_type, weight_column
     )
 
 
@@ -530,6 +567,8 @@ def check_custom_metric(
     y: pd.Series | pd.DataFrame,
     task: str,
     postprocess: str | None = None,
+    *,
+    X: pd.DataFrame | None = None,
 ) -> tuple[float, float]:
     """Refuse a metric that does not score perfect predictions above a constant one.
 
@@ -544,10 +583,9 @@ def check_custom_metric(
             f"metric {metric.name!r}: OUTPUT_TYPE is for regression metrics only"
         )
     # Rows with a missing target score nothing, in `evaluate()` either.
-    if isinstance(y, pd.DataFrame):
-        y = y.loc[y.notna().all(axis=1)].reset_index(drop=True)
-    else:
-        y = y[y.notna()].reset_index(drop=True)
+    valid = y.notna().all(axis=1) if isinstance(y, pd.DataFrame) else y.notna()
+    metric = metric._replace(fn=metric.for_rows(X, valid.to_numpy()))
+    y = y.loc[valid].reset_index(drop=True)
     first = np.asarray(y.iloc[:, 0] if isinstance(y, pd.DataFrame) else y)
     if task == "regression":
         values = first.astype(float)
@@ -764,7 +802,12 @@ def _pick_postprocess(
 
 
 def session_scorer(
-    metric: str, custom_metric_path: str | None, postprocess: str | None
+    metric: str,
+    custom_metric_path: str | None,
+    postprocess: str | None,
+    *,
+    X: pd.DataFrame | None = None,
+    rows: np.ndarray | None = None,
 ) -> tuple[Callable, bool, Callable | None]:
     """How a session scores out-of-fold predictions: the function and direction.
 
@@ -776,7 +819,8 @@ def session_scorer(
     own = None
     if custom_metric_path:
         custom = load_custom_metric(custom_metric_path)
-        metric_fn, lower_is_better = custom.fn, not custom.greater_is_better
+        metric_fn = custom.for_rows(X, rows)
+        lower_is_better = not custom.greater_is_better
         own = custom.postprocess
     else:
         metric_fn, lower_is_better = _resolve_metric(metric, None)
@@ -818,15 +862,18 @@ def fit_final_postprocess(
     A step that tunes the session's metric (`metric`, or its metric file) gets it.
     """
     exp_dir = Path(experiments_dir)
-    _X, y = load_data(_resolve_data_path(data_path, str(exp_dir)), target=target)
+    X, y = load_data(_resolve_data_path(data_path, str(exp_dir)), target=target)
     if isinstance(y, pd.DataFrame) and y.shape[1] > 1:
-        y = y.loc[y.notna().all(axis=1)].reset_index(drop=True)
+        valid = y.notna().all(axis=1)
+        X = X.loc[valid]
+        y = y.loc[valid].reset_index(drop=True)
     name = "oof_preds.npy" if task == "regression" else "oof_probas.npy"
     total = sum(weights.values())
     stack = sum(np.load(exp_dir / key / name) * w for key, w in weights.items()) / total
     idx = np.load(exp_dir / next(iter(weights)) / "oof_indices.npy")
     repeats = stack.shape[0]
-    y_true = y.iloc[np.tile(idx, repeats)].reset_index(drop=True)
+    rows = np.tile(idx, repeats)
+    y_true = y.iloc[rows].reset_index(drop=True)
     if task == "regression":
         y_pred, y_proba = stack.reshape(-1), None
     else:
@@ -834,7 +881,9 @@ def fit_final_postprocess(
         y_pred = class_labels(y)[np.argmax(y_proba, axis=1)]
     objective = None
     if metric is not None:
-        metric_fn, lower_is_better = _resolve_metric(metric, custom_metric_path)
+        metric_fn, lower_is_better = _resolve_metric(
+            metric, custom_metric_path, X=X, rows=rows
+        )
         objective = objective_of(metric_fn, y_true, y, lower_is_better)
     return call_fit(
         step, y_true, y_pred, y_proba, y_train=y, metric=metric, objective=objective
@@ -844,6 +893,9 @@ def fit_final_postprocess(
 def _resolve_metric(
     metric: str,
     custom_metric_path: str | None,
+    *,
+    X: pd.DataFrame | None = None,
+    rows: np.ndarray | None = None,
 ) -> tuple[Callable, bool]:
     """Resolve a metric name to (metric_fn, lower_is_better).
 
@@ -853,7 +905,7 @@ def _resolve_metric(
     """
     if custom_metric_path:
         custom = load_custom_metric(custom_metric_path)
-        return custom.fn, not custom.greater_is_better
+        return custom.for_rows(X, rows), not custom.greater_is_better
     if metric in METRIC_FUNCTIONS:
         return METRIC_FUNCTIONS[metric], metric in LOWER_IS_BETTER
     raise ValueError(
@@ -1336,9 +1388,6 @@ def evaluate(
         check_postprocess(
             postprocess, metric, task, metric_file=custom_metric_path is not None
         )
-    metric_fn, lower_is_better, raw_fn = session_scorer(
-        metric, custom_metric_path, postprocess
-    )
     if task == "regression":
         _save_output_type(pipeline, metric, custom_metric_path)
 
@@ -1420,12 +1469,16 @@ def evaluate(
         if not valid.all():
             y = y.loc[valid].reset_index(drop=True)
             X = X.loc[valid].reset_index(drop=True)
+            if fold_values is not None:
+                fold_values = fold_values[valid.to_numpy()]
 
     y_for_split = y.iloc[:, 0] if _multi_col_y else y
     y_for_model = y.iloc[:, 0] if _multi_col_y else y
 
+    lower_is_better = None
     try:
         n = len(X)
+        covered_mask = np.zeros(n, dtype=bool)
         is_classification = task == "classification"
         folds: list[tuple[int, int, int, np.ndarray, np.ndarray]] = []
         for repeat_idx in range(n_repeats):
@@ -1442,7 +1495,15 @@ def evaluate(
                 splits = splits[:1]
             for fold_idx, (train_idx, val_idx) in enumerate(splits):
                 folds.append((repeat_idx, fold_idx, len(splits), train_idx, val_idx))
+                covered_mask[val_idx] = True
 
+        all_idx = np.flatnonzero(covered_mask)
+        try:
+            metric_fn, lower_is_better, raw_fn = session_scorer(
+                metric, custom_metric_path, postprocess, X=X, rows=all_idx
+            )
+        except ValueError as exc:
+            raise _MetricSetupError(str(exc)) from exc
         _check_memory(X, len(folds))  # before any fold is transformed
         # With a fixed test set, each fold's steps also see its validation rows,
         # without the target (`unlabeled_rows`), as the final model sees the test
@@ -1523,7 +1584,6 @@ def evaluate(
                 flush=True,
             )
 
-        covered_mask = np.zeros(n, dtype=bool)
         repeat_preds = [np.full(n, np.nan, dtype=float) for _ in range(n_repeats)]
         repeat_probas: list[np.ndarray] = []
         if is_classification:
@@ -1532,7 +1592,6 @@ def evaluate(
                 np.full((n, n_classes), np.nan, dtype=float) for _ in range(n_repeats)
             ]
         for (repeat_idx, _, _, _, val_idx), output in zip(folds, fold_outputs):
-            covered_mask[val_idx] = True
             if is_classification:
                 repeat_probas[repeat_idx][val_idx] = output
                 repeat_preds[repeat_idx][val_idx] = np.argmax(output, axis=1)
@@ -1540,7 +1599,6 @@ def evaluate(
                 repeat_preds[repeat_idx][val_idx] = output
         n_folds_run = len(folds)
 
-        all_idx = np.where(covered_mask)[0]
         if is_classification:
             oof_probas = np.stack(repeat_probas, axis=0)[:, all_idx]  # (R, n, C)
             oof_preds = None
@@ -1641,6 +1699,8 @@ def evaluate(
 
         return record
 
+    except _MetricSetupError:
+        raise
     except Exception as e:
         error_msg = f"{type(e).__name__}: {e}"
         print(f"[ERROR] {experiment_name}: {error_msg}")

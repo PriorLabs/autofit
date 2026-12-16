@@ -212,7 +212,9 @@ def start_session(
             "score(y_true, y_pred, y_proba, y_train=None). It gets the true labels "
             "as the CSV has them, the most likely label, the chances with one "
             "column per class in sorted order (None for regression) and the "
-            "training target; it returns a number. It may also define a "
+            "training target. It returns a number. Set SAMPLE_WEIGHT_COLUMN to "
+            "pass that main table column to score as sample_weight. "
+            "The file may also define a "
             "post-processing step: fit(y_true, y_pred, y_proba, y_train=None) "
             "returning a state and transform(state, y_pred, y_proba) returning "
             "(y_pred, y_proba). The start is refused unless perfect predictions "
@@ -693,8 +695,12 @@ def predict(
         Field(description="Where to write the predictions; null: next to the data."),
     ] = None,
     tables: Tables = None,
+    experiment: Experiment | None = None,
 ) -> dict:
     """Predict the rows of a CSV with a finished session's model.
+
+    With `experiment`, use that experiment's model. An experiment outside the
+    final model takes one TabPFN fit on all training rows per call.
 
     A file of a million cells (rows times columns) or more is predicted in the
     background: the result has `running` true and returns at once; then
@@ -708,6 +714,7 @@ def predict(
         data_path,
         output=output_path,
         tables=tables,
+        experiment=experiment,
         background=background,
         session_root=_root,
     )
@@ -724,9 +731,21 @@ def score_session(
         ),
     ],
     tables: Tables = None,
+    experiments: list[Experiment] | None = None,
 ) -> dict:
-    """The session's metric on a test set: the final model and plain TabPFN."""
-    return control.score(session_id, test_path, tables=tables, session_root=_root)
+    """The session's metric on a test set: the final model and plain TabPFN.
+
+    Score each of `experiments` on the same rows. Each experiment outside the
+    final model takes one TabPFN fit on all training rows per call. `text` has
+    the scores as a table.
+    """
+    return control.score(
+        session_id,
+        test_path,
+        tables=tables,
+        experiments=experiments,
+        session_root=_root,
+    )
 
 
 @_tool

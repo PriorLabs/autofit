@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
@@ -9,13 +10,14 @@ import cloudpickle
 import numpy as np
 import pandas as pd
 import pytest
-from sklearn.dummy import DummyClassifier
+from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.pipeline import Pipeline
 
 from autofit.core.autofit import Autofit
 from autofit.core.evaluate import (
     _check_metric_lock,
     check_custom_metric,
+    evaluate,
     file_sha256,
     load_custom_metric,
 )
@@ -311,3 +313,103 @@ def test__check_custom_metric__missing_target_values__scored_without_them(
     scores = check_custom_metric(metric, pd.Series([1.0, None, 2.0, 6.0]), "regression")
 
     assert scores == (0.0, pytest.approx(2.0))
+
+
+WEIGHTED_MAE = """\
+import numpy as np
+
+NAME = "weighted_mae"
+GREATER_IS_BETTER = False
+DESCRIPTION = "Mean absolute error weighted by exposure."
+SAMPLE_WEIGHT_COLUMN = "exposure"
+
+
+def score(y_true, y_pred, y_proba, sample_weight=None):
+    return np.average(np.abs(np.asarray(y_true) - y_pred), weights=sample_weight)
+"""
+
+
+def test__check_custom_metric__weights_follow_labeled_rows(tmp_path: Path) -> None:
+    metric = load_custom_metric(_file(tmp_path, WEIGHTED_MAE))
+    y = pd.Series([1.0, None, 2.0, 6.0])
+    X = pd.DataFrame({"exposure": [1, 100, 2, 3]})
+
+    scores = check_custom_metric(metric, y, "regression", X=X)
+
+    assert scores == (0.0, pytest.approx((2 + 2 + 9) / 6))
+
+
+def test__resolve_metric_config__missing_weight_column__refused(tmp_path: Path) -> None:
+    af = Autofit(task="regression", metric_file=str(_file(tmp_path, WEIGHTED_MAE)))
+
+    with pytest.raises(ValueError, match="exposure"):
+        af._resolve_metric_config(pd.Series([1.0, 2.0]), X=pd.DataFrame({"a": [1, 2]}))
+
+
+@pytest.mark.parametrize("column", ["", "Fold", 1])
+def test__load_custom_metric__invalid_weight_column__refused(
+    tmp_path: Path, column: str | int
+) -> None:
+    with pytest.raises(ValueError, match="SAMPLE_WEIGHT_COLUMN"):
+        load_custom_metric(
+            _file(tmp_path, WEIGHTED_MAE.replace('"exposure"', repr(column)))
+        )
+
+
+@pytest.mark.parametrize("weights", [[1, "bad"], [1, np.inf], [1, -2], [0, 0]])
+def test__check_custom_metric__invalid_weights__names_column(
+    tmp_path: Path, weights: list
+) -> None:
+    metric = load_custom_metric(_file(tmp_path, WEIGHTED_MAE))
+    with pytest.raises(ValueError, match="exposure"):
+        check_custom_metric(
+            metric,
+            pd.Series([1, 2]),
+            "regression",
+            X=pd.DataFrame({"exposure": weights}),
+        )
+
+
+def test__evaluate__unknown_metric__fails_before_logging_experiment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = importlib.import_module("autofit.core.evaluate")
+    monkeypatch.setattr(module, "allowed_model_classes", lambda: (DummyRegressor,))
+    experiment = tmp_path / "baseline"
+    experiment.mkdir()
+    with pytest.raises(ValueError, match="Unknown metric"):
+        evaluate(
+            Pipeline([("model", DummyRegressor())]),
+            X=pd.DataFrame({"a": range(10)}),
+            y=pd.Series(range(10)),
+            task="regression",
+            metric="unknown",
+            experiment_name="baseline",
+            experiment_dir=str(experiment),
+        )
+    assert not (tmp_path / "experiments.jsonl").exists()
+
+
+def test__evaluate__missing_second_target__folds_and_weights_stay_aligned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = importlib.import_module("autofit.core.evaluate")
+    monkeypatch.setattr(module, "allowed_model_classes", lambda: (DummyRegressor,))
+    metric = _file(tmp_path, WEIGHTED_MAE.replace("np.asarray(y_true)", 'y_true["y"]'))
+    X = pd.DataFrame({"fold": [-1, 0, 0, -1, 0], "exposure": [8, 1, 9, 7, 3]})
+    y = pd.DataFrame({"y": [0, 1, 2, 0, 5], "other": [1, 1, None, 1, 1]})
+    experiment = tmp_path / "baseline"
+    experiment.mkdir()
+
+    record = evaluate(
+        Pipeline([("model", DummyRegressor())]),
+        X=X,
+        y=y,
+        task="regression",
+        metric="weighted_mae",
+        custom_metric_path=str(metric),
+        experiment_name="baseline",
+        experiment_dir=str(experiment),
+    )
+
+    assert record["metrics"]["score"] == pytest.approx((1 + 3 * 5) / 4)

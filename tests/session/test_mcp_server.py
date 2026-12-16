@@ -274,6 +274,21 @@ def test__start_predict_and_score__tables__passed_on(
     assert calls["start"]["table_keys"] == {"orders": "customer_id"}
 
 
+def test__predict_and_score__experiments__passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+    monkeypatch.setattr(control, "predict", lambda *a, **kw: seen.update(kw) or {})
+    monkeypatch.setattr(control, "score", lambda *a, **kw: seen.update(kw) or {})
+
+    mcp_server.predict("abc123", "/data/new.csv", experiment="7")
+    mcp_server.score_session("abc123", "/data/test.csv", experiments=["7", "9"])
+
+    assert seen["experiment"] == "7" and seen["experiments"] == ["7", "9"]
+
+
 @pytest.mark.parametrize(("threshold", "background"), [(1, True), (10**9, False)])
 def test__predict__large_file__run_in_the_background(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threshold: int, background: bool

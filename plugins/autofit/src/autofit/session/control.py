@@ -43,7 +43,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from autofit import diffs, steering
-from autofit.records import FINAL_MODEL_FILE, change_text, read_json
+from autofit.records import (
+    FINAL_MODEL_FILE,
+    change_text,
+    experiment_dir_name,
+    read_json,
+)
 from autofit.session import fingerprint, sessions
 from autofit.session.host import (
     LIMIT_STOPS,
@@ -1681,13 +1686,16 @@ def predict(
     *,
     output: str | Path | None = None,
     tables: dict[str, str] | None = None,
+    experiment: str | None = None,
     background: bool = False,
     session_root: str | Path | None = None,
 ) -> dict:
     """Predict the rows of a CSV with the session's model; the predictions' CSV.
 
     `tables` are new versions of every lookup table, by name and CSV path; none
-    keeps the ones the model was fit with. With `background`, the prediction runs
+    keeps the ones the model was fit with. With `experiment` (a number, name or
+    folder), that experiment's model predicts instead of the final model
+    (`scoring.experiment_model`). With `background`, the prediction runs
     in a process of its own (`autofit predict`) and this returns once it has
     started: `wait` returns when it ends (`woke` "predicted"), and `status`'s
     `use` has its progress, then its file, `text` or error. A prediction or
@@ -1698,25 +1706,35 @@ def predict(
     info = sessions.find_session(ref, session_root)
     _refuse_while_predicting(Path(info.session_dir))
     if background:
-        return _predict_in_background(info, data, output, tables, session_root)
+        return _predict_in_background(
+            info, data, output, tables, experiment, session_root
+        )
     meta = sessions.read_meta(info.session_dir)
     out = _use(
         info,
         "predict",
         data,
         lambda: _with_text(
-            scoring.predict_csv(info.session_dir, data, output, tables=tables),
+            scoring.predict_csv(
+                info.session_dir, data, output, tables=tables, experiment=experiment
+            ),
             meta,
             data,
         ),
-        keep=("rows", "predictions", "text"),
+        keep=("rows", "predictions", "text", "experiment")
+        if experiment is not None
+        else ("rows", "predictions", "text"),
     )
     return {"session_id": info.session_id, **out}
 
 
 def _with_text(out: dict, meta: dict, data: str | Path) -> dict:
     """A prediction's result with its `text`: the file, and what to know about it."""
-    text = f"Wrote {_count(out['rows'], 'prediction')} to {out['predictions']}."
+    used = out.get("experiment")
+    of = f" of experiment {used['experiment']}" if used else ""
+    text = f"Wrote {_count(out['rows'], 'prediction')}{of} to {out['predictions']}."
+    if used:
+        text += "".join(f" {note}" for note in _experiment_notes([used]))
     if out.get("dropped_columns"):
         text += f" Ignored columns the model never saw: {out['dropped_columns']}."
     if out.get("coerced_to_missing"):
@@ -1754,6 +1772,7 @@ def _predict_in_background(
     data: str | Path,
     output: str | Path | None,
     tables: dict[str, str] | None,
+    experiment: str | None,
     session_root: str | Path | None,
 ) -> dict:
     """Start `autofit predict` in a process of its own; return once it runs.
@@ -1767,11 +1786,22 @@ def _predict_in_background(
     data = _csv_file(data)
     d = Path(info.session_dir)
     use_id = secrets.token_hex(8)
+    key = None
+    if experiment is not None:
+        # Refused here, not in the process: the default file names its folder.
+        session = find_session_dir(d / "work")
+        if session is None:
+            raise ValueError("the session has no experiments yet")
+        key = experiment_dir_name(session, experiment, succeeded=True)
     predictions = (
-        Path(output).expanduser().resolve() if output else scoring.default_output(data)
+        Path(output).expanduser().resolve()
+        if output
+        else scoring.default_output(data, key)
     )
     argv = [sys.executable, "-m", "autofit.session.cli", "predict", str(data)]
     argv += ["--session", str(d), "--json", "--output", str(predictions)]
+    if key is not None:
+        argv += ["--experiment", key]
     for name, path in (tables or {}).items():
         argv += ["--table", f"{name}={Path(path).expanduser().resolve()}"]
     if session_root:
@@ -1821,12 +1851,15 @@ def score(
     test: str | Path,
     *,
     tables: dict[str, str] | None = None,
+    experiments: list[str] | None = None,
     session_root: str | Path | None = None,
 ) -> dict:
     """The session's metric on a labeled test set the loop never saw.
 
-    Two numbers: the final model and plain TabPFN (the session's baseline, refit
-    on the same training rows). `tables` as for `predict`.
+    The final model and plain TabPFN (the session's baseline, fit on the same
+    training rows), and each of `experiments` (numbers, names or folders) by its
+    own model (`scoring.experiment_model`), on the same rows. `tables` as for
+    `predict`. `text` has them as a table.
     """
     from autofit.session import scoring
 
@@ -1836,10 +1869,49 @@ def score(
         info,
         "score",
         test,
-        lambda: scoring.score_csv(info.session_dir, test, tables=tables),
+        lambda: scoring.score_csv(
+            info.session_dir, test, tables=tables, experiments=experiments
+        ),
         keep=("rows", "metric", "autofit", "tabpfn"),
     )
-    return {"session_id": info.session_id, **out}
+    return {"session_id": info.session_id, **out, "text": _score_text(out, test)}
+
+
+def _score_text(out: dict, test: str | Path) -> str:
+    """A score's numbers as a table, final model first, plain TabPFN last."""
+    direction = "higher" if out.get("greater_is_better", True) else "lower"
+    members = out.get("final_model") or []
+    numbers = " + ".join(str(m).partition("_")[0] for m in members)
+    rows = [(f"final model ({numbers})" if numbers else "final model", out["autofit"])]
+    picked = out.get("experiments") or []
+    rows += [(p["experiment"], p["score"]) for p in picked]
+    rows.append(("plain TabPFN", out["tabpfn"]))
+    width = max(len(label) for label, _ in rows)
+    lines = [
+        f"{Path(test).name}, {_count(out['rows'], 'row')}, {out['metric']} "
+        f"({direction} is better)",
+        *(f"{label:<{width}}  {_score_cell(value)}" for label, value in rows),
+    ]
+    lines += _experiment_notes(picked)
+    if unlabeled := out.get("unlabeled_rows"):
+        lines.append(f"Left out {_count(unlabeled, 'row')} without a target.")
+    if out.get("dropped_columns"):
+        lines.append(f"Ignored columns the model never saw: {out['dropped_columns']}")
+    return "\n".join(lines)
+
+
+def _score_cell(value: object) -> str:
+    if value is None or _nan(value):
+        return "-"
+    return f"{value:.4f}"
+
+
+def _experiment_notes(used: list[dict]) -> list[str]:
+    """What to know about experiments' models: the ones fit just now."""
+    fit_now = [u["experiment"] for u in used if u.get("fit_now")]
+    if not fit_now:
+        return []
+    return [f"Fit on all training rows for this call: {', '.join(fit_now)}."]
 
 
 def _use(

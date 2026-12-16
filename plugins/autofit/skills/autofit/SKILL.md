@@ -409,6 +409,13 @@ the rows the folds predicted, then on the ensemble and on a test set):
   (`np.unique(y_train)`); regression: `None`.
 - `y_train`: the whole training target: the class order, or a scale for the
   error.
+- For a weighted metric, set `SAMPLE_WEIGHT_COLUMN = "exposure"` in the file
+  (use the actual column name) and add `sample_weight=None` to `score`.
+  It gets a NumPy array of weights from the main table in the same order as
+  `y_true`. For example, use `np.average(errors, weights=sample_weight)`.
+  Use finite, non-negative weights with at least one positive weight on the
+  scored rows. The column must be present in training and labeled test data.
+  It stays available as a feature. Training weights are independent.
 
 For a regression metric built on absolute errors (MAE-like, such as a fixed cost
 per unit of error), add `OUTPUT_TYPE = "median"`: the median minimizes an
@@ -459,7 +466,7 @@ dedup copy when you wrote one), with the task you will start with, and with the
 built-in step as a last argument when the user picked one (`threshold`):
 
 ```bash
-autofit-python -c 'import sys, pandas as pd; from autofit.core.evaluate import load_custom_metric, check_custom_metric; m = load_custom_metric(sys.argv[1]); print(check_custom_metric(m, pd.read_csv(sys.argv[2])[sys.argv[3]], sys.argv[4], *sys.argv[5:]))' churn_metric.py churn.csv churn classification
+autofit-python -c 'import sys, pandas as pd; from autofit.core.evaluate import load_custom_metric, check_custom_metric; m = load_custom_metric(sys.argv[1]); X = pd.read_csv(sys.argv[2]); y = X.pop(sys.argv[3]); print(check_custom_metric(m, y, sys.argv[4], *sys.argv[5:], X=X))' churn_metric.py churn.csv churn classification
 ```
 
 It prints two scores: perfect predictions, then a constant guess (the class
@@ -1259,7 +1266,13 @@ numbers from it as they are.
 - When the user has a labeled test set and asks for it: `score_session` gives the
   session's metric on it for the final model and for plain TabPFN. Report both
   numbers, again without judging them. When `unlabeled_rows` is above 0, say
-  that many rows had no target and were left out of both scores.
+  how many rows had no target and were left out of all scores.
+- To compare specific experiments with the final model and plain TabPFN on
+  the same rows, pass their numbers or names in `experiments` to `score_session`.
+  Show the table in `text` without judging the numbers. Pass `experiment` to
+  `predict` to write one experiment's predictions to a separate file. Tell the
+  user that each call for an experiment outside the final model takes one
+  TabPFN fit on all training rows and uses TabPFN tokens.
 - With lookup tables, both use the tables the session was fit with, unless you
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new
@@ -1285,8 +1298,8 @@ numbers from it as they are.
 | `stop_session` | `autofit stop -s ID` |
 | `continue_session` | `autofit continue -s ID -n 5 --note "..."` |
 | `session_results` | `autofit results -s ID` |
-| `predict` | `autofit predict -s ID new.csv [-o out.csv] [--table NAME=PATH]...` |
-| `score_session` | `autofit score -s ID test.csv [--table NAME=PATH]...` |
+| `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
+| `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
 | `quote_tabpfn_tokens` | `autofit quote data.csv --target y [--drop COLUMN]... [--cv-folds N] [--cv-repeats N\|auto] [--budget N]` |
 | `list_sessions` | `autofit sessions [--data data.csv] [--archived]` |

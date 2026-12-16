@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 
+import cloudpickle
 import numpy as np
 import pandas as pd
 import pytest
@@ -20,9 +21,12 @@ from session_helpers import (
     orders_csv,
     yes_no,
 )
+from sklearn.dummy import DummyClassifier
+from sklearn.pipeline import Pipeline
 
 from autofit.core import Autofit, models
 from autofit.core.evaluate import _resolve_metric
+from autofit.records import experiment_dir_name
 from autofit.session import scoring, sessions
 
 
@@ -326,10 +330,152 @@ def test__score_csv__unknown_label__error_before_the_baseline_refit(
     def refit(*args: object) -> None:
         raise AssertionError("refit before the labels were checked")
 
-    monkeypatch.setattr(scoring, "_baseline_model", refit)
+    monkeypatch.setattr(scoring, "experiment_model", refit)
 
     with pytest.raises(ValueError, match="never saw"):
         scoring.score_csv(fitted, test)
+
+
+def test__score_csv__experiments__reuse_members_and_fit_others_each_call(
+    fitted: Path, tmp_path: Path
+) -> None:
+    test = churn_csv(tmp_path / "test.csv", n=300)
+
+    first = scoring.score_csv(fitted, test, experiments=["1", "fake_exp_1", "2"])
+    second = scoring.score_csv(fitted, test, experiments=["002_fake_exp_1"])
+
+    baseline, other = first["experiments"]
+    assert first["final_model"] == ["001_baseline"] and first["rows"] == 300
+    assert baseline == {
+        "experiment": "001_baseline",
+        "fit_now": False,
+        "score": first["autofit"],
+    }
+    assert first["tabpfn"] == first["autofit"]  # the same rows, the same model
+    assert other["experiment"] == "002_fake_exp_1" and other["fit_now"]
+    assert 0.5 < other["score"] <= 1
+    assert second["experiments"][0]["fit_now"] is True
+    assert "experiments" not in scoring.score_csv(fitted, test)
+
+
+def test__experiment_dir_name__recorded_names_numbers_and_folders(
+    tmp_path: Path,
+) -> None:
+    with (tmp_path / "experiments.jsonl").open("w") as log:
+        for folder, name in [
+            ("001_baseline", "baseline"),
+            ("002_baseline", "adjusted baseline"),
+            ("003_2", "ratios"),
+            ("004_002_baseline", "other"),
+            ("005_variant", "first variant"),
+            ("006_variant", "second variant"),
+        ]:
+            path = tmp_path / folder
+            path.mkdir()
+            record = {"dir": str(path), "name": name, "status": "success"}
+            log.write(json.dumps(record) + "\n")
+
+    assert experiment_dir_name(tmp_path, "baseline", succeeded=True) == "001_baseline"
+    for ref in ["2", "adjusted baseline", "002_baseline"]:
+        assert experiment_dir_name(tmp_path, ref, succeeded=True) == "002_baseline"
+    with pytest.raises(ValueError, match="ambiguous"):
+        experiment_dir_name(tmp_path, "variant", succeeded=True)
+    with pytest.raises(ValueError, match="number or name"):
+        experiment_dir_name(tmp_path, "  ", succeeded=True)
+
+
+def test__score_csv__label_comes_from_the_loaded_model(
+    fitted: Path, tmp_path: Path
+) -> None:
+    session = next((fitted / "work").glob("experiments*"))
+    (session / "final_model.json").write_text(json.dumps({"best": "002_fake_exp_1"}))
+    test = churn_csv(tmp_path / "test.csv", n=50)
+
+    assert scoring.score_csv(fitted, test)["final_model"] == ["001_baseline"]
+
+
+def test__score_csv__unversioned_model_without_pipeline_map(
+    fitted: Path, tmp_path: Path
+) -> None:
+    model = scoring.load_model(fitted)
+    del model.fitted_pipelines_
+    del model.final_experiments_
+    del model.table_keys
+    (fitted / sessions.MODEL_VERSIONS).unlink()
+    (fitted / "model.pkl").write_bytes(cloudpickle.dumps(model))
+    test = churn_csv(tmp_path / "test.csv", n=50)
+
+    out = scoring.score_csv(fitted, test)
+
+    assert out["final_model"] is None
+    assert out["tabpfn"] == out["autofit"]
+
+
+def test__score_csv__failed_or_unknown_experiment__refused_before_any_fit(
+    fitted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test = churn_csv(tmp_path / "test.csv", n=50)
+    session = next((fitted / "work").glob("experiments*"))
+    (session / "004_broken").mkdir()
+    with open(session / "experiments.jsonl", "a") as f:
+        record = {
+            "name": "broken",
+            "status": "error",
+            "dir": str(session / "004_broken"),
+        }
+        f.write(json.dumps(record) + "\n")
+        f.write('{"status": "error"}\n')
+
+    def refit(*args: object) -> None:
+        raise AssertionError("fit before the experiments were checked")
+
+    monkeypatch.setattr(Autofit, "_retrain", refit)
+
+    with pytest.raises(ValueError, match="004_broken did not succeed"):
+        scoring.score_csv(fitted, test, experiments=["2", "broken"])
+    with pytest.raises(ValueError, match="no experiment '99'"):
+        scoring.score_csv(fitted, test, experiments=["99"])
+    with pytest.raises(ValueError, match="did not succeed"):
+        scoring.predict_csv(fitted, test, experiment="4")
+
+
+def test__predict_csv__experiment__its_predictions_in_a_file_naming_it(
+    fitted: Path, tmp_path: Path
+) -> None:
+    new = churn_csv(tmp_path / "new.csv", n=40)
+
+    out = scoring.predict_csv(fitted, new, experiment="fake_exp_2")
+    again = scoring.predict_csv(fitted, new, experiment="3")
+
+    path = Path(out["predictions"])
+    assert path.name == "new.003_fake_exp_2.predictions.csv"
+    assert not (tmp_path / "new.predictions.csv").exists()
+    assert out["experiment"] == {"experiment": "003_fake_exp_2", "fit_now": True}
+    assert again["experiment"] == out["experiment"]
+    predictions = pd.read_csv(path)
+    assert list(predictions.columns) == ["prediction", "proba_False", "proba_True"]
+    assert len(predictions) == 40
+
+
+def test__score__experiments__a_table_final_model_first_tabpfn_last(
+    fitted: Path, tmp_path: Path
+) -> None:
+    from autofit.session import control
+
+    test = churn_csv(tmp_path / "holdout.csv", n=60)
+
+    out = control.score(fitted, test, experiments=["2"], session_root=tmp_path)
+
+    lines = out["text"].splitlines()
+    assert lines[0] == "holdout.csv, 60 rows, roc_auc (higher is better)"
+    assert [line.split()[0] for line in lines[1:4]] == [
+        "final",
+        "002_fake_exp_1",
+        "plain",
+    ]
+    assert lines[1].startswith("final model (001)")
+    assert lines[2].endswith(f"{out['experiments'][0]['score']:.4f}")
+    assert lines[4] == "Fit on all training rows for this call: 002_fake_exp_1."
 
 
 def test__predict_csv__text_in_a_numeric_column__counted_as_read_missing(
@@ -655,7 +801,7 @@ def test__qwk_with_cut_points__fit_predict_and_score__grades_from_tuned_cut_poin
 
     test = _grades_csv(tmp_path / "test.csv", n=120, seed=4)
     predicted = pd.read_csv(scoring.predict_csv(session, test)["predictions"])
-    scored = scoring.score_csv(session, test)
+    scored = scoring.score_csv(session, test, experiments=["1"])
     truth = pd.read_csv(test)["grade"]
     assert predicted["prediction"].dtype == np.int64
     assert set(predicted["prediction"]) <= {1, 2, 3, 4, 5}
@@ -664,6 +810,8 @@ def test__qwk_with_cut_points__fit_predict_and_score__grades_from_tuned_cut_poin
         qwk(truth, predicted["prediction"], None, y)
     )
     assert scored["tabpfn"] is not None
+    # The baseline's model with its own cut points, as plain TabPFN has them.
+    assert scored["experiments"][0]["score"] == pytest.approx(scored["tabpfn"])
     report = (exps / "report.html").read_text()
     assert "cut points between the grades" in report
     # What the final model's step was fit to: in the results and the report.
@@ -755,8 +903,16 @@ def test__metric_file_with_its_own_step__predictions_and_score_use_its_labels(
     assert fitted["fitted"] == state and fitted["text"] is None  # the file's own
 
 
+@pytest.mark.parametrize(
+    ("experiment", "suffix"),
+    [(None, ".predictions.csv"), ("-v1", ".002_fake_exp_1.predictions.csv")],
+)
 def test__predict__background__own_process_then_wait_returns_predicted(
-    fitted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fitted: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    experiment: str | None,
+    suffix: str,
 ) -> None:
     from autofit.session import control
 
@@ -764,16 +920,34 @@ def test__predict__background__own_process_then_wait_returns_predicted(
     here = str(Path(__file__).parent)
     monkeypatch.setenv("PYTHONPATH", here)
     new = churn_csv(tmp_path / "new.csv", n=30)
+    if experiment:
+        session = next((fitted / "work").glob("experiments*"))
+        log = session / "experiments.jsonl"
+        records = [json.loads(line) for line in log.read_text().splitlines()]
+        records[1]["name"] = experiment
+        log.write_text("".join(json.dumps(r) + "\n" for r in records))
+        pipeline = Pipeline(
+            [("model", DummyClassifier(strategy="constant", constant=True))]
+        )
+        (session / "002_fake_exp_1" / "pipeline.pkl").write_bytes(
+            cloudpickle.dumps(pipeline)
+        )
 
-    started = control.predict(fitted, new, background=True, session_root=tmp_path)
+    started = control.predict(
+        fitted, new, background=True, experiment=experiment, session_root=tmp_path
+    )
     waited = control.wait(fitted, timeout_s=120, poll_s=0.2, session_root=tmp_path)
     use = control.status(fitted, session_root=tmp_path)["use"]
 
     assert started["running"] and started["use_id"] == use["id"]
-    assert started["predictions"] == str(new.with_suffix(".predictions.csv"))
+    assert started["predictions"] == str(new.with_suffix(suffix))
     assert waited["woke"] == "predicted", (fitted / "predict.log").read_text()
     assert not use["running"] and "error" not in use and use["rows"] == 30
-    assert len(pd.read_csv(use["predictions"])) == 30
+    predictions = pd.read_csv(use["predictions"])
+    assert len(predictions) == 30
+    if experiment:
+        assert predictions["prediction"].all()
+        assert use["experiment"] == {"experiment": "002_fake_exp_1", "fit_now": True}
 
 
 def test__predict__background_bad_file__raises_with_the_reason(
@@ -921,3 +1095,43 @@ def test__fit__test_set__kept_flagged_for_the_folds_and_in_status(
     assert json.loads(cv.read_text())["test_set"] is True
     status = control.status(session, session_root=tmp_path)
     assert status["setup"]["test_set"] == str(test)
+
+
+def test__score_csv__metric_weights_from_labeled_test_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    metric = tmp_path / "metric.py"
+    metric.write_text("""\
+import numpy as np
+
+NAME = "weighted_accuracy"
+GREATER_IS_BETTER = True
+DESCRIPTION = "Accuracy weighted by tenure."
+SAMPLE_WEIGHT_COLUMN = "tenure"
+
+
+def score(y_true, y_pred, y_proba, sample_weight=None):
+    return np.average(np.asarray(y_true) == y_pred, weights=sample_weight)
+""")
+    session = _fit_session(
+        tmp_path,
+        monkeypatch,
+        config={**CONFIG, "metric": None, "metric_file": str(metric)},
+    )
+    test, labeled = _blank_first_targets(
+        churn_csv(tmp_path / "test.csv", n=120), "churn", 3
+    )
+    rows = pd.read_csv(labeled)
+    pred = pd.read_csv(scoring.predict_csv(session, labeled)["predictions"])
+    expected = np.average(rows["churn"] == pred["prediction"], weights=rows["tenure"])
+
+    result = scoring.score_csv(session, test, experiments=["2"])
+
+    assert result["autofit"] == pytest.approx(expected)
+    assert result["tabpfn"] == pytest.approx(expected)
+    assert result["experiments"][0]["score"] == pytest.approx(expected)
+
+    rows.loc[0, "tenure"] = np.nan
+    rows.to_csv(test, index=False)
+    with pytest.raises(ValueError, match="tenure"):
+        scoring.score_csv(session, test)
