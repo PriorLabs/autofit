@@ -46,6 +46,9 @@ def test__mcp_server__start_steer_wait_results(tmp_path: Path) -> None:
                 "start_session", data_path=str(csv), target="churn", max_iterations=2
             )
             sid = started["session_id"]
+            live = tmp_path.resolve() / f"autofit-live-{sid}.html"
+            assert started["live"] == str(live) and live.is_file()
+            assert started["live"] in started["text"]
             finished = await call("wait_for_session", session_id=sid, timeout_s=300)
             results = await call("session_results", session_id=sid)
             listed = await call("list_sessions")
@@ -90,6 +93,7 @@ def test__mcp_server__start_steer_wait_results(tmp_path: Path) -> None:
     assert decided.is_error and "not running" in decided.content[0].text
     assert not {"session_brief", "approve_brief"} & tools
     assert started["state"] == "fitting"
+    assert full["live"] == started["live"]
     assert finished["finished"] and finished["state"] == "fitted"
     assert results["model_path"] and results["report"]
     assert [s["session_id"] for s in listed["sessions"]] == [started["session_id"]]
@@ -304,3 +308,35 @@ def test__predict__large_file__run_in_the_background(
     mcp_server.predict("abc123", str(data))
 
     assert seen["background"] is background
+
+
+def test__quote_tabpfn_tokens__arguments__passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+
+    def quote(data: str, **kw: object) -> dict:
+        seen.update(kw, data=data)
+        return {"tabpfn": None}
+
+    monkeypatch.setattr(control, "quote_tokens", quote)
+
+    mcp_server.quote_tabpfn_tokens(
+        "/data/t.csv",
+        target="y",
+        drop_columns=["id"],
+        cv_folds=5,
+        cv_repeats="auto",
+        budget=10,
+    )
+
+    assert seen == {
+        "data": "/data/t.csv",
+        "target": "y",
+        "drop_columns": ["id"],
+        "cv_folds": 5,
+        "cv_repeats": "auto",
+        "budget": 10,
+    }

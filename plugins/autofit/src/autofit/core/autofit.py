@@ -48,7 +48,6 @@ from autofit.core.metrics import REGRESSION_OUTPUT_TYPE
 from autofit.core.postprocess import check_postprocess, grades
 from autofit.core.prompt import check_table_keys, setup_working_directory
 from autofit.core.report import add_text, save_report
-from autofit.core.report_text import DEFAULT_MODEL as REPORT_MODEL
 from autofit.core.unlabeled import providing
 from autofit.records import FINAL_MODEL_FILE, read_budget
 from autofit.records import greater_is_better as greater_is_better_of
@@ -307,9 +306,9 @@ class Autofit(BaseEstimator):
         report_path: Where to write the report's page as well (an `.html`
             path); it always goes to `report.html` in the session directory
             too.
-        report_model: The Claude model that writes the report's text from its
-            facts, checked against them (default: `claude-sonnet-5-5`). None
-            writes template text and calls no model.
+        report_model: The Claude model that writes the report's text. The
+            default `"agent"` uses the agent's model for this fit. None
+            uses template text without calling a model.
         report_labels: What the report names that the data does not carry:
             `title`, `data` (the table's file name), `target`, `session_id`,
             `model` (the saved model's path) and `context` (the user's own
@@ -348,7 +347,7 @@ class Autofit(BaseEstimator):
         continue_from: str | None = None,
         generate_report: bool = True,
         report_path: str | None = None,
-        report_model: str | None = REPORT_MODEL,
+        report_model: str | None = "agent",
         report_labels: dict | None = None,
         use_portfolio: bool = True,
         table_keys: dict[str, str] | None = None,
@@ -625,7 +624,7 @@ class Autofit(BaseEstimator):
     ) -> Autofit:
         """Full agent-driven fit."""
         # Refused before the baseline runs, not when the agent starts after it.
-        model_id(self.model)
+        agent_model = model_id(self.model)
         effort_level(self.effort)
         target_name = (
             y.name
@@ -787,15 +786,18 @@ class Autofit(BaseEstimator):
                 )
                 # Then the model's text, unless the user stopped the fit: a stop
                 # asks for the end, not for another minute of writing.
-                if self.report_model and not hooks.stop_requested():
+                report_model = (
+                    agent_model if self.report_model == "agent" else self.report_model
+                )
+                if report_model and not hooks.stop_requested():
                     text = add_text(
-                        Path(session_dir), self.report_path, model=self.report_model
+                        Path(session_dir), self.report_path, model=report_model
                     )
                     if text is not None:
                         hooks.emit(
                             "report.text",
                             source=text["source"],
-                            model=self.report_model,
+                            model=report_model,
                             cost_usd=float(text.get("cost_usd") or 0.0),
                             note=text.get("note"),
                         )

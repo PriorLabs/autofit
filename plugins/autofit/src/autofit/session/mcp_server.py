@@ -246,8 +246,9 @@ def start_session(
     report_model: Annotated[
         str | None,
         Field(
-            description="The Claude model that writes the report's summary from "
-            "its facts (null: claude-sonnet-5-5; 'none': template text, no call)."
+            description="The Claude model that writes the report's summary. "
+            "Leave null to use the agent's model for each round. "
+            "Use 'none' for template text without a model call."
         ),
     ] = None,
     experiment_timeout_s: Annotated[
@@ -341,7 +342,8 @@ def start_session(
 ) -> dict:
     """Start an Autofit session on a CSV and return at once; the fit runs on.
 
-    Returns the session id; the session runs on in a process of its own.
+    Returns the session id and the path to the live HTML page in `live`.
+    When present, show that path in the first chat reply after starting.
     `warnings` names files the context points to that the agent cannot read,
     with how to pass them instead: tell the user at once.
     """
@@ -813,6 +815,54 @@ def configure_tabpfn(
         return configure.show()
     endpoint = settings.parse(url, platform, aws_profile, sagemaker_s3)
     return configure.use_endpoint(endpoint, save=not check_only)
+
+
+@_tool
+def quote_tabpfn_tokens(
+    data_path: Annotated[
+        str, Field(description="Absolute path of the CSV the session will start on.")
+    ],
+    target: Annotated[str, Field(description="The column to predict.")],
+    drop_columns: Annotated[
+        list[str] | None,
+        Field(description="Columns the session will drop before anything runs."),
+    ] = None,
+    cv_folds: Annotated[
+        int | None,
+        Field(
+            ge=2,
+            description="Folds the session will score on (8); a `fold` column in "
+            "the data replaces them.",
+        ),
+    ] = None,
+    cv_repeats: Annotated[
+        int | Literal["auto"] | None,
+        Field(
+            description="Repeats of the folds the session will run; null: 1. Not "
+            "with a `fold` column.",
+        ),
+    ] = None,
+    budget: Annotated[
+        int, Field(ge=1, description="The budget to check against the tokens left.")
+    ] = 20,
+) -> dict:
+    """The TabPFN tokens one experiment takes on this CSV, on all folds and on one.
+
+    Call it before the Scoring question. It checks the data as start_session
+    does, and says what the account has left and whether `budget` experiments
+    fit on all folds and on one (`tabpfn.all_folds`, `tabpfn.one_fold`, each
+    with `experiments_that_fit`) and whether one fold is advised
+    (`tabpfn.one_fold_advised`). `tabpfn` is null when the API cannot tell.
+    Takes no tokens.
+    """
+    return control.quote_tokens(
+        data_path,
+        target=target,
+        drop_columns=drop_columns,
+        cv_folds=cv_folds,
+        cv_repeats=cv_repeats,
+        budget=budget,
+    )
 
 
 @_tool

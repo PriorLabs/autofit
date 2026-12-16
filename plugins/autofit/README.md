@@ -293,9 +293,9 @@ A run uses two paid services:
   `claude-opus-5-5` at high effort by default, for up to 20 experiments. Ask
   Claude for `claude-fable-5-2` (twice the price per token, and not available
   on every Claude account) or an effort from `low` to `max`, at the start or
-  for a later round. The report's summary is one more call, on
-  `claude-sonnet-5-5`, of a few cents; it gets the session's scores and the
-  experiments' descriptions, never rows of your data. The sidebar shows the
+  for a later round. By default, the report summary uses the same Claude
+  model as the agent in that round. This separate call receives the session's
+  scores and experiment descriptions, never rows of your data. The sidebar shows the
   spend so far (`cost`).
 - **TabPFN API.** Every experiment fits and scores its folds on the API, which
   is [metered](https://docs.priorlabs.ai/api/metering).

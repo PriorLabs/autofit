@@ -76,6 +76,7 @@ SECTIONS = (
             "login",
             "configure",
             "doctor",
+            "quote",
             "start",
             "status",
             "wait",
@@ -338,6 +339,15 @@ def _run(args: argparse.Namespace) -> dict | list:
         )
     if args.command == "doctor":
         return control.check_setup(root, tabpfn_tokens=args.tokens)
+    if args.command == "quote":
+        return control.quote_tokens(
+            args.data,
+            target=args.target,
+            drop_columns=args.drop,
+            cv_folds=args.cv_folds,
+            cv_repeats=args.cv_repeats,
+            budget=args.budget,
+        )
     if args.command == "name":
         return control.set_name(args.session, " ".join(args.text), session_root=root)
     if args.command == "feedback":
@@ -465,6 +475,14 @@ def _render(command: str, out: dict | list) -> str:
         return _render_recap(out)
     if command == "configure":
         return out["text"]
+    if command == "quote":
+        folds = f" ({out['fold_column']!r} column)" if out["fold_column"] else ""
+        if out["repeats"] > 1:
+            folds += f", {out['repeats']} times"
+        return (
+            f"{out['rows']:,} rows, {_count(out['columns'], 'column')}, "
+            f"{_count(out['folds'], 'fold')}{folds}.\n{out['text']}"
+        )
     lines = []
     if command == "diff":
         change = out["changes"]
@@ -753,7 +771,7 @@ def _parser() -> argparse.ArgumentParser:
             help="where sessions live "
             "(default: $AUTOFIT_SESSION_ROOT, else ~/.autofit/sessions)",
         )
-        if name not in ("login", "configure", "start", "sessions", "doctor"):
+        if name not in ("login", "configure", "start", "sessions", "doctor", "quote"):
             p.add_argument(
                 "-s",
                 "--session",
@@ -862,8 +880,8 @@ def _parser() -> argparse.ArgumentParser:
     start.add_argument("--model", help=f"{_MODEL_HELP} (default claude-opus-5-5)")
     start.add_argument(
         "--report-model",
-        help="the Claude model that writes the report's text (default "
-        "claude-sonnet-5-5; none: template text, no call)",
+        help="the Claude model that writes the report's text. Defaults to the "
+        "agent's model for each round. Use 'none' for template text.",
     )
     start.add_argument(
         "--effort", choices=_EFFORTS, help=f"{_EFFORT_HELP} (default high)"
@@ -1035,6 +1053,37 @@ def _parser() -> argparse.ArgumentParser:
         "--tokens",
         action="store_true",
         help="also the TabPFN tokens the account has left (one more API call)",
+    )
+    quote = add(
+        "quote",
+        "the TabPFN tokens one experiment takes on a CSV, on all folds and on one",
+    )
+    quote.add_argument("data", help="the CSV the session will start on")
+    quote.add_argument("--target", required=True, help="the column to predict")
+    quote.add_argument(
+        "--drop",
+        action="append",
+        metavar="COLUMN",
+        help="a column the session will drop; repeat for more",
+    )
+    quote.add_argument(
+        "--cv-folds",
+        type=_at_least_2,
+        metavar="N",
+        help="folds the session will score on (8); a `fold` column replaces them",
+    )
+    quote.add_argument(
+        "--cv-repeats",
+        type=_repeats,
+        metavar="N|auto",
+        help="repeats of the folds the session will run (1); not with a `fold` column",
+    )
+    quote.add_argument(
+        "--budget",
+        type=_positive,
+        default=20,
+        metavar="N",
+        help="the experiments to check against the tokens left (20)",
     )
     listed = add("sessions", "list the sessions, grouped by the table they ran on")
     listed.add_argument(

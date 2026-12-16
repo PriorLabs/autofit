@@ -6,7 +6,9 @@ renders `report_facts` as they are; it computes positions, never numbers.
 
 from __future__ import annotations
 
+from base64 import b64encode
 from html import escape
+from pathlib import Path
 
 from autofit.core.report_facts import fmt_count, fmt_score
 
@@ -21,6 +23,14 @@ SUNKEN = "#f1f1f7"
 MEMBER_COLORS = [BLUE, PLUM, PURPLE, GOLD, "#9c9cc3", "#4c4c97"]
 MEMBER_INK = ["#f8f8f9", "#0c0c0c", "#f8f8f9", BLUE, BLUE, "#f8f8f9"]
 
+_ICON = b64encode((Path(__file__).parent.parent / "icon.png").read_bytes()).decode(
+    "ascii"
+)
+BRAND = (
+    f'<span class="brand"><img width="30" height="30" alt="" '
+    f'src="data:image/png;base64,{_ICON}">Autofit</span>'
+)
+
 CSS = """
 :root{color-scheme:light}
 *{box-sizing:border-box}
@@ -32,9 +42,10 @@ a{color:#101075}a:hover{color:#3f2670}
 .top{background:#fff;border-bottom:1px solid #cfcfe3}
 .wrap{max-width:1120px;margin:0 auto;padding:0 clamp(16px,5vw,56px)}
 .top .wrap{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between;padding-top:16px;padding-bottom:16px}
-.brand{font-weight:600;font-size:18px;color:#101075;letter-spacing:-.01em}
+.brand{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:18px;color:#101075;letter-spacing:-.01em}
 .muted{color:#596773}
 .small{font-size:13px}
+.mono.small{overflow-wrap:anywhere}
 .meta{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:#596773}
 .eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#596773}
 h1{margin:0;font-weight:600;font-size:clamp(32px,5vw,48px);line-height:1.1;letter-spacing:-.02em;color:#101075;max-width:860px}
@@ -396,8 +407,8 @@ def stack_bar(members: list[dict]) -> str:
 # -- the report page ----------------------------------------------------------
 
 
-def _diff_block(exp: dict) -> str:
-    diff = exp.get("diff")
+def diff_block(diff: dict | None, error: str | None) -> str:
+    """The script changes and any error from running the experiment."""
     if not diff:
         body = (
             '<div class="dh"><span>No script to compare: a setup run Autofit '
@@ -418,8 +429,8 @@ def _diff_block(exp: dict) -> str:
             f'  <span style="color:#7a3f5b">&minus;{diff["removed"]}</span> lines</span></div>'
             f'<pre class="mono">{"".join(lines) or "<span class=c>(no change)</span>"}</pre>'
         )
-    if exp.get("error"):
-        body += f'<div class="err mono">{e(exp["error"])}</div>'
+    if error:
+        body += f'<div class="err mono">{e(error)}</div>'
     return f'<div class="diff">{body}</div>'
 
 
@@ -437,7 +448,7 @@ def _experiment_row(exp: dict) -> str:
         f'<span class="sc mono">{e(exp["score_text"])}</span>'
         f'<span class="chip mono{" up" if up else ""}">{e(change)}</span>'
         f'<span class="mem{" on" if member else ""}"{tip}></span>'
-        f"</summary>{_diff_block(exp)}</details>"
+        f"</summary>{diff_block(exp.get('diff'), exp.get('error'))}</details>"
     )
 
 
@@ -1000,7 +1011,7 @@ def render_html(facts: dict) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{e(title)}: Autofit report</title><style>{CSS}</style></head><body>"
         '<div class="top"><div class="wrap"><div style="display:flex;gap:10px;align-items:baseline">'
-        '<span class="brand">Autofit</span><span class="mono small muted">report</span></div>'
+        f'{BRAND}<span class="mono small muted">report</span></div>'
         f'<div class="meta mono">{"".join(f"<span>{e(m)}</span>" for m in meta if m)}</div></div></div>'
         '<div class="wrap"><div class="head">'
         f"<h1>{e(title)}</h1>"

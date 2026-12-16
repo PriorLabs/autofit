@@ -27,7 +27,6 @@ from decimal import Decimal, InvalidOperation
 
 _logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
 # The whole text step, retry included, gets this long; then the template stands.
 DEADLINE_S = 120
 MAX_GROUPS = 7
@@ -453,7 +452,7 @@ def _shape(reply: str) -> object:
 def write_text(
     facts: dict,
     *,
-    model: str | None = DEFAULT_MODEL,
+    model: str | None,
     complete: Complete | None = None,
     attempts: int = 2,
     deadline_s: float = DEADLINE_S,

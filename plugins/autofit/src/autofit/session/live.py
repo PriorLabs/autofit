@@ -3,22 +3,24 @@
 `render_live` draws a progress snapshot (`build_progress`) with what runs and
 what waits now. The page reloads itself every few seconds while the session
 fits, so any browser can follow it without a server; it shows clock times, not
-elapsed ones, so the file only changes when the session does. The controls stay
-with the assistant the session runs from, or the `autofit` command: the page
-only shows, and names both ways.
+elapsed ones, so the file only changes when the session does. Refresh pauses
+while a script diff is open.
 """
 
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from autofit.core.metrics import display_name
-from autofit.core.report_facts import fmt_score
+from autofit.core.report_facts import experiment_diff, fmt_score
 from autofit.core.report_html import (
     BLUE,
+    BRAND,
     CSS,
     MEMBER_COLORS,
     chart_legend,
+    diff_block,
     e,
     scores_chart,
 )
@@ -43,6 +45,15 @@ LIVE_CSS = """
 .wait{background:#101075;color:#f8f8f9;padding:20px 24px;display:flex;flex-wrap:wrap;gap:16px 32px;justify-content:space-between}
 .wait .eyebrow{color:#ffd400}
 .feed .it{display:flex;flex-wrap:wrap;gap:6px 16px;padding:14px 0;border-bottom:1px solid #cfcfe3;align-items:baseline}
+.change{width:100%;min-width:0}
+.change summary{cursor:pointer;color:#101075;font-size:13px;font-weight:600;width:fit-content}
+.change summary:hover{text-decoration:underline}
+.change .diff{margin:8px 0 0;color:#0c0c0c;overflow-wrap:anywhere}
+.change .hide,.change[open] .view{display:none}
+.change[open] .hide{display:inline}
+.wait .change summary{color:#ffd400}
+.wait .change .muted{color:#e7e7f1}
+.feed .it,.aside,.wait{overflow-wrap:anywhere}
 .tag{font-size:11px;padding:1px 6px}
 .gold{background:#ffd400;color:#101075}
 .plumt{color:#b6698d;border:1px solid #b6698d}
@@ -82,7 +93,10 @@ def _status_pill(state: str, phase: str, pending: list, paused: bool) -> str:
 
 
 def _feed_item(
-    row: ExperimentRow, progress: AutofitProgress, baseline: int | None
+    row: ExperimentRow,
+    progress: AutofitProgress,
+    baseline: int | None,
+    change_block: str,
 ) -> str:
     gib = progress.greater_is_better
     ok = row.status == "success" and row.score is not None
@@ -114,7 +128,7 @@ def _feed_item(
         f'<div style="font-size:14px;line-height:1.45">{e(what)}</div></div>'
         '<div style="display:flex;gap:10px;align-items:baseline">'
         f'<span class="mono" style="font-size:14px">{e(fmt_score(row.score) if ok else "failed")}</span>'
-        f'<span class="{chip} mono">{e(change)}</span></div></div>'
+        f'<span class="{chip} mono">{e(change)}</span></div>{change_block}</div>'
     )
 
 
@@ -146,6 +160,29 @@ def render_live(
     metric = display_name(progress.metric or "score")
     direction = "higher is better" if gib else "lower is better"
     session = progress.session_id
+    folder = Path(progress.session_dir) if progress.session_dir else None
+    ran = {Path(r.dir).name for r in rows if r.dir}
+    has_diffs = False
+
+    def changes(directory: str, error: str | None = None) -> str:
+        nonlocal has_diffs
+        if not folder:
+            return ""
+        diff = experiment_diff(folder / directory, folder, ran)
+        if not diff:
+            return ""
+        has_diffs = True
+        note = (
+            '<div class="small muted">Live updates pause while a diff is open.</div>'
+            if live
+            else ""
+        )
+        return (
+            '<details class="change"><summary><span class="view">View diff</span>'
+            '<span class="hide">Hide diff</span> '
+            f'<span class="mono">+{diff["added"]} &minus;{diff["removed"]}</span>'
+            f"</summary>{note}{diff_block(diff, error)}</details>"
+        )
 
     banner = ""
     if live and pending:
@@ -155,13 +192,8 @@ def render_live(
             'flex-direction:column;gap:6px"><div class="eyebrow mono">Waits for your '
             f'decision</div><div style="font-weight:600;font-size:20px">{e(w["experiment"])}'
             f'</div><div style="font-size:14px;color:#9c9cc3">{e(w.get("description") or "")}'
-            '</div></div><div class="mono" style="display:flex;flex-direction:column;gap:6px;'
-            'font-size:13px;flex:1 1 260px"><span style="color:#9c9cc3">Tell your assistant, '
-            "or run:</span>"
-            f'<span><span style="color:#ffd400">autofit approve -s {e(session)}</span></span>'
-            f'<span><span style="color:#ffd400">autofit skip -s {e(session)}</span></span>'
-            '<span style="color:#9c9cc3">In Claude Code: /af 1 approves, /af 2 skips.</span>'
-            "</div></div>"
+            "</div></div><div>Ask your coding agent to approve or skip this experiment.</div>"
+            f"{changes(w['experiment'])}</div>"
         )
     elif state == "fitted":
         link = (
@@ -258,7 +290,15 @@ def render_live(
         if chart
         else ""
     )
-    feed = "".join(_feed_item(r, progress, baseline_number) for r in reversed(rows))
+    feed = "".join(
+        _feed_item(
+            r,
+            progress,
+            baseline_number,
+            changes(r.dir, r.error) if r.dir and r is not rows[0] else "",
+        )
+        for r in reversed(rows)
+    )
     failed = sum(1 for r in rows if r.status != "success")
     feed_block = (
         '<div class="feed"><div style="display:flex;justify-content:space-between;align-items:'
@@ -277,14 +317,14 @@ def render_live(
             f'<div style="font-size:14px;line-height:1.45">{e(r.get("description") or "")}</div>'
             '<div class="prog"><div class="slide"></div></div>'
             f'<div class="mono small muted">scoring, started {_clock(r.get("ts"))}</div>'
+            f"{changes(r['experiment'])}"
             for r in running
         )
     elif live and pending:
         now_block = f'<div class="small muted">Nothing runs while {e(pending[0]["experiment"])} waits for your decision.</div>'
     elif live and paused:
         now_block = (
-            f'<div class="small muted">Paused. Ask your assistant to resume, or run '
-            f"autofit resume -s {e(session)}.</div>"
+            '<div class="small muted">Paused. Ask your coding agent to resume.</div>'
         )
     elif live:
         now_block = (
@@ -322,19 +362,17 @@ def render_live(
         '<div class="panel" style="display:flex;flex-direction:column;gap:10px">'
         '<div class="eyebrow mono">Spend</div><div class="kv" style="border:0;padding:0">'
         f'<span class="muted">{spend}</span>'
-        f'<b class="mono">{usd}</b></div></div>'
-        f'<div style="border-top:1px solid #cfcfe3;padding-top:16px;display:flex;flex-direction:column;gap:8px">'
-        '<div class="eyebrow mono">Steer it</div>'
-        '<div class="small muted">Tell your assistant what you know, or run:</div>'
-        f'<div class="mono" style="font-size:13px;line-height:1.8;color:{BLUE}">'
-        f"autofit steer -s {e(session)} &quot;...&quot;<br>autofit pause -s {e(session)}"
-        f"<br>autofit stop -s {e(session)}</div>"
-        '<div class="small muted">In Claude Code: /af steer, /af p, /af stop.</div>'
-        '<div class="small muted">This page only shows the session. Close it any time; '
-        "the session keeps running.</div></div></div>"
+        f'<b class="mono">{usd}</b></div></div></div>'
     )
 
     refresh = f'<meta http-equiv="refresh" content="{REFRESH_S}">' if live else ""
+    if live and has_diffs:
+        refresh = (
+            f"<noscript>{refresh}</noscript>"
+            "<script>setInterval(() => {"
+            "if (!document.querySelector('details[open]')) location.reload()"
+            f"}}, {REFRESH_S * 1000})</script>"
+        )
     data = labels.get("data") or ""
     title = f"Autofit live · {data or session}"
     updated = time.strftime("%H:%M:%S", time.localtime(now))
@@ -343,7 +381,7 @@ def render_live(
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{refresh}<title>{e(title)}</title><style>{CSS}{LIVE_CSS}</style></head><body>"
         '<div class="top"><div class="wrap"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">'
-        '<span class="brand">Autofit</span>'
+        f"{BRAND}"
         f'<span class="mono small muted">{e(data + " · " if data else "")}session {e(session)}</span>'
         f"{_status_pill(state, progress.phase, pending if live else [], paused)}</div>"
         f'<div class="mono small muted">updated {updated}'

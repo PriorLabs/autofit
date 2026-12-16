@@ -77,6 +77,7 @@ from autofit.session.progress import (
 if TYPE_CHECKING:
     import pandas as pd
 
+    from autofit.core import Autofit
     from autofit.core.usage import TokensLeft
 
 # The socket protocol between a host and its clients (`control.py`). A client
@@ -294,6 +295,21 @@ def _load(path: Path) -> Any:
     # Only files this host wrote into its own session dir (train.pkl, model.pkl).
     with open(path, "rb") as f:
         return cloudpickle.load(f)
+
+
+def _script_mtimes(session: Path) -> dict[Path, int]:
+    """Track both sides of live diffs across edits under the same experiment name."""
+    folders = [session.parent]  # baseline
+    with os.scandir(session) as entries:
+        folders.extend(Path(e.path) for e in entries if e.is_dir(follow_symlinks=False))
+    mtimes = {}
+    for folder in folders:
+        script = folder / "train.py"
+        try:
+            mtimes[script] = script.lstat().st_mtime_ns
+        except OSError:
+            continue
+    return mtimes
 
 
 def _claude_account() -> str | None:
@@ -563,29 +579,37 @@ class Host:
         self.emit("question", text=text)
         self.emit("control", **control, state=self.state)
 
-    def _cv_folds(self) -> tuple[int, int]:
-        """The session's folds: one in how many rows is held out, and how many folds."""
+    def _held_out(self) -> list[int]:
+        """The rows each fold of an experiment predicts, every repeat's included."""
         profile = self.profile or {}
-        single = bool(self.config.get("single_fold"))
-        if profile.get("folds"):  # predefined folds run once
-            return int(profile["folds"]), 1 if single else int(profile["folds"])
-        n_splits = int(self.config.get("n_splits") or 8)
+        rows = int(profile.get("rows") or 0)
+        predefined = None
+        if profile.get("folds"):
+            # Sessions from before `fold_rows` was kept: about equal folds.
+            predefined = profile.get("fold_rows") or kfold_sizes(
+                rows, int(profile["folds"])
+            )
         repeats = self.config.get("n_repeats") or 1
         if repeats == "auto":
-            repeats = profile.get("n_repeats") or 1
-        return n_splits, 1 if single else n_splits * int(repeats)
+            repeats = profile.get("n_repeats") or "auto"
+        return scoring_plan(
+            rows,
+            fold_rows=predefined,
+            fold_column=profile.get("fold_column"),
+            n_splits=self.config.get("n_splits") or 8,
+            n_repeats=1 if predefined else repeats,
+            single_fold=bool(self.config.get("single_fold")),
+        )
 
     def _experiment_tokens(self) -> int | None:
         """The TabPFN tokens an experiment takes, as the API quotes it; None unknown."""
         if self._tokens_per_experiment is None and self.profile:
             from autofit.core.usage import experiment_tokens
 
-            n_splits, n_folds = self._cv_folds()
             self._tokens_per_experiment = experiment_tokens(
                 int(self.profile.get("rows") or 0),
                 int(self.profile.get("features") or 0),
-                n_splits,
-                n_folds,
+                self._held_out(),
             )
         return self._tokens_per_experiment
 
@@ -594,27 +618,14 @@ class Host:
 
         None when the API cannot tell either, or the account has no limit.
         """
-        from concurrent.futures import ThreadPoolExecutor
+        from autofit.core.usage import budget_fit, with_tokens_left
 
-        from autofit.core.usage import tokens_left
-
-        # Two questions to the API at once: each may take up to its timeout.
-        with ThreadPoolExecutor(2, thread_name_prefix="tabpfn-usage") as pool:
-            asked_left = pool.submit(tokens_left)
-            per = self._experiment_tokens()
-            left = asked_left.result()
+        if self._endpoint is not None:
+            return None  # an endpoint counts no TabPFN tokens: the API is not asked
+        per, left = with_tokens_left(self._experiment_tokens)
         self._keep_tabpfn_left(left)
-        if per is None or left is None or left.left is None:
-            return None
-        return {
-            "budget": experiments,
-            "tokens_per_experiment": per,
-            "tokens_for_budget": per * experiments,
-            "tokens_left": left.left,
-            "period": left.period,
-            "resets": left.resets,
-            "experiments_that_fit": left.left // per,
-        }
+        fit = budget_fit(per, left, experiments)
+        return fit if fit and fit["tokens_left"] is not None else None
 
     def _ask_accounts(self) -> None:
         """Who pays for the agent's Claude use, and the TabPFN tokens left."""
@@ -766,7 +777,10 @@ class Host:
                 self._last_mtimes = mtimes
                 self.publish_progress()
         self._announce_pending()
-        self.write_live()
+        # A custom metric can create the work directory before the fit has
+        # chosen where to publish the live page. The source is set afterwards.
+        if self.source:
+            self.write_live()
 
     def _announce_pending(self) -> None:
         """Tell the clients about each experiment that waits for a decision."""
@@ -867,6 +881,7 @@ class Host:
                 self.state,
                 self.phase,
                 mtimes,
+                _script_mtimes(session) if session else None,
                 tuple(r.get("experiment") for r in running),
                 tuple(r.get("experiment") for r in pending),
                 paused,
@@ -1616,6 +1631,7 @@ class Host:
         self._baseline_unchecked = True
         with self.lock:
             self.save_meta()
+        self.write_live(force=True)
         self.emit(
             "fit.started",
             re=cmd.get("id"),
@@ -1624,6 +1640,7 @@ class Host:
             n_features=X.shape[1],
             tables={n: len(t) for n, t in tables.items()},
             work_dir=str(self.work_dir),
+            live=self.live_path,
             tabpfn=tabpfn,
             claude_account=self.claude_account,
         )
@@ -1791,7 +1808,7 @@ class Host:
             round=self.round,
         )
 
-    def _write_report_text(self, af: object) -> None:
+    def _write_report_text(self, af: Autofit) -> None:
         """Have the model write the report's text, once the model is saved.
 
         The fit wrote the page with template text; this replaces it with the
@@ -1800,9 +1817,10 @@ class Host:
         after a stop (the user asked for the end) or with `report_model` None.
         """
         from autofit.core.report import add_text
-        from autofit.core.report_text import DEFAULT_MODEL
 
-        model = self.config.get("report_model", DEFAULT_MODEL)
+        model = self.config.get("report_model", "agent")
+        if model == "agent":
+            model = af.model
         session_dir = getattr(af, "session_dir_", None)
         # Claude's usage limit would refuse the call: the template text stands.
         if not model or not session_dir or self.stop_reason in ("stop", "claude_limit"):
@@ -2420,8 +2438,8 @@ def data_profile(X: pd.DataFrame, y: pd.Series, task: str) -> dict:
         "folds": None,
     }
     if folds:
-        values = pd.to_numeric(X[folds[0]], errors="coerce")
-        out["folds"] = int(values[values >= 0].nunique())
+        out["fold_rows"] = fold_rows(X[folds[0]])
+        out["folds"] = len(out["fold_rows"])
     if task == "classification":
         shares = y.value_counts(normalize=True, dropna=True)
         out["classes"] = int(len(shares))
@@ -2511,37 +2529,115 @@ def _earlier_note(scripts: dict) -> str:
     )
 
 
-def check_data(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
-    """Data a fit cannot run on, refused before it starts."""
+def fold_rows(column: pd.Series) -> list[int]:
+    """The rows each predefined fold validates on, in the order they run.
+
+    One per non-negative value of the `fold` column, lowest first (the one a
+    single fold keeps); negative rows only ever train.
+    """
+    import numpy as np
     import pandas as pd
 
-    folds = [c for c in X.columns if str(c).lower() == "fold"]
-    if folds:
-        # Predefined folds (Autofit's reserved `fold` column) replace n_splits:
-        # each non-negative value validates once, negative rows only ever train.
-        # One fold is a holdout (the latest rows of a time order) and needs
-        # rows that train.
-        if config.get("n_repeats", 1) != 1:
+    values = pd.to_numeric(column, errors="coerce")
+    counts = (
+        values[np.isfinite(values) & (values >= 0)]
+        .astype(int)
+        .value_counts()
+        .sort_index()
+    )
+    return [int(n) for n in counts]
+
+
+def check_fold_column(column: pd.Series) -> None:
+    """Refuse a `fold` column that leaves no fold with rows to train on.
+
+    One fold is a holdout (the latest rows of a time order) and needs rows
+    that train: a negative value.
+    """
+    import numpy as np
+    import pandas as pd
+
+    values = pd.to_numeric(column, errors="coerce")
+    if np.isinf(values).any():
+        raise ValueError(
+            f"the {column.name!r} column has an infinite value: give each row "
+            "the number of its fold, or a negative one to only train"
+        )
+    n_folds = len(fold_rows(column))
+    if n_folds < 1 or (n_folds == 1 and not (values < 0).any()):
+        raise ValueError(
+            f"the {column.name!r} column validates on no fold with rows left to "
+            "train on: give at least 2 folds, or 1 fold and the training rows "
+            "a negative value"
+        )
+
+
+def kfold_sizes(rows: int, n_splits: int) -> list[int]:
+    """The rows each of `n_splits` shuffled folds predicts; the first get a row more."""
+    size, extra = divmod(rows, n_splits)
+    return [size + (i < extra) for i in range(n_splits)]
+
+
+def scoring_plan(
+    rows: int,
+    *,
+    fold_rows: list[int] | None = None,
+    fold_column: str | None = None,
+    n_splits: int = 8,
+    n_repeats: int | str | None = 1,
+    single_fold: bool = False,
+) -> list[int]:
+    """The rows each fold of one experiment predicts, in the order they run.
+
+    Every repeat's folds are included; with `single_fold`, only the first.
+    `fold_rows` are a `fold` column's own folds (`fold_rows()`), which replace
+    `n_splits` and run once. `n_repeats` is a number or "auto". Raises
+    ValueError on a plan the fit refuses, the same for the quote and the start.
+    """
+    if fold_rows is not None:
+        if n_repeats not in (None, 1):
             # Autofit runs predefined folds once: they are the same every time.
             raise ValueError(
-                f"the {folds[0]!r} column sets the folds, and Autofit runs them "
-                "once: leave out cv_repeats (n_repeats)"
+                f"the {fold_column or 'fold'!r} column sets the folds, and "
+                "Autofit runs them once: leave out cv_repeats (n_repeats)"
             )
-        values = pd.to_numeric(X[folds[0]], errors="coerce")
-        n_folds = values[values >= 0].nunique()
-        if n_folds < 1 or (n_folds == 1 and not (values < 0).any()):
-            raise ValueError(
-                f"the {folds[0]!r} column validates on no fold with rows left to "
-                "train on: give at least 2 folds, or 1 fold and the training rows "
-                "a negative value"
-            )
-    elif not config.get("single_fold") and len(X) < 2 * (
-        n_splits := int(config.get("n_splits") or 8)
-    ):
+        return list(fold_rows[:1] if single_fold else fold_rows)
+    if not isinstance(n_splits, int) or isinstance(n_splits, bool) or n_splits < 2:
+        raise ValueError(f"cv_folds (n_splits) must be at least 2, not {n_splits!r}")
+    if n_repeats == "auto":
+        from autofit.core.evaluate import _auto_n_repeats
+
+        n_repeats = _auto_n_repeats(rows)
+    elif n_repeats is None:
+        n_repeats = 1
+    elif not isinstance(n_repeats, int) or isinstance(n_repeats, bool) or n_repeats < 1:
         raise ValueError(
-            f"{len(X)} rows: {n_splits}-fold cross-validation needs at least "
+            f"cv_repeats (n_repeats) must be at least 1 or auto, not {n_repeats!r}"
+        )
+    if not single_fold and rows < 2 * n_splits:
+        raise ValueError(
+            f"{rows} rows: {n_splits}-fold cross-validation needs at least "
             f"{2 * n_splits}"
         )
+    sizes = kfold_sizes(rows, n_splits)
+    return sizes[:1] if single_fold else sizes * n_repeats
+
+
+def check_data(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
+    """Data a fit cannot run on, refused before it starts."""
+    folds = [c for c in X.columns if str(c).lower() == "fold"]
+    # Predefined folds (Autofit's reserved `fold` column) replace n_splits:
+    # each non-negative value validates once, negative rows only ever train.
+    scoring_plan(
+        len(X),
+        fold_rows=fold_rows(X[folds[0]]) if folds else None,
+        fold_column=str(folds[0]) if folds else None,
+        n_splits=config.get("n_splits") or 8,
+        n_repeats=config.get("n_repeats", 1),
+        single_fold=bool(config.get("single_fold")),
+    )
+    if folds:
+        check_fold_column(X[folds[0]])
     if config.get("task") == "classification" and y.nunique(dropna=True) < 2:
         raise ValueError("the target has a single class: nothing to classify")
     classes = y.nunique(dropna=True)

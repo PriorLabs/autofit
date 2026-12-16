@@ -92,15 +92,16 @@ def _final_ensemble(records: list[dict], excluded: set[str]) -> dict | None:
     return None
 
 
-def _diff(record: dict, run_id: str, session: Path, ran: set[str]) -> dict | None:
+def experiment_diff(directory: Path, session: Path, ran: set[str]) -> dict | None:
     """The experiment's change against the script it started from, cut to fit."""
     work = session.parent
-    script = Path(record.get("dir") or "") / "train.py"
+    run_id = directory.name
+    script = directory / "train.py"
     if not diffs.inside(script, work):
         return None
     try:
         new = diffs.script_lines(script)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     candidates = [
         (path, label)
@@ -149,7 +150,7 @@ def _baseline_script(records: list[dict], session: Path) -> str | None:
                 continue
             try:
                 return "".join(diffs.script_lines(path)).rstrip()
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 continue
     return None
 
@@ -434,7 +435,9 @@ def build_facts(
                 else "",
                 "share": share,
                 "share_text": fmt_share(share) if share is not None else "",
-                "diff": _diff(record, run_id, session, ran) if i else None,
+                "diff": experiment_diff(Path(record["dir"]), session, ran)
+                if i and record.get("dir")
+                else None,
             }
         )
 

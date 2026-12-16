@@ -61,7 +61,6 @@ def test__fit__csv__model_report_and_session_json(
     written = harness.wait_for(lambda e: e["type"] == "report.text")
 
     assert result["type"] == "fit.result", result.get("message")
-    assert written["model"] == "claude-sonnet-5-5"
     assert Path(result["model_path"]).is_file()
     report = tmp_path / f"autofit-report-{harness.host.session_id}.html"
     assert result["report_path"] == str(report) and report.is_file()
@@ -74,6 +73,7 @@ def test__fit__csv__model_report_and_session_json(
     assert meta["state"] == "fitted" and meta["target"] == "churn"
     assert meta["live"] == str(live)
     assert meta["config"]["model"] == "claude-opus-5-5"
+    assert written["model"] == meta["config"]["model"]
     assert meta["config"]["effort"] == "high"
     assert meta["config"]["task"] == "classification"
     assert meta["best"]["name"] and meta["n_experiments"] >= 1
@@ -757,6 +757,37 @@ def test__metric_mismatch__custom_metric_name__left_to_its_own_check(task: str) 
     assert metric_mismatch("rmse", "classification") is not None
 
 
+def test__fit__watch_during_metric_setup__announces_the_page_that_updates(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit.session import host
+
+    csv = yes_no(churn_csv(tmp_path / "churn.csv"))
+    metric = tmp_path / "churn_metric.py"
+    metric.write_text(CALL_COST)
+    check_data = host.check_data
+
+    def check_while_watching(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
+        # The metric copy has created the work directory before setup is complete.
+        harness.host._watch_once()
+        check_data(X, y, config)
+
+    monkeypatch.setattr(host, "check_data", check_while_watching)
+    started = harness.request(
+        {
+            "type": "fit",
+            "data": {"csv": str(csv), "target": "churn"},
+            "config": {**CONFIG, "metric": None, "metric_file": str(metric)},
+            "report_dir": str(tmp_path),
+        }
+    )
+    live = tmp_path / f"autofit-live-{harness.host.session_id}.html"
+    assert started["live"] == str(live)
+    assert "churn.csv" in live.read_text()
+    harness.wait_for(lambda e: e["type"] == "fit.result")
+    assert "The session has ended" in live.read_text()
+
+
 def test__fit__metric_file_with_a_flipped_direction__fit_error_before_the_baseline(
     harness: HostHarness, tmp_path: Path
 ) -> None:
@@ -906,7 +937,9 @@ def test__write_report_text__its_cost_counts_and_survives_a_new_round(
         lambda *a, **k: {"source": "llm", "cost_usd": 0.03, "note": None},
     )
 
-    host._write_report_text(types.SimpleNamespace(session_dir_=str(tmp_path)))
+    host._write_report_text(
+        types.SimpleNamespace(session_dir_=str(tmp_path), model="claude-opus-5-5")
+    )
     host.on_hook({"type": "agent.usage", "stats": {"cost": 0.1, "tokens": {}}})
 
     assert host.text_done.is_set()
@@ -990,11 +1023,15 @@ def test__continue__new_model_and_effort__this_round_and_the_next_use_them(
     harness: HostHarness, tmp_path: Path
 ) -> None:
     _fit(harness, tmp_path)
+    harness.wait_for(lambda e: e["type"] == "report.text")
+    after = len(harness.events)
 
     reply = harness.request(
         {"type": "continue", "iterations": 1, "model": "fable", "effort": "max"}
     )
     harness.wait_for(lambda e: e["type"] == "fit.result" and e["round"] == 2)
+    written = harness.wait_for(lambda e: e["type"] == "report.text", after=after)
+    assert written["model"] == reply["model"]
     harness.request({"type": "continue", "iterations": 1})
     harness.wait_for(lambda e: e["type"] == "fit.result" and e["round"] == 3)
 
@@ -1350,6 +1387,69 @@ def test__check_data__predefined_folds__their_count_not_n_splits(
             check_data(two, y, {"task": "regression", "n_repeats": repeats})
     with pytest.raises(ValueError, match="needs at least 16"):
         check_data(two.drop(columns="fold"), y, {"task": "regression"})
+
+
+@pytest.mark.parametrize(
+    ("args", "held_out"),
+    [
+        ({"rows": 40, "n_splits": 7}, [6] * 5 + [5] * 2),
+        ({"rows": 40, "n_splits": 4, "n_repeats": 2}, [10] * 8),
+        ({"rows": 40, "n_splits": 4, "n_repeats": None}, [10] * 4),
+        ({"rows": 2_000, "n_splits": 8, "n_repeats": "auto"}, [250] * 40),
+        ({"rows": 40, "n_splits": 7, "single_fold": True}, [6]),
+        ({"rows": 3, "n_splits": 8, "single_fold": True}, [1]),
+        ({"rows": 50, "fold_rows": [20, 15, 5]}, [20, 15, 5]),
+        ({"rows": 50, "fold_rows": [20, 15], "single_fold": True}, [20]),
+    ],
+)
+def test__scoring_plan__the_rows_each_fold_predicts(
+    args: dict, held_out: list[int]
+) -> None:
+    from autofit.session.host import scoring_plan
+
+    assert scoring_plan(args.pop("rows"), **args) == held_out
+
+
+@pytest.mark.parametrize(
+    ("args", "refused"),
+    [
+        ({"rows": 15, "n_splits": 8}, "needs at least 16"),
+        ({"rows": 40, "n_splits": 1}, "at least 2"),
+        ({"rows": 40, "n_splits": True}, "at least 2"),
+        ({"rows": 40, "n_repeats": 0}, "at least 1 or auto"),
+        ({"rows": 40, "n_repeats": "2"}, "at least 1 or auto"),
+        (
+            {"rows": 40, "fold_rows": [20, 20], "fold_column": "Fold", "n_repeats": 2},
+            "'Fold' column sets the folds",
+        ),
+    ],
+)
+def test__scoring_plan__a_plan_the_fit_refuses__said(args: dict, refused: str) -> None:
+    from autofit.session.host import scoring_plan
+
+    with pytest.raises(ValueError, match=refused):
+        scoring_plan(args.pop("rows"), **args)
+
+
+def test__held_out__session_from_before_fold_rows__about_equal_folds() -> None:
+    from autofit.session.host import Host
+
+    host = Host.__new__(Host)
+    host.config, host.profile = {}, {"rows": 40, "folds": 3, "fold_column": "fold"}
+
+    assert host._held_out() == [14, 13, 13]
+    host.config = {"single_fold": True}
+    assert host._held_out() == [14]
+
+
+def test__fold_column__infinite_value__refused_and_never_a_fold() -> None:
+    from autofit.session.host import check_fold_column, fold_rows
+
+    column = pd.Series([0, 1, float("inf"), -1, 1], name="fold")
+
+    assert fold_rows(column) == [1, 2]
+    with pytest.raises(ValueError, match="infinite value"):
+        check_fold_column(column)
 
 
 def test__data_profile__mixed_frame__kinds_missing_and_classes(tmp_path: Path) -> None:

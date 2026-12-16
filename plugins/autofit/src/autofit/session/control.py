@@ -348,6 +348,7 @@ def start(
     folder), and to the session folder as `report.html`. A start the host refuses
     (bad data or settings) leaves no session behind.
 
+    `live` is the path to the live HTML page if the host could write it.
     `warnings` names the files and folders `context` points to outside the
     session folder, which the agent cannot read, with how to pass them instead.
     """
@@ -442,15 +443,19 @@ def start(
     claude = _claude_line(started.get("claude_account"), model)
     if claude:
         text += " " + claude
+    live = started.get("live")
+    if live:
+        text += f"\nOpen this file in your browser to follow the session.\n{live}"
     given = [csv, *lookup.values(), test_rows, *copied]
     warnings = _path_warnings(
         [context], session_dir, given=given, phase="start", tables=lookup
     )
     if warnings:
-        text += " " + " ".join(warnings)
+        text += "\n" + " ".join(warnings)
     return {
         "session_id": session_id,
         "session_dir": str(session_dir),
+        "live": live,
         "state": "fitting",
         "approval": approval,
         "rows": rows,
@@ -494,12 +499,10 @@ def _claude_line(account: str | None, model: str | None) -> str | None:
 def _tabpfn_line(tabpfn: dict) -> str:
     """What the budget takes of the TabPFN tokens left, and a budget that fits."""
     budget = int(tabpfn["budget"])
-    resets = f", resets {tabpfn['resets']}" if tabpfn.get("resets") else ""
     line = (
         f"TabPFN: an experiment takes about {tabpfn['tokens_per_experiment']:,} "
-        f"tokens, the budget of {budget} about {tabpfn['tokens_for_budget']:,}; the "
-        f"account has {tabpfn['tokens_left']:,} left of its {tabpfn['period']} "
-        f"limit{resets}."
+        f"tokens, the budget of {budget} about {tabpfn['tokens_for_budget']:,}; "
+        f"{_tokens_left_clause(tabpfn)}."
     )
     fit = int(tabpfn["experiments_that_fit"])
     if fit >= budget:
@@ -2195,6 +2198,154 @@ def _check_tabpfn_endpoint(check: Callable[..., None]) -> bool:
     return True
 
 
+def quote_tokens(
+    data: str | Path,
+    *,
+    target: str,
+    drop_columns: list[str] | None = None,
+    cv_folds: int | None = None,
+    cv_repeats: int | str | None = None,
+    budget: int = 20,
+) -> dict:
+    """The TabPFN tokens of one experiment on this CSV, on all folds and on one.
+
+    For the scoring question, before the session starts. The data is counted
+    and checked as `start` does: rows, and columns without the target, a `fold`
+    column and `drop_columns`. A `fold` column's folds, by their own rows,
+    replace `cv_folds` (8) and take no `cv_repeats` (a number or "auto").
+    `tabpfn` is `usage.fold_quote`'s answer for `budget` experiments, or None
+    when the API cannot tell or the user's endpoint is set (no tokens counted).
+    Lookup tables are left out: the columns they add take a little more.
+    """
+    import pandas as pd
+
+    from autofit.core import usage
+    from autofit.session.host import check_fold_column, fold_rows, scoring_plan
+    from autofit.session.host import drop_columns as checked_drops
+
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget < 1:
+        raise ControlError(f"budget must be at least 1, not {budget!r}")
+    path = _csv_file(data)
+    header = [str(c) for c in pd.read_csv(path, nrows=0).columns]
+    if target not in header:
+        raise ControlError(f"no column {target!r} in {path.name}")
+    features = [c for c in header if c != target]
+    folds = [c for c in features if c.lower() == "fold"]
+    try:
+        drops = checked_drops(
+            pd.DataFrame(columns=features), drop_columns, target=target
+        )
+        if folds:
+            column = pd.read_csv(path, usecols=[folds[0]])[folds[0]]
+            rows, predefined = len(column), fold_rows(column)
+        else:
+            # The target's labels are short whatever the table holds: read in
+            # parts, quoted line breaks counted right.
+            chunks = pd.read_csv(path, usecols=[target], chunksize=200_000)
+            rows, predefined = sum(len(chunk) for chunk in chunks), None
+        if rows == 0:
+            raise ValueError(f"{path.name} has no rows")
+        held_out = scoring_plan(
+            rows,
+            fold_rows=predefined,
+            fold_column=folds[0] if folds else None,
+            n_splits=8 if cv_folds is None else cv_folds,
+            n_repeats=cv_repeats,
+        )
+        if folds:
+            check_fold_column(column)
+    except ValueError as e:
+        raise ControlError(str(e)) from e
+    columns = sum(c not in {*folds, *drops} for c in features)
+    n_folds = len(predefined) if folds else 8 if cv_folds is None else cv_folds
+    repeats = len(held_out) // n_folds
+    from autofit import settings
+
+    # On the user's endpoint no TabPFN tokens are counted: the API is not asked.
+    on_endpoint = settings.endpoint() is not None
+    quote = None if on_endpoint else usage.fold_quote(rows, columns, held_out, budget)
+    text = (
+        "TabPFN runs on your own endpoint: it counts no TabPFN tokens."
+        if on_endpoint
+        else _quote_line(quote, n_folds, repeats)
+    )
+    return {
+        "rows": rows,
+        "columns": columns,
+        "folds": n_folds,
+        "fold_column": folds[0] if folds else None,
+        "repeats": repeats,
+        "budget": budget,
+        "tabpfn": quote,
+        "text": text,
+    }
+
+
+def _quote_line(quote: dict | None, n_folds: int, repeats: int) -> str:
+    """`quote_tokens`' answer in a line: the tokens per experiment, and what fits."""
+    if quote is None:
+        return "The TabPFN API could not quote this table's tokens."
+    every, one = quote["all_folds"], quote["one_fold"]
+    several = n_folds * repeats > 1
+    scoring = _count(n_folds, "fold") + (f", {repeats} times" if repeats > 1 else "")
+    per_all, per_one = every["tokens_per_experiment"], one["tokens_per_experiment"]
+    line = f"An experiment takes about {per_all:,} TabPFN tokens"
+    line += (
+        f" on {scoring}, about {per_one:,} on one" if several else " on its one fold"
+    )
+    line += "; " + _tokens_left_clause(every) + "."
+    fit_all, fit_one = every["experiments_that_fit"], one["experiments_that_fit"]
+    if fit_all is None:
+        return line
+    advised, reset = quote["one_fold_advised"], fit_one == 0
+    if reset:
+        # Not one experiment runs now: what fits once the limit resets.
+        after = every["after_reset"] or 0
+        if per_one > after:
+            return line + (
+                f" One experiment takes more than the {after:,} tokens the account "
+                "has once the limit resets."
+            )
+        line += " The next experiment can run once the limit resets."
+        fit_all, fit_one = after // per_all, after // per_one
+    fits = _what_fits(every["budget"], fit_all, fit_one, several, advised, reset)
+    return line + " " + fits
+
+
+def _what_fits(
+    budget: int, fit_all: int, fit_one: int, several: bool, advised: bool, reset: bool
+) -> str:
+    """How many of the `budget` experiments fit, on all folds and on one.
+
+    In what is left, or once the limit resets when not one runs before.
+    """
+    when = "once it resets" if reset else "in what is left"
+    if fit_all >= budget:
+        on = " on all folds" if several else ""
+        return f"A budget of {budget} fits{on}" + (f" {when}." if reset else ".")
+    if advised:
+        if fit_one >= budget:
+            return f"One fold is recommended: a budget of {budget} fits on it {when}."
+        line = f"One fold is recommended: about {_count(fit_one, 'experiment')}"
+        line += f" {'fits' if fit_one == 1 else 'fit'} on it {when}"
+        return line + (f", {fit_all} on all folds." if fit_all else ".")
+    if not several:
+        verb = "fits" if fit_all == 1 else "fit"
+        return f"About {fit_all} of the {budget} experiments {verb} {when}."
+    return f"About {fit_all} experiments fit on all folds {when}, {fit_one} on one."
+
+
+def _tokens_left_clause(fit: dict) -> str:
+    """What the TabPFN account has left, from `usage.budget_fit`'s answer."""
+    if fit["tokens_left"] is None:
+        return "the account has no token limit"
+    resets = f", resets {fit['resets']}" if fit.get("resets") else ""
+    return (
+        f"the account has {fit['tokens_left']:,} left of its {fit['period']} "
+        f"limit{resets}"
+    )
+
+
 def list_sessions(
     session_root: str | Path | None = None,
     *,
@@ -2457,7 +2608,7 @@ def changes(
 def _changes(path: Path, experiments: Path, work: Path) -> dict | None:
     try:
         new = _script_lines(path, work)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     ran = {Path(r["dir"]).name for r in read_records(experiments)}
     candidates = [
