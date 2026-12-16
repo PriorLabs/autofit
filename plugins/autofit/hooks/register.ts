@@ -172,6 +172,7 @@ export type Status = {
   resumable?: boolean
   /** What `continue` without a count does: resume, rebuild the final model, or 5 more. */
   continue?: { mode: 'resume' | 'rebuild' | 'more'; iterations: number }
+  live: string | null
   report: string | null
   model_path: string | null
   /** The latest `predict` or `score` with the model; null when there was none. */
@@ -393,7 +394,7 @@ type Actions = {
   control: (args: string[]) => void
   decide: (action: Action, via: Via, text?: string) => void
   select: (experiment: string) => void
-  copy: (text: string) => void
+  copy: (path: string, label: string) => void
   /** An Approve or Skip pressed while nothing waits: its digit goes to the prompt. */
   pass: (digit: string) => void
   /** Follow this session in the sidebar. */
@@ -544,7 +545,7 @@ const VERBS: Record<string, { takes: Takes; usage: string }> = {
   detach: { takes: 'nothing', usage: '/af detach' },
   name: { takes: 'maybe text', usage: '/af name <a name for the session> (nothing drops it)' },
   archive: { takes: 'text', usage: '/af archive <session id>' },
-  copy: { takes: 'text', usage: '/af copy report | model | folder' },
+  copy: { takes: 'text', usage: '/af copy live | report | model | folder' },
   feedback: { takes: 'maybe text', usage: '/af feedback [what went wrong]' },
 }
 /** Verbs whose answer is the CLI's own text, printed as it is. */
@@ -558,7 +559,7 @@ const HINT =
   'edit <what to change> | budget <n> | continue [n] | base <exp> | ' +
   'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | ' +
   'status | results | recap | log | sessions | watch <session> | detach | name <text> | archive <session> | ' +
-  'copy report|model|folder | feedback [what went wrong] | doctor | login'
+  'copy live|report|model|folder | feedback [what went wrong] | doctor | login'
 
 /** `autofit doctor`'s token details that a sign-in fixes: none yet, or a login token refused. */
 const NO_TOKEN = 'no TabPFN API token'
@@ -1164,7 +1165,7 @@ export function register(on: On, _options: PluginOptions = {}) {
     ) {
       starting = null
     }
-    const ended = before?.session_id === next.session_id && before.running && !next.running
+    const ended = before?.session_id === next.session_id && isFitting(before) && !isFitting(next)
     if (before?.session_id !== next.session_id) {
       following = true
       newestRow = null
@@ -1691,10 +1692,10 @@ export function register(on: On, _options: PluginOptions = {}) {
         void readDiff(selected)
       }
     },
-    copy: text => {
-      void host?.copy(text).then(
-        () => note(`copied ${text}`),
-        () => note(`could not copy; the path is ${text}`),
+    copy: (path, label) => {
+      void host?.copy(path).then(
+        () => note(`copied ${label} path`),
+        () => note(`could not copy the path. ${path}`),
       )
     },
     attach: id => {
@@ -1916,7 +1917,10 @@ export function register(on: On, _options: PluginOptions = {}) {
         await $.store.set(DOCTOR_CHECKED, release)
       },
       copy: async text => {
-        await $.ui.copy({ text })
+        const result = await $.ui.copy({ text })
+        if (!result.isCopied) {
+          throw new Error(result.reason)
+        }
       },
       submit: async text => {
         await $.prompt.submit({ text })
@@ -2237,22 +2241,24 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (verb === 'copy') {
       // The sidebar's copy buttons, for terminals where clicks do not arrive.
       const paths: Record<string, string | null | undefined> = {
+        live: status?.live,
         report: status?.report,
         model: status?.model_path,
         folder: status?.session_dir,
       }
       if (!(rest in paths)) {
-        return { text: `Copy what: report, model or folder?\nUsage: ${spec.usage}` }
+        return { text: `Usage: ${spec.usage}` }
       }
       const path = paths[rest]
       if (!path) {
-        return { text: status ? `No ${rest} yet for session ${status.session_id}.` : 'No session followed here: /af watch <id> first.' }
+        const label = rest === 'live' ? 'live page' : rest
+        return { text: status ? `No ${label} yet for session ${status.session_id}.` : 'No session followed here: /af watch <id> first.' }
       }
       try {
         await host.copy(path)
         return { text: `Copied ${path}` }
       } catch {
-        return { text: `Could not copy; the path is ${path}` }
+        return { text: `Could not copy the path. ${path}` }
       }
     }
     if (verb === 'feedback') {
@@ -3027,28 +3033,25 @@ type View = {
 }
 
 /**
- * The sidebar: the session at a glance, then what runs now (or how it ended),
- * the controls, every experiment oldest first, the steer tip, and the bottom
- * bar. Running or not, the same number of elements take the focus above the
- * list, and new experiments go in at its end, before the bottom bar, so the
- * focus ring above the list never moves. Docked, the sidebar fills the pane: the
- * bottom bar sits at its bottom while the list fits, after the list once it does
- * not.
+ * Keep the controls above the experiments so their tab order stays fixed as
+ * the list grows. The bottom bar sits at the foot of the pane while the list
+ * fits and follows the list once it overflows.
  */
 function sidebar(ui: Ui, s: Status, view: View): RenderElement {
   const { Box, Button } = ui
   const w = view.width
+  const setup = setupBlock(ui, s, view)
   return Box({
     flexDirection: 'column',
     minHeight: view.rows,
     children: present([
       header(ui, s, view),
       view.compact ? null : rule(ui, w),
-      view.compact || !s.setup ? null : setupBlock(ui, s, s.setup, view),
-      view.compact || !s.setup ? null : rule(ui, w),
+      setup,
+      view.compact || !setup ? null : rule(ui, w),
       view.compact ? numbersLine(ui, s, w) : numbers(ui, s, view),
       view.compact ? null : rule(ui, w),
-      s.running ? now(ui, s, view) : results(ui, s, view),
+      isFitting(s) ? now(ui, s, view) : results(ui, s, view),
       rule(ui, w),
       table(ui, s, s.experiments ?? [], view),
       view.compact || !s.siblings?.length ? null : sameData(ui, s, s.siblings, view),
@@ -3078,7 +3081,7 @@ function sessionKeys(s: Status, view: View): string[] {
     'enter presses',
     isLive(s) ? 'p pause · a approval' : null,
     view.waiting.length ? '1 approve · 2 skip' : null,
-    !s.running ? 'c continue' : null,
+    !isFitting(s) ? 'c continue' : null,
     'esc back',
   ]
   return keys.filter((k): k is string => k !== null)
@@ -3212,7 +3215,7 @@ function bottomBar(
 
 /** Whether pause and approval still change anything: not once the agent is done or stopping. */
 function isLive(s: Status): boolean {
-  return s.running && !s.stopping && s.phase !== 'retrain' && s.phase !== 'done'
+  return isFitting(s) && !s.stopping && s.phase !== 'retrain' && s.phase !== 'done'
 }
 
 function header(ui: Ui, s: Status, view: View): RenderElement {
@@ -3344,8 +3347,7 @@ function gain(score: number | null | undefined, s: Status): string {
 }
 
 /**
- * What runs and what waits, then Approve, Skip, Pause and Approval: always these
- * four while the session runs, inert when they change nothing.
+ * Keep the review controls in place even when there is nothing to approve.
  */
 function now(ui: Ui, s: Status, view: View): RenderElement {
   const { Box, Text, Button } = ui
@@ -3493,29 +3495,18 @@ function now(ui: Ui, s: Status, view: View): RenderElement {
   })
 }
 
-/**
- * A session that no longer runs: why, its numbers and files, then four buttons
- * (Continue or Resume, and three paths to copy), as many as `now` has.
- */
 function results(ui: Ui, s: Status, view: View): RenderElement {
   const { Box, Text, Button } = ui
   const act = view.actions
   const isCut = s.state === 'interrupted' || s.state === 'fitting' || Boolean(s.resumable)
   const bad = isCut || s.state === 'failed' || s.stop_reason === 'error'
   const left = s.budget?.left
-  // Each file: its name, the copy button's key, its path, and what it holds (help).
-  const files: [string, string, string | null, string][] = [
-    ['report', 'copy-report', s.report, "the report, every experiment's score, change and code"],
-    ['model', 'copy-model', s.model_path, 'the fitted model, for autofit predict'],
-    ['folder', 'copy-dir', s.session_dir, "the session's folder, with its logs and experiments"],
-  ]
   return Box({
     flexDirection: 'column',
     children: present([
       view.compact ? null : section(ui, 'RESULT', ''),
       Text({ color: bad ? 'error' : PLUM, wrap: view.compact ? 'truncate-end' : 'wrap', children: endText(s) }),
       view.compact ? null : Text({ dimColor: true, wrap: 'wrap', children: scoresSentence(s) }),
-      ...(view.compact ? [] : files.slice(0, 2).map(([label, , path]) => (path ? pathRow(ui, label, path) : null))),
       s.use
         ? Text({
             ...(s.use.error ? { color: 'error' } : s.use.running ? { color: PLUM } : { dimColor: true }),
@@ -3556,33 +3547,13 @@ function results(ui: Ui, s: Status, view: View): RenderElement {
                 ...view.help.on('Run 5 more experiments in a new round, on top of what worked so far.'),
                 onPress: () => act.control(['continue', '-n', '5']),
               }),
-          // A file the fit did not write keeps its place (the focus ring counts it), inert.
-          ...files.map(([label, key, path, holds]) =>
-            Button({
-              key,
-              label: path ? `copy ${label}` : `(no ${label})`,
-              plain: true,
-              dimColor: true,
-              ...view.help.on(path ? `Copy the path: ${holds}.` : `The fit wrote no ${label}.`),
-              onPress: () => (path ? act.copy(path) : undefined),
-            }),
-          ),
           ...view.help.cards(),
         ],
       }),
-      // The copy buttons as typed commands, for terminals that keep clicks.
-      !files.some(([, , path]) => path)
-        ? null
-        : Text({
-            dimColor: true,
-            wrap: 'truncate-end',
-            children: `or type /af copy ${files.filter(([, , path]) => path).map(([label]) => label).join(' · ')}`,
-          }),
     ]),
   })
 }
 
-/** A file of the RESULT block: its label, then a link to the whole path, cut at the start to fit. */
 function pathRow(ui: Ui, label: string, path: string): RenderElement {
   const { Box, Text, Link } = ui
   return Box({
@@ -3603,7 +3574,7 @@ function pathRow(ui: Ui, label: string, path: string): RenderElement {
  */
 function fields(ui: Ui, s: Status, view: View): RenderElement {
   const { Box, Text } = ui
-  const after = !s.running || s.phase === 'retrain' || s.phase === 'done'
+  const after = !isFitting(s) || s.phase === 'retrain' || s.phase === 'done'
   const line = view.compact
     ? 'Steer it through Claude in the chat.'
     : after
@@ -3891,15 +3862,50 @@ function table(ui: Ui, s: Status, all: Experiment[], view: View): RenderElement 
   })
 }
 
-/**
- * The SETUP section: what the session was set up with, one row each, cut at the
- * pane's edge. Its toggle unfolds every line in full, with the session's name,
- * data file and start time, which the header cuts. The toggle shows whether or
- * not a line is cut, so the focus ring above the list does not change with the width.
- */
-function setupBlock(ui: Ui, s: Status, setup: Setup, view: View): RenderElement {
+/** Keep the filename visible when a path fills more than one line. */
+function pathLabel(path: string, width: number): string {
+  if (cellWidth(path) <= width) {
+    return path
+  }
+  let tail = ''
+  let remaining = width - 1
+  for (const c of clusters(path).reverse()) {
+    if (c.cells > remaining) {
+      break
+    }
+    tail = c.text + tail
+    remaining -= c.cells
+  }
+  const slash = tail.indexOf('/')
+  return `…${slash < 0 ? tail : tail.slice(slash)}`
+}
+
+/** The live page can be ready before the session has its setup details. */
+function setupBlock(ui: Ui, s: Status, view: View): RenderElement | null {
   const { Box, Text, Button } = ui
   const open = view.setupOpen
+  const setup = view.compact && !open ? null : s.setup
+  const width = view.width - 10
+  const files: [string, string, string | null][] = isFitting(s)
+    ? [['live', 'live view', s.live]]
+    : [['report', 'report', s.report], ['model', 'model', s.model_path]]
+  const paths = files.flatMap(([key, label, path]) => {
+    if (!path) {
+      return []
+    }
+    const text = oneLine(path)
+    const button = Button({
+      key: `copy-${key}`,
+      label: open ? text : pathLabel(text, width),
+      plain: true,
+      ...view.help.on(`Copy the full ${label} path. Or type /af copy ${key}.`),
+      onPress: () => view.actions.copy(path, key),
+    })
+    return [stat(ui, label, [Box({ width, children: [button] }), ...view.help.cards()])]
+  })
+  if (!paths.length && !setup) {
+    return null
+  }
   const header: [string, string | null | undefined][] = [
     ['name', s.name ? oneLine(s.name) : null],
     ['file', s.data],
@@ -3907,7 +3913,7 @@ function setupBlock(ui: Ui, s: Status, setup: Setup, view: View): RenderElement 
   ]
   const lines: [string, string, boolean][] = [
     ...(open ? header.flatMap(([label, text]): [string, string, boolean][] => (text ? [[label, text, false]] : [])) : []),
-    ...setupLines(setup),
+    ...(setup ? setupLines(setup) : []),
   ]
   return Box({
     flexDirection: 'column',
@@ -3916,6 +3922,7 @@ function setupBlock(ui: Ui, s: Status, setup: Setup, view: View): RenderElement 
         flexDirection: 'row',
         children: [
           Text({ color: PLUM, bold: true, children: 'SETUP' }),
+          ...(paths.length && !view.compact ? [Text({ dimColor: true, children: '  click a path to copy' })] : []),
           Box({ flexGrow: 1 }),
           Button({
             key: 'setup',
@@ -3932,11 +3939,12 @@ function setupBlock(ui: Ui, s: Status, setup: Setup, view: View): RenderElement 
           open
             ? Box({
                 flexDirection: 'column',
-                children: wrapRows(text, view.width - 10, SETUP_ROWS).map(row => Text({ dimColor: dim, children: row })),
+                children: wrapRows(text, width, SETUP_ROWS).map(row => Text({ dimColor: dim, children: row })),
               })
             : Text({ dimColor: dim, wrap: 'truncate-end', children: text }),
         ]),
       ),
+      ...paths,
     ],
   })
 }
@@ -4056,10 +4064,10 @@ function rule(ui: Ui, width: number): RenderElement {
 }
 
 function stateBadge(s: Status, isWaiting: boolean): { text: string; color: string } {
-  if (s.running && isWaiting) {
+  if (isFitting(s) && isWaiting) {
     return { text: '◇ your turn', color: YELLOW }
   }
-  if (s.running) {
+  if (isFitting(s)) {
     if (s.phase === 'retrain') {
       return { text: '◆ final model', color: PLUM }
     }

@@ -348,6 +348,7 @@ def start(
     folder), and to the session folder as `report.html`. A start the host refuses
     (bad data or settings) leaves no session behind.
 
+    `live` is the path to the live HTML page if the host could write it.
     `warnings` names the files and folders `context` points to outside the
     session folder, which the agent cannot read, with how to pass them instead.
     """
@@ -442,15 +443,19 @@ def start(
     claude = _claude_line(started.get("claude_account"), model)
     if claude:
         text += " " + claude
+    live = started.get("live")
+    if live:
+        text += f"\nOpen this file in your browser to follow the session.\n{live}"
     given = [csv, *lookup.values(), test_rows, *copied]
     warnings = _path_warnings(
         [context], session_dir, given=given, phase="start", tables=lookup
     )
     if warnings:
-        text += " " + " ".join(warnings)
+        text += "\n" + " ".join(warnings)
     return {
         "session_id": session_id,
         "session_dir": str(session_dir),
+        "live": live,
         "state": "fitting",
         "approval": approval,
         "rows": rows,
@@ -2392,7 +2397,7 @@ def changes(
 def _changes(path: Path, experiments: Path, work: Path) -> dict | None:
     try:
         new = _script_lines(path, work)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     ran = {Path(r["dir"]).name for r in read_records(experiments)}
     candidates = [

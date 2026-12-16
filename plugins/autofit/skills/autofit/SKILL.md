@@ -148,7 +148,8 @@ of the training data vary a little with chance.
 
 Name a file in the folder the user works in by its name (`churn_folds.csv`,
 the report `autofit-report-<id>.html`), not by its full path; give a full path
-only for a file elsewhere, such as the model in the session folder.
+for a file elsewhere, such as the model in the session folder, and for the
+live page when the session starts.
 
 ## 1. Frame the task before starting
 
@@ -835,11 +836,11 @@ say (what a column means, ideas to try) and you pass it to the agent with
 `steer_session`. The baseline runs first, so a note in the first minutes reaches
 the agent before its first experiment.
 
-Once `live` in `session_status` names a file, tell them in one line that
-`autofit-live-<id>.html` in their folder follows the session in a browser (scores
-so far as a chart, newest experiments first, what runs and what waits) and
-reloads itself; it only shows, the controls stay here. Open it for them only if
-they ask.
+In your first chat reply after starting, print the full path from
+`start_session`'s `live` field on its own line. Tell the user they can open
+it in a browser to follow the session. The page refreshes automatically and
+the controls stay in chat. If `live` is empty, share the path once it appears
+in `session_status`. Open the page only if the user asks.
 
 ## 3. Follow it
 

@@ -747,8 +747,8 @@ def _parser() -> argparse.ArgumentParser:
     start.add_argument("--model", help=f"{_MODEL_HELP} (default claude-opus-5-5)")
     start.add_argument(
         "--report-model",
-        help="the Claude model that writes the report's text (default "
-        "claude-sonnet-5-5; none: template text, no call)",
+        help="the Claude model that writes the report's text. Defaults to the "
+        "agent's model for each round. Use 'none' for template text.",
     )
     start.add_argument(
         "--effort", choices=_EFFORTS, help=f"{_EFFORT_HELP} (default high)"

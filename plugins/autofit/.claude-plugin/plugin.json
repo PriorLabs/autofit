@@ -14,7 +14,7 @@
   "termsOfServiceUrl": "https://priorlabs.ai/general-terms-and-conditions",
   "documentationUrl": "https://docs.priorlabs.ai/autofit",
   "supportUrl": "https://github.com/PriorLabs/autofit/issues",
-  "icon": "./.claude-plugin/icon.png",
+  "icon": "./src/autofit/icon.png",
   "keywords": [
     "tabpfn",
     "tabular",

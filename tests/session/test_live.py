@@ -58,12 +58,14 @@ def test__render_live__fitting__refreshes_and_shows_what_runs(tmp_path: Path) ->
     assert '<b class="mono">~$0.00</b>' in page
     assert "<script" not in page and "Adds a &lt;ratio&gt;" in page
     assert "004_logs" in page and "Logs of charges" in page
+    assert "Steer it" not in page and "autofit steer" not in page
+    assert "data:image/png;base64," in page
     assert "2.5% better" in page and "new best when it ran" in page
     assert "in the ensemble" in page and "75%" in page
     assert page.index("Bins age") < page.index("Adds a &lt;ratio&gt;")  # newest first
 
 
-def test__render_live__waiting__the_decision_and_its_commands(tmp_path: Path) -> None:
+def test__render_live__waiting__decision_in_chat(tmp_path: Path) -> None:
     progress = build_progress(_work(tmp_path), session_id="ab12cd", phase="agent")
 
     page = render_live(
@@ -75,9 +77,64 @@ def test__render_live__waiting__the_decision_and_its_commands(tmp_path: Path) ->
         claude_account=None,
     )
 
-    assert "Waits for your decision" in page and "autofit approve -s ab12cd" in page
-    assert "/af 1" in page  # in Claude Code too
+    assert "Waits for your decision" in page and "approve or skip" in page
+    assert "autofit approve" not in page and "/af " not in page
     assert "waiting for you" in page
+
+
+def test__render_live__diffs_for_logged_running_and_waiting_scripts(
+    tmp_path: Path,
+) -> None:
+    work = _work(tmp_path)
+    session = work / "experiments_x"
+    (work / "train.py").write_text("feature = 0\n")
+    (session / "002_ratio" / "train.py").write_text("feature = '<ratio>'\n")
+    for name in ("004_logs", "005_days"):
+        folder = session / name
+        folder.mkdir()
+        (folder / "train.py").write_text(
+            f"feature = '{name}'\nevaluate(\n    based_on='002_ratio',\n)\n"
+        )
+
+    page = render_live(
+        build_progress(work, session_id="ab12cd", phase="agent"),
+        state="fitting",
+        running=[{"experiment": "004_logs"}],
+        pending=[{"experiment": "005_days"}],
+        paused=False,
+        claude_account=None,
+    )
+
+    assert page.count("View diff") == 3
+    assert page.count("against 002_ratio") == 2
+    assert "+feature = &#x27;&lt;ratio&gt;&#x27;" in page
+    assert "<ratio>" not in page
+    assert "details[open]" in page and "location.reload()" in page
+
+
+def test__render_live__unreadable_script__other_diffs_still_render(
+    tmp_path: Path,
+) -> None:
+    work = _work(tmp_path)
+    session = work / "experiments_x"
+    (work / "train.py").write_text("feature = 0\n")
+    (session / "002_ratio" / "train.py").write_bytes(b"\xff")
+    (session / "003_bins" / "train.py").write_text(
+        "feature = 1\nevaluate(\n    based_on='002_ratio',\n)\n"
+    )
+
+    page = render_live(
+        build_progress(work, session_id="ab12cd", phase="done"),
+        state="fitted",
+        running=[],
+        pending=[],
+        paused=False,
+        claude_account=None,
+    )
+
+    assert "The session has ended" in page and "Adds a &lt;ratio&gt;" in page
+    assert page.count("View diff") == 1
+    assert "against baseline" in page and "+feature = 1" in page
 
 
 def test__render_live__claude_plan__spend_at_api_prices(tmp_path: Path) -> None:
@@ -116,3 +173,4 @@ def test__render_live__done__no_refresh_and_links_the_report(tmp_path: Path) -> 
 
     assert "refresh" not in page.split("</head>")[0]
     assert 'href="autofit-report-ab12cd.html"' in page
+    assert "Steer it" not in page and "autofit steer" not in page

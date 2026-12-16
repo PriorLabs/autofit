@@ -77,6 +77,7 @@ from autofit.session.progress import (
 if TYPE_CHECKING:
     import pandas as pd
 
+    from autofit.core import Autofit
     from autofit.core.usage import TokensLeft
 
 # The socket protocol between a host and its clients (`control.py`). A client
@@ -731,7 +732,10 @@ class Host:
                 self._last_mtimes = mtimes
                 self.publish_progress()
         self._announce_pending()
-        self.write_live()
+        # A custom metric can create the work directory before the fit has
+        # chosen where to publish the live page. The source is set afterwards.
+        if self.source:
+            self.write_live()
 
     def _announce_pending(self) -> None:
         """Tell the clients about each experiment that waits for a decision."""
@@ -1533,6 +1537,7 @@ class Host:
         self._baseline_unchecked = True
         with self.lock:
             self.save_meta()
+        self.write_live(force=True)
         self.emit(
             "fit.started",
             re=cmd.get("id"),
@@ -1541,6 +1546,7 @@ class Host:
             n_features=X.shape[1],
             tables={n: len(t) for n, t in tables.items()},
             work_dir=str(self.work_dir),
+            live=self.live_path,
             tabpfn=tabpfn,
             claude_account=self.claude_account,
         )
@@ -1706,7 +1712,7 @@ class Host:
             round=self.round,
         )
 
-    def _write_report_text(self, af: object) -> None:
+    def _write_report_text(self, af: Autofit) -> None:
         """Have the model write the report's text, once the model is saved.
 
         The fit wrote the page with template text; this replaces it with the
@@ -1715,9 +1721,10 @@ class Host:
         after a stop (the user asked for the end) or with `report_model` None.
         """
         from autofit.core.report import add_text
-        from autofit.core.report_text import DEFAULT_MODEL
 
-        model = self.config.get("report_model", DEFAULT_MODEL)
+        model = self.config.get("report_model", "agent")
+        if model == "agent":
+            model = af.model
         session_dir = getattr(af, "session_dir_", None)
         # Claude's usage limit would refuse the call: the template text stands.
         if not model or not session_dir or self.stop_reason in ("stop", "claude_limit"):

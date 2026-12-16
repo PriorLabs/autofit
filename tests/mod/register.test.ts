@@ -116,6 +116,7 @@ const FITTING: Status = {
   decisions: [],
   approval_rule: null,
   budget: { max_iterations: 20, done: 3, left: 17, skipped_by_user: 0, skipped_by_budget: 0, skipped_by_stop: 0 },
+  live: '/work/autofit-live-a1b2c3.html',
   report: null,
   model_path: null,
 }
@@ -207,6 +208,7 @@ const FOCUSED_PANE = { ...PANE, props: { ...PANE.props, isFocused: true } } as R
 type Answer = { exitCode: number; stdout: string; stderr: string }
 type Options = {
   refuseCommand?: boolean
+  noClipboard?: boolean
   /** Other sessions `autofit status -s <id>` knows, by id. */
   sessions?: Record<string, () => Status | null>
   /** What `autofit sessions --json` lists. */
@@ -362,6 +364,9 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
   })
   on('env.get', ($, e) => ({ value: e.name === 'CLAUDE_CODE_NO_FLICKER' ? options.noFlicker : undefined }))
   on('ui.copy', ($, e) => {
+    if (options.noClipboard) {
+      return { value: { isCopied: false, reason: 'no-clipboard' } } as never
+    }
     copies.push(e.text)
     return { value: { isCopied: true } } as never
   })
@@ -942,7 +947,41 @@ describe('the card', () => {
     expect(w.ran('approve')).toEqual([])
   })
 
-  test('/af copy report, model or folder: the path copied, as the sidebar buttons do', async ($, on) => {
+  test('/af copy and the sidebar copy the live page path during a fit', async ($, on) => {
+    const w = world(on, () => ({ ...FITTING, round: 2, report: FINISHED.report, model_path: FINISHED.model_path }))
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    await $.command.run(typed(''))
+    const tree = await $.ui.render(PANE)
+    expect(buttonOf(tree, 'copy-live')?.props?.label).toBe(FITTING.live)
+    expect(buttonOf(tree, 'copy-report')).toBeNull()
+    expect(buttonOf(tree, 'copy-model')).toBeNull()
+    expect(textOf(tree)).toContain('live view')
+    await $.ui.press({ plugin: 'autofit', key: 'copy-live' })
+    await w.clock.settle()
+    const copied = await $.command.run(typed('copy live'))
+
+    expect(copied.text).toBe(`Copied ${FITTING.live}`)
+    expect(w.copies).toEqual([FITTING.live, FITTING.live])
+  })
+
+  test('a refused clipboard write shows the full path in the sidebar and in chat', async ($, on) => {
+    const w = world(on, () => FITTING, { noClipboard: true })
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    await $.command.run(typed(''))
+    await $.ui.render(PANE)
+    await $.ui.press({ plugin: 'autofit', key: 'copy-live' })
+    await w.clock.settle()
+    const pane = textOf(await $.ui.render(PANE))
+    expect(pane).toContain(`Could not copy the path. ${FITTING.live}`)
+    expect((await $.command.run(typed('copy live'))).text).toBe(`Could not copy the path. ${FITTING.live}`)
+    expect(w.copies).toEqual([])
+  })
+
+  test('/af copy uses the same paths as the sidebar buttons', async ($, on) => {
     const w = world(on, () => FINISHED)
 
     await $.session.start(SESSION)
@@ -952,7 +991,7 @@ describe('the card', () => {
 
     expect(copied.text).toBe('Copied /home/u/.autofit/sessions/a1b2c3/model.pkl')
     expect(w.copies).toEqual(['/home/u/.autofit/sessions/a1b2c3/model.pkl'])
-    expect(wrong.text).toContain('Copy what: report, model or folder?')
+    expect(wrong.text).toContain('/af copy live | report | model | folder')
   })
 
   test('/af feedback and the feedback button: `autofit feedback` for this conversation and session, the zip path copied', async ($, on) => {
@@ -3004,25 +3043,47 @@ describe('setup', () => {
     expect(fmt(null)).toBe('-')
   })
 
-  test('the setup docked: the same block running or not; none in the compact form', async ($, on) => {
+  test('setup shows clickable paths before the controls even in a compact pane', async ($, on) => {
     let current: Status = { ...FITTING, setup: SETUP }
     const w = world(on, () => current)
 
     await $.session.start(SESSION)
     await w.clock.settle()
     await $.command.run(typed(''))
-    const running = textOf(await $.ui.render(PANE))
-    const compact = textOf(await $.ui.render(NARROW_PANE))
+    const running = await $.ui.render(PANE)
+    const compact = await $.ui.render(NARROW_PANE)
     current = { ...FINISHED, setup: SETUP }
     await w.clock.advance(ACTIVE_POLL_MS)
-    const finished = textOf(await $.ui.render(PANE))
+    const finished = await $.ui.render(PANE)
 
-    for (const text of [running, finished]) {
-      expect(text).toContain('SETUP')
-      expect(text).toContain('stratified 8-fold · fixed folds')
+    for (const tree of [running, finished]) {
+      expect(textOf(tree)).toContain('stratified 8-fold · fixed folds')
     }
-    expect(compact).not.toContain('SETUP')
-    expect(compact).not.toContain('8-fold')
+    for (const tree of [running, compact]) {
+      expect(textOf(tree)).toContain('SETUP')
+      expect(focusOrder(tree).slice(0, 3)).toEqual(['setup', 'copy-live', 'pane-approve'])
+    }
+    expect(textOf(compact)).not.toContain('8-fold')
+    expect(focusOrder(finished).slice(0, 4)).toEqual(['setup', 'copy-report', 'copy-model', 'continue'])
+  })
+
+  test('a long path keeps its filename, expands in full and copies the original path', async ($, on) => {
+    const live = '/work/実験/long folder name/another folder/autofit-live-a1b2c3.html'
+    const w = world(on, () => ({ ...FITTING, setup: SETUP, live }))
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    await $.command.run(typed(''))
+    const folded = await $.ui.render(NARROW_PANE)
+    const label = String(buttonOf(folded, 'copy-live')?.props?.label)
+    expect(label).toBe('…/autofit-live-a1b2c3.html')
+    expect(cellWidth(label)).toBeLessThanOrEqual(NARROW_PANE.props.bodyColumns - 10)
+    await $.ui.press({ plugin: 'autofit', key: 'copy-live' })
+    await w.clock.settle()
+    expect(w.copies).toEqual([live])
+    await $.ui.press({ plugin: 'autofit', key: 'setup' })
+    const open = await $.ui.render(NARROW_PANE)
+    expect(buttonOf(open, 'copy-live')?.props?.label).toBe(live)
   })
 
   test('its toggle unfolds every line in full, with the name, file and start, and folds them back', async ($, on) => {
@@ -3159,7 +3220,7 @@ describe('sidebar', () => {
     expect(pane).toMatch(/TabPFN\s+no token limit/)
   })
 
-  test('the focus ring: the same four above the list running, finished and interrupted; new rows before the bottom bar', async ($, on) => {
+  test('the copy buttons stay above the experiments and switch when the fit ends', async ($, on) => {
     let current: Status = FITTING
     const w = world(on, () => current)
 
@@ -3173,19 +3234,22 @@ describe('sidebar', () => {
     }
     await w.clock.advance(ACTIVE_POLL_MS)
     const after = focusOrder(await $.ui.render(PANE))
-    current = FINISHED
+    // The host can still be writing the summary after the report is available.
+    current = { ...FINISHED, running: true }
     await w.clock.advance(ACTIVE_POLL_MS)
-    const finished = focusOrder(await $.ui.render(PANE))
+    const result = await $.ui.render(PANE)
+    const finished = focusOrder(result)
     current = { ...FINISHED, state: 'interrupted', stop_reason: null }
     await w.clock.advance(IDLE_POLL_MS)
     const interrupted = focusOrder(await $.ui.render(PANE))
 
-    expect(aboveList(before)).toEqual(['pane-approve', 'pane-skip', 'pause', 'approval'])
+    expect(aboveList(before)).toEqual(['setup', 'copy-live', 'pane-approve', 'pane-skip', 'pause', 'approval'])
     expect(aboveList(after)).toEqual(aboveList(before))
     expect(after.slice(-4)).toEqual(['exp-004_charges', 'feedback', 'sessions', 'tooltips'])
-    expect(aboveList(finished)).toEqual(['continue', 'copy-report', 'copy-model', 'copy-dir'])
+    expect(textOf(result)).toContain('✓ finished')
+    expect(aboveList(finished)).toEqual(['setup', 'copy-report', 'copy-model', 'continue'])
     expect(finished.slice(-3)).toEqual(['feedback', 'sessions', 'tooltips'])
-    expect(aboveList(interrupted).length).toBe(4)
+    expect(aboveList(interrupted)).toEqual(aboveList(finished))
   })
 
   test('a row opens its detail under it, actions before the change; its pin runs `autofit pin <number>`', async ($, on) => {
@@ -3336,6 +3400,7 @@ describe('sidebar', () => {
     await w.clock.settle()
     await $.command.run(typed(''))
     const tree = await $.ui.render(PANE)
+    await $.ui.press({ plugin: 'autofit', key: 'copy-report' })
     await $.ui.press({ plugin: 'autofit', key: 'continue' })
     await w.clock.settle()
     const continued = textOf(await $.ui.render(PANE))
@@ -3346,14 +3411,15 @@ describe('sidebar', () => {
     expect(pane).toContain('RESULT')
     expect(pane).toContain('✓ finished')
     expect(pane).toContain('finished: the budget is used')
-    expect(pane).toContain('/work/autofit-report-a1b2c3.md')
-    // The path is a link to the whole file, however much of it fits.
-    expect(JSON.stringify(tree)).toContain('"href":"file:///work/autofit-report-a1b2c3.md"')
+    expect(buttonOf(tree, 'copy-report')?.props?.label).toBe(FINISHED.report)
+    expect(buttonOf(tree, 'copy-model')?.props?.label).toBe(FINISHED.model_path)
+    expect(buttonOf(tree, 'copy-live')).toBeNull()
+    expect(pane).not.toContain(FINISHED.live!)
     expect(focusOrder(tree)).not.toContain('pause')
     expect(w.runs).toContainEqual(['autofit', 'continue', '-n', '5', '-s', 'a1b2c3', '--json'])
     expect(continued).toContain('Round 2 started: 5 more experiments.')
-    expect(textOf(await $.ui.render(PANE))).toContain('Copied /home/u/.autofit/sessions/a1b2c3/model.pkl')
-    expect(w.copies).toEqual(['/home/u/.autofit/sessions/a1b2c3/model.pkl'])
+    expect(textOf(await $.ui.render(PANE))).toContain('Copied model path')
+    expect(w.copies).toEqual([FINISHED.report, FINISHED.model_path])
   })
 
   test('a finished session whose model predicts: predicting which file, then where the predictions went', async ($, on) => {
@@ -3408,12 +3474,13 @@ describe('sidebar', () => {
     expect(w.runs).toContainEqual(['autofit', 'continue', '-s', 'a1b2c3', '--json'])
   })
 
-  test('a crashed later round that can resume: Resume, not Continue; missing files keep their place', async ($, on) => {
+  test('a crashed later round can resume and has no paths to copy', async ($, on) => {
     const w = world(on, () => ({
       ...FINISHED,
       stop_reason: 'error',
       last_error: 'TabPFN API: 503',
       resumable: true,
+      live: null,
       report: null,
       model_path: null,
       budget: { ...FINISHED.budget, left: 4 },
@@ -3427,9 +3494,10 @@ describe('sidebar', () => {
 
     expect(pane).toContain('Resume (4 left)')
     expect(pane).not.toContain('Continue +5')
-    expect(pane).not.toContain('copy report')
-    expect(pane).toContain('(no report)')
-    expect(aboveList(focusOrder(tree)).length).toBe(4)
+    expect(pane).not.toContain('SETUP')
+    expect((await $.command.run(typed('copy live'))).text).toBe('No live page yet for session a1b2c3.')
+    expect(w.copies).toEqual([])
+    expect(aboveList(focusOrder(tree))).toEqual(['continue'])
   })
 
   test('a final model that failed after the whole budget: Rebuild model, which sends continue without a count', async ($, on) => {
@@ -3600,7 +3668,7 @@ describe('sidebar', () => {
     const helpOf = (key: string): string | null => cardOf(key)?.text ?? null
 
     expect(helpOf('continue')).toBe('Run 5 more experiments in a new round, on top of what worked so far.')
-    expect(helpOf('copy-model')).toBe('Copy the path: the fitted model, for autofit predict.')
+    expect(helpOf('copy-model')).toContain('/af copy model')
     expect(helpOf('feedback')).toContain('Nothing is sent.')
     expect(helpOf('sessions')).toBe('List every session, to follow another one here.')
     expect(helpOf('steer-send')).toBeNull()
@@ -3675,7 +3743,7 @@ describe('sidebar', () => {
     expect(pane).toContain('idea_8')
     expect(pane).toContain('decide on the card')
     expect(pane).not.toContain('trend')
-    expect(aboveList(focusOrder(tree)).length).toBe(4)
+    expect(aboveList(focusOrder(tree))).toContain('copy-live')
     // The numbers in one line, cut to the pane, the change against the baseline kept.
     const line = rowsOf(tree).find(r => r.startsWith('3/20 best '))
     expect(line).toContain('+0.47%')
