@@ -12,6 +12,7 @@ refusal (`UsageLimitReached`) still ends the run with the best model so far.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Callable, TypeVar
@@ -21,6 +22,8 @@ from autofit.core.server_cv import _within
 
 # The longest a question to the API may hold up the start or the next experiment.
 _TIMEOUT_S = 10.0
+# The most fold sizes quoted at the same time.
+_MAX_QUOTES = 8
 
 T = TypeVar("T")
 
@@ -29,15 +32,15 @@ T = TypeVar("T")
 class TokensLeft:
     """The tighter of the account's daily and monthly budgets.
 
-    `left`, `period` and `limit` are None when the account has a limit on
-    neither. `limit` is the whole budget of that period: what is left once it
-    resets.
+    `left`, `period` and `after_reset` are None when the account has a limit on
+    neither. `after_reset` is what is left once that period resets: its whole
+    limit, or less when the other period has less left by then.
     """
 
     left: int | None
     period: str | None  # "daily" or "monthly"
     resets: str | None  # "2026-11-28 00:00:00 UTC"
-    limit: int | None = None
+    after_reset: int | None = None
 
 
 def _ask(call: Callable[[], Any]) -> Any:
@@ -57,7 +60,7 @@ def tokens_left() -> TokensLeft | None:
     usage = _ask(lambda: ServiceClient.get_api_usage(get_access_token()))
     if not isinstance(usage, dict):
         return None
-    tightest, unread = None, False
+    budgets, unread = {}, False
     for period in ("daily", "monthly"):
         # In tokens, the unit of `estimate_cost`; older servers only had the rest.
         limit = usage.get(f"{period}_token_limit", usage.get(f"{period}_limit"))
@@ -67,42 +70,59 @@ def tokens_left() -> TokensLeft | None:
         except (TypeError, ValueError):
             unread = True
             continue
-        if limit < 0:  # -1: no limit
-            continue
-        left = max(0, limit - used)
-        if tightest is None or left < tightest.left:
-            reset = usage.get(f"{period}_reset_time")
-            tightest = TokensLeft(left, period, str(reset) if reset else None, limit)
-    if tightest is None and not unread:  # both budgets read, neither limited
-        return TokensLeft(None, None, None)
-    return tightest
-
-
-def kfold_held_out(rows: int, n_splits: int) -> list[int]:
-    """The rows each of `n_splits` shuffled folds predicts, about equal."""
-    return [max(1, round(rows / max(n_splits, 2)))] * n_splits
+        if limit >= 0:  # -1: no limit
+            budgets[period] = (max(0, limit - used), limit)
+    if not budgets:
+        # Both budgets read and neither limited, or the API cannot tell.
+        return None if unread else TokensLeft(None, None, None)
+    # The month on a tie: it is the one that waits longer to reset.
+    period = min(("monthly", "daily"), key=lambda p: budgets.get(p, (math.inf,))[0])
+    left, limit = budgets[period]
+    # A day resets within the month: after it, the month has what it has left.
+    # After the month resets, a day still holds its whole limit at most.
+    other = budgets.get("monthly" if period == "daily" else "daily")
+    if other is not None:
+        limit = min(limit, other[0] if period == "daily" else other[1])
+    reset = usage.get(f"{period}_reset_time")
+    return TokensLeft(left, period, str(reset) if reset else None, limit)
 
 
 def fold_tokens(rows: int, columns: int, held_out: Sequence[int]) -> list[int] | None:
     """The tokens each fold's prediction takes, as the API quotes it.
 
     A fold predicts its `held_out` rows from the other `rows`, with the table's
-    `columns`. Each distinct fold size is quoted once, all at the same time.
+    `columns`. Each distinct fold size is quoted once, `_MAX_QUOTES` at a time
+    (past that many, sizes close together share a quote).
     Experiments that add columns take a little more on large tables; small ones
     are charged the API's minimum per fold. None when a quote does not come.
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    sizes = sorted(set(held_out))
-    if not sizes:
+    if not held_out:
         return None
-    with ThreadPoolExecutor(len(sizes), thread_name_prefix="tabpfn-quote") as pool:
+    sizes = list(held_out)
+    if len(set(sizes)) > _MAX_QUOTES:
+        # Many uneven predefined folds. The API's price moves smoothly with the
+        # rows: sizes that agree in their first 2 digits share a quote. The
+        # first fold, the one a single fold keeps, is quoted exactly.
+        sizes = [sizes[0], *(_rounded(n) for n in sizes[1:])]
+    distinct = sorted(set(sizes))
+    if len(distinct) == 1:
+        quote = _fold_quote(rows, columns, distinct[0])
+        return None if quote is None else [quote] * len(sizes)
+    workers = min(len(distinct), _MAX_QUOTES)
+    with ThreadPoolExecutor(workers, thread_name_prefix="tabpfn-quote") as pool:
         quotes = dict(
-            zip(sizes, pool.map(lambda n: _fold_quote(rows, columns, n), sizes))
+            zip(distinct, pool.map(lambda n: _fold_quote(rows, columns, n), distinct))
         )
     if any(q is None for q in quotes.values()):
         return None
-    return [quotes[n] for n in held_out]
+    return [quotes[n] for n in sizes]
+
+
+def _rounded(n: int) -> int:
+    """`n` to 2 significant digits, the precision a fold's quote needs."""
+    return int(float(f"{n:.2g}")) if n >= 100 else n
 
 
 def _fold_quote(rows: int, columns: int, held_out: int) -> int | None:
@@ -161,7 +181,7 @@ def budget_fit(
         "tokens_per_experiment": per_experiment,
         "tokens_for_budget": per_experiment * budget,
         "tokens_left": left.left,
-        "limit": left.limit,
+        "after_reset": left.after_reset,
         "period": left.period,
         "resets": left.resets,
         "experiments_that_fit": None
@@ -171,38 +191,40 @@ def budget_fit(
 
 
 def fold_quote(
-    rows: int, columns: int, held_out: Sequence[int], repeats: int, budget: int
+    rows: int, columns: int, held_out: Sequence[int], budget: int
 ) -> dict | None:
     """`budget` experiments on all folds and on one, against what the account has left.
 
     For the scoring question, before a session starts. `held_out` is the rows
-    each fold predicts, in the order they run (the first is the one fold), and
-    all folds run `repeats` times. None when the API cannot tell.
+    each fold predicts, in the order they run, every repeat's included (the
+    first is the one fold). None when the API cannot tell.
     """
     costs, left = with_tokens_left(lambda: fold_tokens(rows, columns, held_out))
-    if costs is None:
+    if costs is None or left is None:
         return None
-    all_folds = budget_fit(sum(costs) * repeats, left, budget)
+    all_folds = budget_fit(sum(costs), left, budget)
     one_fold = budget_fit(costs[0], left, budget)
-    if all_folds is None or one_fold is None:
-        return None
     return {
         "all_folds": all_folds,
         "one_fold": one_fold,
-        "one_fold_advised": one_fold_advised(all_folds, one_fold, len(costs) * repeats),
+        "one_fold_advised": one_fold_advised(all_folds, one_fold, len(costs)),
     }
 
 
 def one_fold_advised(all_folds: dict, one_fold: dict, n_folds: int) -> bool:
     """Whether the budget on all folds does not fit the tokens, where one fold helps.
 
-    Measured against what is left; when not one experiment fits even on one
-    fold, against the whole limit, which is what is left once it resets. Never
-    without a limit, nor with a single fold already.
+    Measured against what is left; when not one experiment fits now even on
+    one fold, against what is left once the limit resets. One fold helps when
+    at least one experiment on it fits there. Never without a limit, nor with
+    a single fold already.
     """
     if n_folds <= 1 or all_folds["tokens_left"] is None:
         return False
     tokens = all_folds["tokens_left"]
-    if one_fold["experiments_that_fit"] == 0 and all_folds["limit"] is not None:
-        tokens = all_folds["limit"]
-    return all_folds["tokens_for_budget"] > tokens
+    if one_fold["experiments_that_fit"] == 0:
+        tokens = all_folds["after_reset"] or 0
+    return (
+        all_folds["tokens_for_budget"] > tokens
+        and one_fold["tokens_per_experiment"] <= tokens
+    )

@@ -527,12 +527,12 @@ def test__check_setup__claude_login__who_pays_for_the_agent(
                 "left": 2_400_000,
                 "period": "daily",
                 "resets": "2026-11-28 00:00:00 UTC",
-                "limit": 5_000_000,
+                "after_reset": 5_000_000,
             },
         ),
         (
             TokensLeft(None, None, None),
-            {"left": None, "period": None, "resets": None, "limit": None},
+            {"left": None, "period": None, "resets": None, "after_reset": None},
         ),
         (None, None),  # the API could not tell
     ],
@@ -2121,7 +2121,7 @@ def test__tabpfn_tokens_run_short__said_at_the_start__pauses__stop_keeps_a_model
         "tokens_per_experiment": 100,
         "tokens_for_budget": 2000,
         "tokens_left": 250,
-        "limit": None,
+        "after_reset": None,
         "period": "daily",
         "resets": "2026-11-28 00:00:00 UTC",
         "experiments_that_fit": 2,
@@ -2493,24 +2493,47 @@ def test__quote_tokens__repeats__the_folds_again(
             _LEFT,
             20,
             True,
-            "One fold is recommended: about 100 experiments fit in what is left, "
-            "12 on all folds.",
+            "One fold is recommended: a budget of 20 fits on it in what is left.",
+        ),
+        (  # 2,000 left: 2 fit on one fold, none on all
+            8,
+            TokensLeft(2_000, "daily", "2026-11-28 00:00:00 UTC", 2_000),
+            20,
+            True,
+            "One fold is recommended: about 2 experiments fit on it in what is left.",
         ),
         (8, _LEFT, 10, False, "A budget of 10 fits on all folds."),
-        (  # nothing left now, and the budget fits not even the whole limit
+        (  # nothing left now, and after the reset the budget fits on one fold
             8,
             TokensLeft(500, "monthly", "2026-12-01 00:00:00 UTC", 100_000),
             20,
             True,
             "The next experiment can run once the limit resets. One fold is "
-            "recommended: a budget of 20 fits in the whole limit on one fold.",
+            "recommended: a budget of 20 fits on it once it resets.",
         ),
-        (  # nothing left now, but the whole limit holds the budget
+        (  # after the reset, 3 fit on one fold, none on all
+            8,
+            TokensLeft(500, "monthly", "2026-12-01 00:00:00 UTC", 3_000),
+            20,
+            True,
+            "The next experiment can run once the limit resets. One fold is "
+            "recommended: about 3 experiments fit on it once it resets.",
+        ),
+        (  # nothing left now, but the budget fits after the reset
             8,
             TokensLeft(500, "daily", "2026-11-28 00:00:00 UTC", 200_000),
             20,
             False,
-            "The next experiment can run once the limit resets.",
+            "The next experiment can run once the limit resets. A budget of 20 "
+            "fits on all folds once it resets.",
+        ),
+        (  # not even one fold fits after the reset
+            8,
+            TokensLeft(500, "daily", "2026-11-28 00:00:00 UTC", 500),
+            20,
+            False,
+            "One experiment takes more than the 500 tokens the account has once "
+            "the limit resets.",
         ),
         (8, TokensLeft(None, None, None), 20, False, "the account has no token limit."),
         (  # a time holdout: one fold already, and the budget does not fit
@@ -2518,7 +2541,7 @@ def test__quote_tokens__repeats__the_folds_again(
             TokensLeft(3_000, "daily", "2026-11-28 00:00:00 UTC", 200_000),
             20,
             False,
-            "About 3 of the 20 experiments fit today.",
+            "About 3 of the 20 experiments fit in what is left.",
         ),
     ],
 )
@@ -2578,6 +2601,9 @@ def test__quote_tokens__the_api_cannot_tell__no_quote(
             "leave out cv_repeats",
         ),
         ({"a": [], "y": []}, {"target": "y"}, "has no rows"),
+        ({"a": range(15), "y": 0}, {"target": "y"}, "needs at least 16"),
+        ({"a": range(16), "y": 0}, {"target": "y", "cv_folds": 0}, "at least 2"),
+        ({"a": range(16), "y": 0}, {"target": "y", "budget": 0}, "budget must be"),
     ],
 )
 def test__quote_tokens__data_start_would_refuse__refused_alike(
@@ -2588,6 +2614,19 @@ def test__quote_tokens__data_start_would_refuse__refused_alike(
 
     with pytest.raises(control.ControlError, match=message):
         control.quote_tokens(csv, **kwargs)
+
+
+def test__quote_tokens__target_called_fold__no_fold_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_quote(monkeypatch, 10, _LEFT)
+    csv = tmp_path / "t.csv"
+    pd.DataFrame({"a": range(16), "Fold": [0, 1] * 8}).to_csv(csv, index=False)
+
+    out = control.quote_tokens(csv, target="Fold")
+
+    assert (out["rows"], out["columns"], out["folds"]) == (16, 1, 8)
+    assert out["fold_column"] is None
 
 
 def test__quote_tokens__no_such_file__refused(tmp_path: Path) -> None:
@@ -2601,6 +2640,8 @@ def test__quote_tokens__no_such_file__refused(tmp_path: Path) -> None:
         ([-1] * 10 + [1] * 12 + [0] * 18, {}),
         ([-1] * 10 + [1] * 12 + [0] * 18, {"single_fold": True}),
         (None, {"n_splits": 5}),
+        (None, {"n_splits": 7}),  # uneven: the first 5 folds a row more
+        (None, {"n_splits": 5, "single_fold": True}),
         (None, {"n_splits": 4, "n_repeats": 2}),
     ],
 )

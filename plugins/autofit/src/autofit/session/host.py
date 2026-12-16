@@ -553,23 +553,25 @@ class Host:
 
     def _held_out(self) -> list[int]:
         """The rows each fold of an experiment predicts, every repeat's included."""
-        from autofit.core.usage import kfold_held_out
-
         profile = self.profile or {}
         rows = int(profile.get("rows") or 0)
-        single = bool(self.config.get("single_fold"))
-        if profile.get("folds"):  # predefined folds run once
+        predefined = None
+        if profile.get("folds"):
             # Sessions from before `fold_rows` was kept: about equal folds.
-            sizes = profile.get("fold_rows") or kfold_held_out(
+            predefined = profile.get("fold_rows") or kfold_sizes(
                 rows, int(profile["folds"])
             )
-            return list(sizes[:1] if single else sizes)
-        n_splits = int(self.config.get("n_splits") or 8)
         repeats = self.config.get("n_repeats") or 1
         if repeats == "auto":
-            repeats = profile.get("n_repeats") or 1
-        sizes = kfold_held_out(rows, n_splits)
-        return sizes[:1] if single else sizes * int(repeats)
+            repeats = profile.get("n_repeats") or "auto"
+        return scoring_plan(
+            rows,
+            fold_rows=predefined,
+            fold_column=profile.get("fold_column"),
+            n_splits=self.config.get("n_splits") or 8,
+            n_repeats=1 if predefined else repeats,
+            single_fold=bool(self.config.get("single_fold")),
+        )
 
     def _experiment_tokens(self) -> int | None:
         """The TabPFN tokens an experiment takes, as the API quotes it; None unknown."""
@@ -2431,10 +2433,16 @@ def fold_rows(column: pd.Series) -> list[int]:
     One per non-negative value of the `fold` column, lowest first (the one a
     single fold keeps); negative rows only ever train.
     """
+    import numpy as np
     import pandas as pd
 
     values = pd.to_numeric(column, errors="coerce")
-    counts = values[values >= 0].astype(int).value_counts().sort_index()
+    counts = (
+        values[np.isfinite(values) & (values >= 0)]
+        .astype(int)
+        .value_counts()
+        .sort_index()
+    )
     return [int(n) for n in counts]
 
 
@@ -2444,12 +2452,17 @@ def check_fold_column(column: pd.Series) -> None:
     One fold is a holdout (the latest rows of a time order) and needs rows
     that train: a negative value.
     """
+    import numpy as np
     import pandas as pd
 
+    values = pd.to_numeric(column, errors="coerce")
+    if np.isinf(values).any():
+        raise ValueError(
+            f"the {column.name!r} column has an infinite value: give each row "
+            "the number of its fold, or a negative one to only train"
+        )
     n_folds = len(fold_rows(column))
-    if n_folds < 1 or (
-        n_folds == 1 and not (pd.to_numeric(column, errors="coerce") < 0).any()
-    ):
+    if n_folds < 1 or (n_folds == 1 and not (values < 0).any()):
         raise ValueError(
             f"the {column.name!r} column validates on no fold with rows left to "
             "train on: give at least 2 folds, or 1 fold and the training rows "
@@ -2457,28 +2470,72 @@ def check_fold_column(column: pd.Series) -> None:
         )
 
 
+def kfold_sizes(rows: int, n_splits: int) -> list[int]:
+    """The rows each of `n_splits` shuffled folds predicts; the first get a row more."""
+    size, extra = divmod(rows, n_splits)
+    return [size + (i < extra) for i in range(n_splits)]
+
+
+def scoring_plan(
+    rows: int,
+    *,
+    fold_rows: list[int] | None = None,
+    fold_column: str | None = None,
+    n_splits: int = 8,
+    n_repeats: int | str | None = 1,
+    single_fold: bool = False,
+) -> list[int]:
+    """The rows each fold of one experiment predicts, in the order they run.
+
+    Every repeat's folds are included; with `single_fold`, only the first.
+    `fold_rows` are a `fold` column's own folds (`fold_rows()`), which replace
+    `n_splits` and run once. `n_repeats` is a number or "auto". Raises
+    ValueError on a plan the fit refuses, the same for the quote and the start.
+    """
+    if fold_rows is not None:
+        if n_repeats not in (None, 1):
+            # Autofit runs predefined folds once: they are the same every time.
+            raise ValueError(
+                f"the {fold_column or 'fold'!r} column sets the folds, and "
+                "Autofit runs them once: leave out cv_repeats (n_repeats)"
+            )
+        return list(fold_rows[:1] if single_fold else fold_rows)
+    if not isinstance(n_splits, int) or isinstance(n_splits, bool) or n_splits < 2:
+        raise ValueError(f"cv_folds (n_splits) must be at least 2, not {n_splits!r}")
+    if n_repeats == "auto":
+        from autofit.core.evaluate import _auto_n_repeats
+
+        n_repeats = _auto_n_repeats(rows)
+    elif n_repeats is None:
+        n_repeats = 1
+    elif not isinstance(n_repeats, int) or isinstance(n_repeats, bool) or n_repeats < 1:
+        raise ValueError(
+            f"cv_repeats (n_repeats) must be at least 1 or auto, not {n_repeats!r}"
+        )
+    if not single_fold and rows < 2 * n_splits:
+        raise ValueError(
+            f"{rows} rows: {n_splits}-fold cross-validation needs at least "
+            f"{2 * n_splits}"
+        )
+    sizes = kfold_sizes(rows, n_splits)
+    return sizes[:1] if single_fold else sizes * n_repeats
+
+
 def check_data(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
     """Data a fit cannot run on, refused before it starts."""
     folds = [c for c in X.columns if str(c).lower() == "fold"]
+    # Predefined folds (Autofit's reserved `fold` column) replace n_splits:
+    # each non-negative value validates once, negative rows only ever train.
+    scoring_plan(
+        len(X),
+        fold_rows=fold_rows(X[folds[0]]) if folds else None,
+        fold_column=str(folds[0]) if folds else None,
+        n_splits=config.get("n_splits") or 8,
+        n_repeats=config.get("n_repeats", 1),
+        single_fold=bool(config.get("single_fold")),
+    )
     if folds:
-        # Predefined folds (Autofit's reserved `fold` column) replace n_splits:
-        # each non-negative value validates once, negative rows only ever train.
-        # One fold is a holdout (the latest rows of a time order) and needs
-        # rows that train.
-        if config.get("n_repeats", 1) != 1:
-            # Autofit runs predefined folds once: they are the same every time.
-            raise ValueError(
-                f"the {folds[0]!r} column sets the folds, and Autofit runs them "
-                "once: leave out cv_repeats (n_repeats)"
-            )
         check_fold_column(X[folds[0]])
-    elif not config.get("single_fold") and len(X) < 2 * (
-        n_splits := int(config.get("n_splits") or 8)
-    ):
-        raise ValueError(
-            f"{len(X)} rows: {n_splits}-fold cross-validation needs at least "
-            f"{2 * n_splits}"
-        )
     if config.get("task") == "classification" and y.nunique(dropna=True) < 2:
         raise ValueError("the target has a single class: nothing to classify")
     classes = y.nunique(dropna=True)

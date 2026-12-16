@@ -64,9 +64,9 @@ def _quotes(monkeypatch: pytest.MonkeyPatch, per_row: int) -> list:
             {"daily_usage": 4_000_000},
             TokensLeft(1_000_000, "daily", _DAY, 5_000_000),
         ),
-        (
+        (  # after the month resets, a day still holds 5M at most
             {"monthly_usage": 19_500_000},
-            TokensLeft(500_000, "monthly", _MONTH, 20_000_000),
+            TokensLeft(500_000, "monthly", _MONTH, 5_000_000),
         ),
         (
             {"daily_limit": -1, "monthly_usage": 21_000_000},
@@ -75,6 +75,18 @@ def _quotes(monkeypatch: pytest.MonkeyPatch, per_row: int) -> list:
         (  # the token fields, where the server sends them, come first
             {"daily_tokens_used": 4_500_000, "daily_token_limit": 6_000_000},
             TokensLeft(1_500_000, "daily", _DAY, 6_000_000),
+        ),
+        (  # both used up: the month waits longer, and a day gives 5M after it
+            {"daily_usage": 5_000_000, "monthly_usage": 20_000_000},
+            TokensLeft(0, "monthly", _MONTH, 5_000_000),
+        ),
+        (  # the day used up: after it resets, the month has 200,000 left
+            {"daily_usage": 5_000_000, "monthly_usage": 19_800_000},
+            TokensLeft(0, "daily", _DAY, 200_000),
+        ),
+        (  # the month used up, the day not
+            {"daily_usage": 1_000_000, "monthly_usage": 20_000_000},
+            TokensLeft(0, "monthly", _MONTH, 5_000_000),
         ),
     ],
 )
@@ -136,6 +148,34 @@ def test__experiment_tokens__each_fold_size_quoted_once__summed(
     assert experiment_tokens(1000, 12, [125] * 24 + [200]) == 10 * (125 * 24 + 200)
     shapes = sorted((r.train_rows, r.test_rows, r.raw_columns) for r in asked)
     assert shapes == [(800, 200, 12), (875, 125, 12)]
+
+
+def test__experiment_tokens__many_fold_sizes__close_ones_share_a_quote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _quotes(monkeypatch, per_row=10)
+    lock, running, most = threading.Lock(), [0], [0]
+    quote = ServiceClient.estimate_cost
+
+    def counted(request: object, access_token: object = None) -> object:
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        try:
+            return quote(request, access_token)
+        finally:
+            with lock:
+                running[0] -= 1
+
+    monkeypatch.setattr(ServiceClient, "estimate_cost", counted)
+    # Predefined folds of 30 sizes: the first quoted exactly, the rest rounded.
+    held_out = [1_234] + [2_000 + 7 * i for i in range(29)]
+
+    assert experiment_tokens(100_000, 12, held_out) is not None
+    sizes = sorted(r.test_rows for r in asked)
+    assert sizes[0] == 1_234 and len(sizes) == len(set(sizes)) < len(held_out)
+    assert all(n % 100 == 0 for n in sizes[1:])
+    assert most[0] <= usage._MAX_QUOTES
     request = asked[0]
     assert request.n_estimators == 4 and str(request.operation.value) == "predict"
     assert str(getattr(request.model_version, "value", request.model_version)) == "v4"
@@ -150,11 +190,6 @@ def test__experiment_tokens__no_quote__none(
     _answer(monkeypatch, "estimate_cost", answer)
 
     assert experiment_tokens(1000, 12, [125] * 8) is None
-
-
-def test__kfold_held_out__about_equal_folds() -> None:
-    assert usage.kfold_held_out(1000, 8) == [125] * 8
-    assert usage.kfold_held_out(3, 8) == [1] * 8
 
 
 def test__ask__no_answer_in_time__none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -186,7 +221,7 @@ def test__budget_fit__what_the_budget_takes_of_what_is_left(
         "tokens_per_experiment": 1_000,
         "tokens_for_budget": 1_000 * budget,
         "tokens_left": left,
-        "limit": 50_000,
+        "after_reset": 50_000,
         "period": "daily",
         "resets": _DAY,
         "experiments_that_fit": fit,
@@ -204,22 +239,23 @@ def test__budget_fit__the_api_cannot_tell__none(
 
 # One fold of 100 rows takes 1,000 tokens (10 a row): 8 folds take 8,000.
 @pytest.mark.parametrize(
-    ("left", "limit", "budget", "repeats", "fit_all", "fit_one", "advised"),
+    ("left", "after_reset", "budget", "repeats", "fit_all", "fit_one", "advised"),
     [
         (200_000, 200_000, 20, 1, 25, 200, False),  # the budget fits on all folds
         (100_000, 200_000, 20, 1, 12, 100, True),  # it does not: one fold helps
         (100_000, 200_000, 20, 2, 6, 100, True),  # repeats take it again
         (300_000, 300_000, 20, 2, 18, 300, True),
         (100_000, 100_000, 10, 1, 12, 100, False),  # a smaller budget fits
-        # Nothing left now: judged by the whole limit, what is left after the reset.
+        # Nothing left now: judged by what is left once the limit resets.
         (500, 200_000, 20, 1, 0, 0, False),
         (500, 100_000, 20, 1, 0, 0, True),
+        (500, 500, 20, 1, 0, 0, False),  # not even one fold fits then
     ],
 )
 def test__fold_quote__budget_against_the_tokens_left__one_fold_when_it_does_not_fit(
     monkeypatch: pytest.MonkeyPatch,
     left: int,
-    limit: int,
+    after_reset: int,
     budget: int,
     repeats: int,
     fit_all: int,
@@ -228,10 +264,10 @@ def test__fold_quote__budget_against_the_tokens_left__one_fold_when_it_does_not_
 ) -> None:
     _quotes(monkeypatch, per_row=10)
     monkeypatch.setattr(
-        usage, "tokens_left", lambda: TokensLeft(left, "daily", _DAY, limit)
+        usage, "tokens_left", lambda: TokensLeft(left, "daily", _DAY, after_reset)
     )
 
-    out = usage.fold_quote(800, 50, [100] * 8, repeats, budget)
+    out = usage.fold_quote(800, 50, [100] * 8 * repeats, budget)
 
     assert out is not None
     assert out["all_folds"]["tokens_per_experiment"] == 8_000 * repeats
@@ -251,7 +287,7 @@ def test__fold_quote__uneven_predefined_folds__each_by_its_rows(
     asked = _quotes(monkeypatch, per_row=10)
     monkeypatch.setattr(usage, "tokens_left", lambda: TokensLeft(None, None, None))
 
-    out = usage.fold_quote(1_000, 5, [200], 1, 20)
+    out = usage.fold_quote(1_000, 5, [200], 20)
 
     assert [(r.train_rows, r.test_rows) for r in asked] == [(800, 200)]
     assert out is not None
@@ -270,4 +306,4 @@ def test__fold_quote__the_api_cannot_tell__none(
     _answer(monkeypatch, "estimate_cost", SimpleNamespace(estimated_cost=cost))
     monkeypatch.setattr(usage, "tokens_left", lambda: left)
 
-    assert usage.fold_quote(800, 50, [100] * 8, 1, 20) is None
+    assert usage.fold_quote(800, 50, [100] * 8, 20) is None

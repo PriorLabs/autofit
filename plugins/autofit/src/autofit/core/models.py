@@ -224,7 +224,9 @@ def _authorize_newest() -> None:
     For the questions about the account (`autofit.core.usage`): asked again in a
     long-running process after the user signed in anew, they ask with the new
     sign-in, not the one the process started with. A missing or malformed saved
-    token keeps the one in use.
+    token keeps the one in use. The client holds one token for the whole
+    process, so in a fit's host the experiments that follow use the new sign-in
+    too.
     """
     with _auth_lock:
         token = tabpfn_token()

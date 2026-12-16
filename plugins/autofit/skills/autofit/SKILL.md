@@ -524,19 +524,23 @@ of the baseline and setup runs, which run before the agent reads anything.
 Then, only where it applies, ask the Scoring step. Before it, call
 `quote_tabpfn_tokens` (CLI: `autofit quote`) on the CSV the session will start on
 (the `fold` copy when you wrote one), with the target, the columns to drop,
-`cv_folds` when not 8, and `budget` 10 when the table has 100,000 rows or more,
-else 20 (what "The run" below recommends on all folds). It takes no tokens and
+`cv_folds` when not 8, and `budget`: the experiments the user already asked
+for, else 10 when the table has 100,000 rows or more, else 20 (what "The run"
+below recommends on all folds). It takes no tokens and
 checks the data as `start_session` will. It gives what one experiment takes on
 all folds (`tabpfn.all_folds`) and on one (`tabpfn.one_fold`), each with the
 tokens per experiment and `experiments_that_fit` in what the account has left.
-When you offer repeats, quote them too: a second call with `cv_repeats: "auto"`.
+When you offer repeats, quote them too: a second call with `cv_repeats: "auto"`,
+for the repeats option's description only. The recommendation goes by the first
+call.
 
 Recommend the first option, unless one of these holds; then recommend one fold
 and say why in its description:
 
-- Tokens: `tabpfn.one_fold_advised`. The budget on all folds does not fit in what
-  the account has left, or, when not one experiment fits now, in the whole limit
-  once it `resets`.
+- Tokens: `tabpfn.one_fold_advised` of the first call. The budget on all folds
+  does not fit in what the account has left, or, when not one experiment fits
+  now, in what it has once the limit `resets` (`after_reset`), and one fold
+  does.
 - Time: the table has about 1,000,000 rows or 40,000,000 cells (rows times
   columns) or more, where several folds may not fit in an experiment's time (see
   what the TabPFN API takes, below). This holds also without a token limit.
@@ -545,15 +549,16 @@ When the account has a limit, put the quotes in the options' descriptions, with
 how many experiments fit. Word it as a recommendation: say what the recommended
 option gives, and for each other option only what it takes and what it gives.
 Leave out what the API would do or refuse ("not even the baseline", "the API
-would refuse"): an option whose experiment takes more than the whole limit says
-just that. For example: "One fold only (Recommended): about 15,000 TabPFN
+would refuse"): an option whose experiment takes more than the account has once
+the limit resets says just that. For example: "One fold only (Recommended): about 15,000 TabPFN
 tokens per experiment, so the whole budget fits in the 1,500,000 left today",
 "8 folds, once: about 120,000 per experiment, about 12 experiments today;
 steadier scores", "8 folds, once: about 6,000,000 per experiment, more than the
 5,000,000 a day the account has; steadier scores". In the question text, at
 most what the account has left and when it `resets`. When not one experiment fits even on
 one fold (`one_fold.experiments_that_fit` 0), say in the question text that the
-run can start once the limit resets, and when. Without a limit (`tokens_left`
+run can start once the limit resets, and when; the quote's `text` says what fits
+then. Without a limit (`tokens_left`
 null), or when `tabpfn` is null, say nothing about tokens and go by the table's
 size alone.
 

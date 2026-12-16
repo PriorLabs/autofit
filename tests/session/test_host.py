@@ -1351,6 +1351,69 @@ def test__check_data__predefined_folds__their_count_not_n_splits(
         check_data(two.drop(columns="fold"), y, {"task": "regression"})
 
 
+@pytest.mark.parametrize(
+    ("args", "held_out"),
+    [
+        ({"rows": 40, "n_splits": 7}, [6] * 5 + [5] * 2),
+        ({"rows": 40, "n_splits": 4, "n_repeats": 2}, [10] * 8),
+        ({"rows": 40, "n_splits": 4, "n_repeats": None}, [10] * 4),
+        ({"rows": 2_000, "n_splits": 8, "n_repeats": "auto"}, [250] * 40),
+        ({"rows": 40, "n_splits": 7, "single_fold": True}, [6]),
+        ({"rows": 3, "n_splits": 8, "single_fold": True}, [1]),
+        ({"rows": 50, "fold_rows": [20, 15, 5]}, [20, 15, 5]),
+        ({"rows": 50, "fold_rows": [20, 15], "single_fold": True}, [20]),
+    ],
+)
+def test__scoring_plan__the_rows_each_fold_predicts(
+    args: dict, held_out: list[int]
+) -> None:
+    from autofit.session.host import scoring_plan
+
+    assert scoring_plan(args.pop("rows"), **args) == held_out
+
+
+@pytest.mark.parametrize(
+    ("args", "refused"),
+    [
+        ({"rows": 15, "n_splits": 8}, "needs at least 16"),
+        ({"rows": 40, "n_splits": 1}, "at least 2"),
+        ({"rows": 40, "n_splits": True}, "at least 2"),
+        ({"rows": 40, "n_repeats": 0}, "at least 1 or auto"),
+        ({"rows": 40, "n_repeats": "2"}, "at least 1 or auto"),
+        (
+            {"rows": 40, "fold_rows": [20, 20], "fold_column": "Fold", "n_repeats": 2},
+            "'Fold' column sets the folds",
+        ),
+    ],
+)
+def test__scoring_plan__a_plan_the_fit_refuses__said(args: dict, refused: str) -> None:
+    from autofit.session.host import scoring_plan
+
+    with pytest.raises(ValueError, match=refused):
+        scoring_plan(args.pop("rows"), **args)
+
+
+def test__held_out__session_from_before_fold_rows__about_equal_folds() -> None:
+    from autofit.session.host import Host
+
+    host = Host.__new__(Host)
+    host.config, host.profile = {}, {"rows": 40, "folds": 3, "fold_column": "fold"}
+
+    assert host._held_out() == [14, 13, 13]
+    host.config = {"single_fold": True}
+    assert host._held_out() == [14]
+
+
+def test__fold_column__infinite_value__refused_and_never_a_fold() -> None:
+    from autofit.session.host import check_fold_column, fold_rows
+
+    column = pd.Series([0, 1, float("inf"), -1, 1], name="fold")
+
+    assert fold_rows(column) == [1, 2]
+    with pytest.raises(ValueError, match="infinite value"):
+        check_fold_column(column)
+
+
 def test__data_profile__mixed_frame__kinds_missing_and_classes(tmp_path: Path) -> None:
     import pandas as pd
 
