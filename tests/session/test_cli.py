@@ -586,3 +586,27 @@ def test__single__on_and_off__to_control_ensemble_and_shown_in_status(
     assert "final model: the best experiment alone" in _render("status", status)
     with pytest.raises(SystemExit):
         main(["single", "maybe"])
+
+
+def test__main__quote__the_tables_tokens_on_all_folds_and_on_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import pandas as pd
+
+    from autofit.core import usage
+
+    monkeypatch.setattr(usage, "_fold_quote", lambda rows, columns, n: 1_000 * n)
+    monkeypatch.setattr(
+        usage,
+        "tokens_left",
+        lambda: usage.TokensLeft(50_000, "daily", None, 100_000),
+    )
+    csv = tmp_path / "t.csv"
+    pd.DataFrame({"id": range(16), "a": 1, "y": 0}).to_csv(csv, index=False)
+
+    main(["quote", str(csv), "--target", "y", "--drop", "id", "--cv-repeats", "2"])
+    out = capsys.readouterr().out
+
+    assert "16 rows, 1 column, 8 folds, 2 times." in out
+    assert "about 32,000 TabPFN tokens on 8 folds, 2 times, about 2,000 on one" in out
+    assert "One fold is recommended: a budget of 20 fits on it in what is" in out

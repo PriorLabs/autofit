@@ -116,7 +116,12 @@ export type Status = {
   /** Who pays for the agent's Claude use: `api_key`, `cloud`, or `plan`, where `llm_cost_usd` is the use at API prices. */
   claude_account?: string | null
   /** The TabPFN tokens left at the last check, of the tighter budget; `left` null: no limit. */
-  tabpfn_left?: { left: number | null; period: string | null; resets: string | null } | null
+  tabpfn_left?: {
+    left: number | null
+    period: string | null
+    resets: string | null
+    after_reset?: number | null
+  } | null
   /** The agent's experiments this round: time each, and the time the budget left takes. */
   pace?: { experiments: number; seconds_each: number; seconds_left: number | null } | null
   control: {
@@ -494,11 +499,11 @@ const AUTOFIT_TOOL = /^mcp__(plugin_autofit_)?autofit__/
  */
 export const AUTOFIT_CLI = /(^|[\s;&|(/])autofit(\s|\)|$)/
 /**
- * Autofit calls that show no session as it is now (the setup check, the list of
- * sessions): what the next read finds stays news to Claude.
+ * Autofit calls that show no session as it is now (the setup check, the token
+ * quote, the list of sessions): what the next read finds stays news to Claude.
  */
-const NOT_A_SESSION_TOOL = /__(check_setup|list_sessions)$/
-const NOT_A_SESSION_CLI = /(^|[\s;&|(/])autofit\s+(sessions|doctor)(\s|\)|$)/
+const NOT_A_SESSION_TOOL = /__(check_setup|quote_tabpfn_tokens|list_sessions)$/
+const NOT_A_SESSION_CLI = /(^|[\s;&|(/])autofit\s+(sessions|doctor|quote)(\s|\)|$)/
 
 /** A fit runs now. The host process (`running`) can outlive the fit by a moment: the end is the fit's. */
 function isFitting(s: Status): boolean {
