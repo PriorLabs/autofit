@@ -246,8 +246,9 @@ def start_session(
     report_model: Annotated[
         str | None,
         Field(
-            description="The Claude model that writes the report's summary from "
-            "its facts (null: claude-sonnet-5-5; 'none': template text, no call)."
+            description="The Claude model that writes the report's summary. "
+            "Leave null to use the agent's model for each round. "
+            "Use 'none' for template text without a model call."
         ),
     ] = None,
     experiment_timeout_s: Annotated[
@@ -341,7 +342,8 @@ def start_session(
 ) -> dict:
     """Start an Autofit session on a CSV and return at once; the fit runs on.
 
-    Returns the session id; the session runs on in a process of its own.
+    Returns the session id and the path to the live HTML page in `live`.
+    When present, show that path in the first chat reply after starting.
     `warnings` names files the context points to that the agent cannot read,
     with how to pass them instead: tell the user at once.
     """

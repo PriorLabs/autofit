@@ -57,7 +57,7 @@ def based_on(path: Path) -> str | None:
     """The script's `based_on=`: the experiment folder it started from or `baseline`."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return steering.evaluate_strings(text, ("based_on",))["based_on"]
 
@@ -115,7 +115,7 @@ def _closest(
     for candidate, label in candidates:
         try:
             old = script_lines(candidate)
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         ratio = difflib.SequenceMatcher(None, old, new).ratio()
         if closest is None or ratio > closest[0]:

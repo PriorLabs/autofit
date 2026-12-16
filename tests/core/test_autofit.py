@@ -779,6 +779,24 @@ def test__fit__continue_after_a_used_up_budget__new_round_runs_experiments(
     assert refused == []
 
 
+def test__fit__report_uses_the_resolved_agent_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    session = tmp_path / "experiments_abc"
+    _fake_session(session, ["baseline"])
+    (tmp_path / "program.md").write_text("session lives in experiments_abc/")
+    monkeypatch.setattr(Autofit, "_load_and_retrain", lambda self, *a: None)
+    add_text = Mock(return_value=None)
+    monkeypatch.setattr("autofit.core.autofit.add_text", add_text)
+    af = Autofit(model="fable", max_iterations=0, continue_from=str(tmp_path))
+
+    af.fit(pd.DataFrame({"x": range(20)}), pd.Series([0, 1] * 10, name="y"))
+
+    add_text.assert_called_once_with(session, None, model="claude-fable-5-2")
+
+
 class _CountsWithUnlabeled(BaseEstimator, TransformerMixin):
     """How often each `a` occurs over the training rows and the rows to predict."""
 

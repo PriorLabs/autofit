@@ -17,7 +17,7 @@ from pathlib import Path
 
 from autofit.core.report_facts import FACTS_FILE, build_facts
 from autofit.core.report_html import render_html
-from autofit.core.report_text import DEADLINE_S, DEFAULT_MODEL, Complete, write_text
+from autofit.core.report_text import DEADLINE_S, Complete, write_text
 
 _logger = logging.getLogger(__name__)
 # A round's report and the text written into the round before it can race in one
@@ -78,7 +78,7 @@ def add_text(
     session_dir: str | Path,
     output_path: str | Path | None = None,
     *,
-    model: str = DEFAULT_MODEL,
+    model: str,
     complete: Complete | None = None,
     deadline_s: float = DEADLINE_S,
 ) -> dict | None:

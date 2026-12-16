@@ -665,6 +665,7 @@ def test__start__context_names_files_the_agent_cannot_read__warnings(
         f"{(tmp_path / 'missing.csv').resolve()} does not exist, and the agent "
         "reads only files in its session folder: check the path.",
     ]
+    assert started["live"] in started["text"].splitlines()
     assert started["text"].endswith(" ".join(started["warnings"]))
 
 

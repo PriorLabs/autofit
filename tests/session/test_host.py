@@ -60,7 +60,6 @@ def test__fit__csv__model_report_and_session_json(
     written = harness.wait_for(lambda e: e["type"] == "report.text")
 
     assert result["type"] == "fit.result", result.get("message")
-    assert written["model"] == "claude-sonnet-5-5"
     assert Path(result["model_path"]).is_file()
     report = tmp_path / f"autofit-report-{harness.host.session_id}.html"
     assert result["report_path"] == str(report) and report.is_file()
@@ -73,6 +72,7 @@ def test__fit__csv__model_report_and_session_json(
     assert meta["state"] == "fitted" and meta["target"] == "churn"
     assert meta["live"] == str(live)
     assert meta["config"]["model"] == "claude-opus-5-5"
+    assert written["model"] == meta["config"]["model"]
     assert meta["config"]["effort"] == "high"
     assert meta["config"]["task"] == "classification"
     assert meta["best"]["name"] and meta["n_experiments"] >= 1
@@ -756,6 +756,37 @@ def test__metric_mismatch__custom_metric_name__left_to_its_own_check(task: str) 
     assert metric_mismatch("rmse", "classification") is not None
 
 
+def test__fit__watch_during_metric_setup__announces_the_page_that_updates(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit.session import host
+
+    csv = yes_no(churn_csv(tmp_path / "churn.csv"))
+    metric = tmp_path / "churn_metric.py"
+    metric.write_text(CALL_COST)
+    check_data = host.check_data
+
+    def check_while_watching(X: pd.DataFrame, y: pd.Series, config: dict) -> None:
+        # The metric copy has created the work directory before setup is complete.
+        harness.host._watch_once()
+        check_data(X, y, config)
+
+    monkeypatch.setattr(host, "check_data", check_while_watching)
+    started = harness.request(
+        {
+            "type": "fit",
+            "data": {"csv": str(csv), "target": "churn"},
+            "config": {**CONFIG, "metric": None, "metric_file": str(metric)},
+            "report_dir": str(tmp_path),
+        }
+    )
+    live = tmp_path / f"autofit-live-{harness.host.session_id}.html"
+    assert started["live"] == str(live)
+    assert "churn.csv" in live.read_text()
+    harness.wait_for(lambda e: e["type"] == "fit.result")
+    assert "The session has ended" in live.read_text()
+
+
 def test__fit__metric_file_with_a_flipped_direction__fit_error_before_the_baseline(
     harness: HostHarness, tmp_path: Path
 ) -> None:
@@ -905,7 +936,9 @@ def test__write_report_text__its_cost_counts_and_survives_a_new_round(
         lambda *a, **k: {"source": "llm", "cost_usd": 0.03, "note": None},
     )
 
-    host._write_report_text(types.SimpleNamespace(session_dir_=str(tmp_path)))
+    host._write_report_text(
+        types.SimpleNamespace(session_dir_=str(tmp_path), model="claude-opus-5-5")
+    )
     host.on_hook({"type": "agent.usage", "stats": {"cost": 0.1, "tokens": {}}})
 
     assert host.text_done.is_set()
@@ -989,11 +1022,15 @@ def test__continue__new_model_and_effort__this_round_and_the_next_use_them(
     harness: HostHarness, tmp_path: Path
 ) -> None:
     _fit(harness, tmp_path)
+    harness.wait_for(lambda e: e["type"] == "report.text")
+    after = len(harness.events)
 
     reply = harness.request(
         {"type": "continue", "iterations": 1, "model": "fable", "effort": "max"}
     )
     harness.wait_for(lambda e: e["type"] == "fit.result" and e["round"] == 2)
+    written = harness.wait_for(lambda e: e["type"] == "report.text", after=after)
+    assert written["model"] == reply["model"]
     harness.request({"type": "continue", "iterations": 1})
     harness.wait_for(lambda e: e["type"] == "fit.result" and e["round"] == 3)
 

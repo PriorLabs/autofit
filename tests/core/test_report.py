@@ -524,6 +524,7 @@ def test__render_html__sections_and_agent_text_escaped(tmp_path: Path) -> None:
     page = render_html(facts)
 
     assert page.startswith("<!doctype html>") and "<script" not in page
+    assert "data:image/png;base64," in page
     for heading in (
         "What happened",
         "Every experiment, in the order it ran",
