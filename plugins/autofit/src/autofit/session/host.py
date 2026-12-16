@@ -295,6 +295,21 @@ def _load(path: Path) -> Any:
         return cloudpickle.load(f)
 
 
+def _script_mtimes(session: Path) -> dict[Path, int]:
+    """Track both sides of live diffs across edits under the same experiment name."""
+    folders = [session.parent]  # baseline
+    with os.scandir(session) as entries:
+        folders.extend(Path(e.path) for e in entries if e.is_dir(follow_symlinks=False))
+    mtimes = {}
+    for folder in folders:
+        script = folder / "train.py"
+        try:
+            mtimes[script] = script.lstat().st_mtime_ns
+        except OSError:
+            continue
+    return mtimes
+
+
 def _claude_account() -> str | None:
     """Who pays for the agent's Claude use (`prerequisites.claude_account`)."""
     from autofit.prerequisites import (
@@ -836,6 +851,7 @@ class Host:
                 self.state,
                 self.phase,
                 mtimes,
+                _script_mtimes(session) if session else None,
                 tuple(r.get("experiment") for r in running),
                 tuple(r.get("experiment") for r in pending),
                 paused,
