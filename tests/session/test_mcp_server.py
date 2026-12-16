@@ -308,3 +308,35 @@ def test__predict__large_file__run_in_the_background(
     mcp_server.predict("abc123", str(data))
 
     assert seen["background"] is background
+
+
+def test__quote_tabpfn_tokens__arguments__passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+
+    def quote(data: str, **kw: object) -> dict:
+        seen.update(kw, data=data)
+        return {"tabpfn": None}
+
+    monkeypatch.setattr(control, "quote_tokens", quote)
+
+    mcp_server.quote_tabpfn_tokens(
+        "/data/t.csv",
+        target="y",
+        drop_columns=["id"],
+        cv_folds=5,
+        cv_repeats="auto",
+        budget=10,
+    )
+
+    assert seen == {
+        "data": "/data/t.csv",
+        "target": "y",
+        "drop_columns": ["id"],
+        "cv_folds": 5,
+        "cv_repeats": "auto",
+        "budget": 10,
+    }

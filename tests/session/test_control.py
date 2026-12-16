@@ -522,10 +522,18 @@ def test__check_setup__claude_login__who_pays_for_the_agent(
     ("left", "expected"),
     [
         (
-            TokensLeft(2_400_000, "daily", "2026-11-28 00:00:00 UTC"),
-            {"left": 2_400_000, "period": "daily", "resets": "2026-11-28 00:00:00 UTC"},
+            TokensLeft(2_400_000, "daily", "2026-11-28 00:00:00 UTC", 5_000_000),
+            {
+                "left": 2_400_000,
+                "period": "daily",
+                "resets": "2026-11-28 00:00:00 UTC",
+                "after_reset": 5_000_000,
+            },
         ),
-        (TokensLeft(None, None, None), {"left": None, "period": None, "resets": None}),
+        (
+            TokensLeft(None, None, None),
+            {"left": None, "period": None, "resets": None, "after_reset": None},
+        ),
         (None, None),  # the API could not tell
     ],
 )
@@ -2114,6 +2122,7 @@ def test__tabpfn_tokens_run_short__said_at_the_start__pauses__stop_keeps_a_model
         "tokens_per_experiment": 100,
         "tokens_for_budget": 2000,
         "tokens_left": 250,
+        "after_reset": None,
         "period": "daily",
         "resets": "2026-11-28 00:00:00 UTC",
         "experiments_that_fit": 2,
@@ -2401,3 +2410,273 @@ def test__ensemble__single_on_a_finished_session__says_continue_rebuilds(
     assert out["text"].startswith("Final model: the best experiment alone")
     assert "pins count only in the ensemble" in out["text"]
     assert "`autofit continue` does that, with no new experiment" in out["text"]
+
+
+def _fake_quote(
+    monkeypatch: pytest.MonkeyPatch, per_row: int | None, left: TokensLeft | None
+) -> list[tuple]:
+    """The API faked: `per_row` tokens per predicted row, and what is left.
+
+    Returns the folds quoted, as (rows, columns, held-out rows).
+    """
+    asked: list[tuple] = []
+
+    def quote(rows: int, columns: int, held_out: int) -> int | None:
+        asked.append((rows, columns, held_out))
+        return None if per_row is None else per_row * held_out
+
+    monkeypatch.setattr(usage, "_fold_quote", quote)
+    monkeypatch.setattr(usage, "tokens_left", lambda: left)
+    return asked
+
+
+_LEFT = TokensLeft(100_000, "daily", "2026-11-28 00:00:00 UTC", 200_000)
+
+
+def test__quote_tokens__rows_and_columns_as_the_session_counts_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _fake_quote(monkeypatch, 10, _LEFT)
+    csv = tmp_path / "churn.csv"
+    pd.DataFrame(
+        {"id": range(40), "a": 1.0, "note": "x\ny", "churn": [0, 1] * 20}
+    ).to_csv(csv, index=False)
+
+    out = control.quote_tokens(csv, target="churn", drop_columns=["id"], cv_folds=5)
+
+    # The quoted line breaks are no rows; the target and `id` are no columns.
+    assert (out["rows"], out["columns"], out["folds"], out["repeats"]) == (40, 2, 5, 1)
+    assert asked == [(40, 2, 8)]  # five folds of 8 rows: one quote
+    assert out["tabpfn"]["all_folds"]["tokens_per_experiment"] == 400
+    assert out["tabpfn"]["one_fold"]["tokens_per_experiment"] == 80
+    assert "A budget of 20 fits on all folds." in out["text"]
+
+
+def test__quote_tokens__a_fold_column__its_folds_by_their_own_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _fake_quote(monkeypatch, 10, _LEFT)
+    csv = tmp_path / "churn_folds.csv"
+    folds = [-1] * 10 + [2] * 5 + [0] * 20 + [1] * 15
+    pd.DataFrame({"a": range(50), "Fold": folds, "churn": 0}).to_csv(csv, index=False)
+
+    out = control.quote_tokens(csv, target="churn", cv_folds=8)
+
+    assert (out["rows"], out["columns"], out["folds"]) == (50, 1, 3)
+    assert out["fold_column"] == "Fold"
+    assert sorted(asked) == [(50, 1, 5), (50, 1, 15), (50, 1, 20)]
+    assert out["tabpfn"]["all_folds"]["tokens_per_experiment"] == 400
+    # The one fold is fold 0, the lowest value, as a single fold runs it.
+    assert out["tabpfn"]["one_fold"]["tokens_per_experiment"] == 200
+
+
+def test__quote_tokens__repeats__the_folds_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_quote(monkeypatch, 10, _LEFT)
+    csv = tmp_path / "t.csv"
+    pd.DataFrame({"a": range(800), "y": 0}).to_csv(csv, index=False)
+
+    twice = control.quote_tokens(csv, target="y", cv_repeats=2)
+    auto = control.quote_tokens(csv, target="y", cv_repeats="auto")
+
+    assert twice["tabpfn"]["all_folds"]["tokens_per_experiment"] == 16_000
+    assert twice["tabpfn"]["one_fold"]["tokens_per_experiment"] == 1_000
+    assert "on 8 folds, 2 times" in twice["text"]
+    assert auto["repeats"] == 5  # under 2,500 rows
+
+
+@pytest.mark.parametrize(
+    ("folds", "left", "budget", "advised", "said"),
+    [
+        (  # 8,000 an experiment: 12 fit, 100 on one fold
+            8,
+            _LEFT,
+            20,
+            True,
+            "One fold is recommended: a budget of 20 fits on it in what is left.",
+        ),
+        (  # 2,000 left: 2 fit on one fold, none on all
+            8,
+            TokensLeft(2_000, "daily", "2026-11-28 00:00:00 UTC", 2_000),
+            20,
+            True,
+            "One fold is recommended: about 2 experiments fit on it in what is left.",
+        ),
+        (8, _LEFT, 10, False, "A budget of 10 fits on all folds."),
+        (  # nothing left now, and after the reset the budget fits on one fold
+            8,
+            TokensLeft(500, "monthly", "2026-12-01 00:00:00 UTC", 100_000),
+            20,
+            True,
+            "The next experiment can run once the limit resets. One fold is "
+            "recommended: a budget of 20 fits on it once it resets.",
+        ),
+        (  # after the reset, 3 fit on one fold, none on all
+            8,
+            TokensLeft(500, "monthly", "2026-12-01 00:00:00 UTC", 3_000),
+            20,
+            True,
+            "The next experiment can run once the limit resets. One fold is "
+            "recommended: about 3 experiments fit on it once it resets.",
+        ),
+        (  # nothing left now, but the budget fits after the reset
+            8,
+            TokensLeft(500, "daily", "2026-11-28 00:00:00 UTC", 200_000),
+            20,
+            False,
+            "The next experiment can run once the limit resets. A budget of 20 "
+            "fits on all folds once it resets.",
+        ),
+        (  # not even one fold fits after the reset
+            8,
+            TokensLeft(500, "daily", "2026-11-28 00:00:00 UTC", 500),
+            20,
+            False,
+            "One experiment takes more than the 500 tokens the account has once "
+            "the limit resets.",
+        ),
+        (8, TokensLeft(None, None, None), 20, False, "the account has no token limit."),
+        (  # a time holdout: one fold already, and the budget does not fit
+            1,
+            TokensLeft(3_000, "daily", "2026-11-28 00:00:00 UTC", 200_000),
+            20,
+            False,
+            "About 3 of the 20 experiments fit in what is left.",
+        ),
+    ],
+)
+def test__quote_tokens__budget_against_the_tokens_left__advice_said(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    folds: int,
+    left: TokensLeft,
+    budget: int,
+    advised: bool,
+    said: str,
+) -> None:
+    _fake_quote(monkeypatch, 10, left)
+    csv = tmp_path / "t.csv"
+    if folds == 1:  # fold 0 the latest 100 rows, the 700 before it train
+        frame = {"a": range(800), "fold": [-1] * 700 + [0] * 100, "y": 0}
+    else:
+        frame = {"a": range(800), "y": 0}
+    pd.DataFrame(frame).to_csv(csv, index=False)
+
+    out = control.quote_tokens(csv, target="y", budget=budget)
+
+    assert out["tabpfn"]["one_fold_advised"] is advised
+    assert said in out["text"]
+    if advised:
+        assert "fits on all folds" not in out["text"]
+
+
+@pytest.mark.parametrize(("per_row", "left"), [(None, _LEFT), (10, None)])
+def test__quote_tokens__the_api_cannot_tell__no_quote(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    per_row: int | None,
+    left: TokensLeft | None,
+) -> None:
+    _fake_quote(monkeypatch, per_row, left)
+    csv = tmp_path / "t.csv"
+    pd.DataFrame({"a": range(16), "y": 0}).to_csv(csv, index=False)
+
+    out = control.quote_tokens(csv, target="y")
+
+    assert out["tabpfn"] is None
+    assert out["text"] == "The TabPFN API could not quote this table's tokens."
+
+
+@pytest.mark.parametrize(
+    ("frame", "kwargs", "message"),
+    [
+        ({"a": [1], "y": [0]}, {"target": "z"}, "no column 'z'"),
+        ({"a": [1], "y": [0]}, {"target": "y", "drop_columns": ["b"]}, "no column 'b'"),
+        ({"a": [1], "y": [0]}, {"target": "y", "drop_columns": ["a"]}, "no feature"),
+        ({"a": [1], "y": [0]}, {"target": "y", "cv_repeats": 0}, "at least 1"),
+        ({"a": [1], "fold": [0], "y": [0]}, {"target": "y"}, "no fold with rows"),
+        (
+            {"a": [1, 2], "fold": [0, 1], "y": [0, 1]},
+            {"target": "y", "cv_repeats": 2},
+            "leave out cv_repeats",
+        ),
+        ({"a": [], "y": []}, {"target": "y"}, "has no rows"),
+        ({"a": range(15), "y": 0}, {"target": "y"}, "needs at least 16"),
+        ({"a": range(16), "y": 0}, {"target": "y", "cv_folds": 0}, "at least 2"),
+        ({"a": range(16), "y": 0}, {"target": "y", "budget": 0}, "budget must be"),
+    ],
+)
+def test__quote_tokens__data_start_would_refuse__refused_alike(
+    tmp_path: Path, frame: dict, kwargs: dict, message: str
+) -> None:
+    csv = tmp_path / "t.csv"
+    pd.DataFrame(frame).to_csv(csv, index=False)
+
+    with pytest.raises(control.ControlError, match=message):
+        control.quote_tokens(csv, **kwargs)
+
+
+def test__quote_tokens__target_called_fold__no_fold_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_quote(monkeypatch, 10, _LEFT)
+    csv = tmp_path / "t.csv"
+    pd.DataFrame({"a": range(16), "Fold": [0, 1] * 8}).to_csv(csv, index=False)
+
+    out = control.quote_tokens(csv, target="Fold")
+
+    assert (out["rows"], out["columns"], out["folds"]) == (16, 1, 8)
+    assert out["fold_column"] is None
+
+
+def test__quote_tokens__no_such_file__refused(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        control.quote_tokens(tmp_path / "missing.csv", target="y")
+
+
+@pytest.mark.parametrize(
+    ("folds", "config"),
+    [
+        ([-1] * 10 + [1] * 12 + [0] * 18, {}),
+        ([-1] * 10 + [1] * 12 + [0] * 18, {"single_fold": True}),
+        (None, {"n_splits": 5}),
+        (None, {"n_splits": 7}),  # uneven: the first 5 folds a row more
+        (None, {"n_splits": 5, "single_fold": True}),
+        (None, {"n_splits": 4, "n_repeats": 2}),
+    ],
+)
+def test__quote_tokens__the_same_folds_and_columns_the_session_quotes_at_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    folds: list | None,
+    config: dict,
+) -> None:
+    from autofit.session.host import Host, data_profile, load_data
+
+    asked = _fake_quote(monkeypatch, 10, _LEFT)
+    csv = tmp_path / "t.csv"
+    frame = {"a": range(40), "b": 1, "y": 0}
+    if folds:
+        frame["fold"] = folds
+    pd.DataFrame(frame).to_csv(csv, index=False)
+    X, y = load_data({"csv": str(csv), "target": "y"})
+    host = Host.__new__(Host)
+    host.config, host.profile = config, data_profile(X, y, "regression")
+
+    out = control.quote_tokens(
+        csv,
+        target="y",
+        cv_folds=config.get("n_splits"),
+        cv_repeats=config.get("n_repeats"),
+    )
+    quoted = [n for _, _, n in asked]
+    session = host._held_out()
+
+    assert (out["rows"], out["columns"]) == (
+        host.profile["rows"],
+        host.profile["features"],
+    )
+    key = "one_fold" if config.get("single_fold") else "all_folds"
+    assert out["tabpfn"][key]["tokens_per_experiment"] == 10 * sum(session)
+    assert set(session) <= set(quoted)

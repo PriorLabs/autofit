@@ -764,6 +764,54 @@ def check_setup() -> dict:
 
 
 @_tool
+def quote_tabpfn_tokens(
+    data_path: Annotated[
+        str, Field(description="Absolute path of the CSV the session will start on.")
+    ],
+    target: Annotated[str, Field(description="The column to predict.")],
+    drop_columns: Annotated[
+        list[str] | None,
+        Field(description="Columns the session will drop before anything runs."),
+    ] = None,
+    cv_folds: Annotated[
+        int | None,
+        Field(
+            ge=2,
+            description="Folds the session will score on (8); a `fold` column in "
+            "the data replaces them.",
+        ),
+    ] = None,
+    cv_repeats: Annotated[
+        int | Literal["auto"] | None,
+        Field(
+            description="Repeats of the folds the session will run; null: 1. Not "
+            "with a `fold` column.",
+        ),
+    ] = None,
+    budget: Annotated[
+        int, Field(ge=1, description="The budget to check against the tokens left.")
+    ] = 20,
+) -> dict:
+    """The TabPFN tokens one experiment takes on this CSV, on all folds and on one.
+
+    Call it before the Scoring question. It checks the data as start_session
+    does, and says what the account has left and whether `budget` experiments
+    fit on all folds and on one (`tabpfn.all_folds`, `tabpfn.one_fold`, each
+    with `experiments_that_fit`) and whether one fold is advised
+    (`tabpfn.one_fold_advised`). `tabpfn` is null when the API cannot tell.
+    Takes no tokens.
+    """
+    return control.quote_tokens(
+        data_path,
+        target=target,
+        drop_columns=drop_columns,
+        cv_folds=cv_folds,
+        cv_repeats=cv_repeats,
+        budget=budget,
+    )
+
+
+@_tool
 def export_feedback(
     session_id: Session,
     message: Annotated[

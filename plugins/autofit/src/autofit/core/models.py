@@ -218,6 +218,24 @@ def _reauthorize(refused: str | None) -> bool:
         return True
 
 
+def _authorize_newest() -> None:
+    """`_authorize`, and take the saved token when it is newer than the one in use.
+
+    For the questions about the account (`autofit.core.usage`): asked again in a
+    long-running process after the user signed in anew, they ask with the new
+    sign-in, not the one the process started with. A missing or malformed saved
+    token keeps the one in use. The client holds one token for the whole
+    process, so in a fit's host the experiments that follow use the new sign-in
+    too.
+    """
+    with _auth_lock:
+        token = tabpfn_token()
+        if _token_in_use is None or (
+            token and token != _token_in_use and token_well_formed(token)
+        ):
+            _use_token()
+
+
 def _use_token() -> None:
     """Hand the client the current token; the caller holds `_auth_lock`."""
     global _token_in_use

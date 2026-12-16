@@ -175,9 +175,10 @@ Leave no path in the `context`: the agent cannot open it.
 
 Ask the setup questions below before every new session. Skip them only when the
 user said so in this conversation ("go", "just run it", "use the defaults"); then
-take the defaults and go straight to the summary ("Confirm before you start"),
-which is never skipped. A well-known or public dataset, a short request, or
-earlier sessions on similar data are not reasons to skip: what an earlier session
+take the defaults (quoting the TabPFN tokens all the same, see "Scoring") and go
+straight to the summary ("Confirm before you start"), which is never skipped. A
+well-known or public dataset, a short request, or earlier sessions on similar
+data are not reasons to skip: what an earlier session
 used becomes your recommended option, marked "as in `<id>`", and the user still
 picks. The same goes for what a competition page, a data card or a paper says
 (the target, the metric, the validation): it is your recommended option, marked
@@ -528,15 +529,51 @@ of the baseline and setup runs, which run before the agent reads anything.
 
 ### Scoring
 
-Then, only where it applies, ask the Scoring step. Recommend the first
-option, unless the table has about 1,000,000 rows or 40,000,000 cells (rows
-times columns) or more, where several folds may not fit in an experiment's time
-(see what the TabPFN API takes, below): then recommend one fold and say why in
-its description. A smaller table can still take more TabPFN tokens with every
-fold than an account with a daily or monthly limit has left (`check_setup`
-gives what is left): when the user's account has a limit and the table has
-hundreds of thousands of rows, say that all folds may use it up in a few
-experiments, and offer one fold. Repeats run only when the user picks them: never
+Then, only where it applies, ask the Scoring step. Before it, call
+`quote_tabpfn_tokens` (CLI: `autofit quote`) on the CSV the session will start on
+(the `fold` copy when you wrote one), with the target, the columns to drop,
+`cv_folds` when not 8, and `budget`: the experiments the user already asked
+for, else 10 when the table has 100,000 rows or more, else 20 (what "The run"
+below recommends on all folds). It takes no tokens and
+checks the data as `start_session` will. It gives what one experiment takes on
+all folds (`tabpfn.all_folds`) and on one (`tabpfn.one_fold`), each with the
+tokens per experiment and `experiments_that_fit` in what the account has left.
+When you offer repeats, quote them too: a second call with `cv_repeats: "auto"`,
+for the repeats option's description only. The recommendation goes by the first
+call.
+
+Recommend the first option, unless one of these holds; then recommend one fold
+and say why in its description:
+
+- Tokens: `tabpfn.one_fold_advised` of the first call. The budget on all folds
+  does not fit in what the account has left, or, when not one experiment fits
+  now, in what it has once the limit `resets` (`after_reset`), and one fold
+  does.
+- Time: the table has about 1,000,000 rows or 40,000,000 cells (rows times
+  columns) or more, where several folds may not fit in an experiment's time (see
+  what the TabPFN API takes, below). This holds also without a token limit.
+
+When the account has a limit, put the quotes in the options' descriptions, with
+how many experiments fit. Word it as a recommendation: say what the recommended
+option gives, and for each other option only what it takes and what it gives.
+Leave out what the API would do or refuse ("not even the baseline", "the API
+would refuse"): an option whose experiment takes more than the account has once
+the limit resets says just that. For example: "One fold only (Recommended): about 15,000 TabPFN
+tokens per experiment, so the whole budget fits in the 1,500,000 left today",
+"8 folds, once: about 120,000 per experiment, about 12 experiments today;
+steadier scores", "8 folds, once: about 6,000,000 per experiment, more than the
+5,000,000 a day the account has; steadier scores". In the question text, at
+most what the account has left and when it `resets`. When not one experiment fits even on
+one fold (`one_fold.experiments_that_fit` 0), say in the question text that the
+run can start once the limit resets, and when; the quote's `text` says what fits
+then. Without a limit (`tokens_left`
+null), or when `tabpfn` is null, say nothing about tokens and go by the table's
+size alone.
+
+When you take the defaults, quote all the same, and take one fold when it is
+advised; the summary says why.
+
+Repeats run only when the user picks them: never
 recommend them, and never choose them yourself, also not when you take the
 defaults.
 
@@ -596,7 +633,8 @@ possible. Say in each option what it means here.
 #### What a run takes
 
 Say it at the Budget question, in the question and its options' descriptions
-(text before the picker can stay hidden behind it), from `check_setup`:
+(text before the picker can stay hidden behind it), from `check_setup` and
+`quote_tabpfn_tokens`:
 
 - The budget is not binding: they can stop at any time and keep the best model
   so far, change the budget while it runs, and continue the session later.
@@ -632,10 +670,14 @@ Say it at the Budget question, in the question and its options' descriptions
     pauses the run until they resume it. No spending cap: the budget is the cap.
   - null: the range, and that on a Claude plan it counts toward the plan's
     usage limits instead.
-- TabPFN, from `tabpfn_tokens_left`: the tokens the account has left of its
-  `period` budget and when it `resets`, or, with `left` null, that it has no
-  limit; nothing when `tabpfn_tokens_left` is null. What one experiment takes
-  comes with `start_session`'s text, which says when the budget does not fit.
+- TabPFN, from `quote_tabpfn_tokens`: the tokens one experiment takes with the
+  scoring the user chose (`all_folds` or `one_fold`), and for each budget option
+  whether it fits: `experiments_that_fit` against the option, in what the account
+  has left of its `period` budget, and when it `resets`; with `tokens_left` null,
+  that it has no limit. Without a quote (`tabpfn` null, or no Scoring step), what
+  is left from `check_setup`'s `tabpfn_tokens_left` (`left`; null `left`: no
+  limit), or nothing when that is null too. `start_session`'s text says it
+  again, from the session's own folds.
 
 ### Lookup tables
 
@@ -737,10 +779,9 @@ answer, your default, an earlier session, a competition page):
 - the target and the task;
 - the metric, and its post-processing step when there is one;
 - how experiments are scored (folds, repeats or one fold, entity or time folds),
-  with what it means, worded as in the Rows option you used; with all folds on
-  a table of hundreds of thousands of rows and an account with a token limit,
-  that they may use it up in a few experiments, and that one fold takes an
-  eighth of the tokens;
+  with what it means, worded as in the Rows option you used; when the quote
+  says the budget does not fit on the folds chosen (`experiments_that_fit`
+  below it), how many experiments fit, and how many would on one fold;
 - the columns dropped, and why;
 - the budget, a spending cap if they set one, and whether they review each
   experiment (or the approval rule);
@@ -1084,6 +1125,11 @@ pages give other numbers, these win):
   that large, and offer fewer rows or columns if the machine has less. An
   experiment that would need more than the machine's memory fails at once with
   `TableTooLarge`, which says so.
+- Each fold's prediction takes tokens of the account's daily and monthly
+  budgets, more the larger the table; fits take none. On an account with a
+  limit, all folds of a table of a few hundred thousand rows can use up a day's
+  tokens in a few experiments, long before the time limit above: the Scoring
+  step checks this with `quote_tabpfn_tokens`.
 - More than 160 classes, or a table beyond these limits, does not fit; say so
   and check the docs for what does.
 
@@ -1256,6 +1302,7 @@ numbers from it as they are.
 | `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
 | `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
+| `quote_tabpfn_tokens` | `autofit quote data.csv --target y [--drop COLUMN]... [--cv-folds N] [--cv-repeats N\|auto] [--budget N]` |
 | `list_sessions` | `autofit sessions [--data data.csv] [--archived]` |
 | `name_session` | `autofit name -s ID "first try"` |
 | `archive_session` | `autofit archive -s ID [--undo]` |
