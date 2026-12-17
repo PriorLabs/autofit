@@ -2014,26 +2014,57 @@ def test__handle__an_endpoint_being_checked__the_host_lock_free(
     assert host.state == "idle"
 
 
-def test__handle__a_refused_fit__the_endpoint_limit_not_kept(
+def test__handle__a_fit_started_during_the_check__refused_its_limit_not_kept(
     harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from autofit.core.endpoints import Check
 
-    _endpoint_set(tmp_path, monkeypatch, lambda *_: Check(True, "ok", concurrency=2))
+    host = harness.host
+
+    def another_fit_starts(*_: object) -> Check:
+        host.state = "fitting"
+        return Check(True, "ok", concurrency=2)
+
+    _endpoint_set(tmp_path, monkeypatch, another_fit_starts)
     csv = churn_csv(tmp_path / "churn.csv")
     replies: list[str] = []
-    harness.host.handle(
-        {
-            "type": "fit",
-            "id": "f",
-            "data": {"csv": str(csv), "target": "churn"},
-            "max_cost_usd": -1,
-        },
+    cmd = {"type": "fit", "id": "f", "data": {"csv": str(csv), "target": "churn"}}
+    host.handle(cmd, replies.append)
+
+    assert "cannot fit now" in json.loads(replies[0])["message"]
+    assert not os.environ.get("AUTOFIT_TABPFN_CONCURRENCY")
+
+
+@pytest.mark.parametrize(
+    ("state", "cmd", "refused"),
+    [
+        ("idle", {"type": "fit", "max_cost_usd": -1}, "max_cost_usd"),
+        ("fitting", {"type": "continue"}, "cannot continue now"),
+    ],
+)
+def test__handle__a_command_refused_on_its_own__no_endpoint_check(
+    harness: HostHarness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    cmd: dict,
+    refused: str,
+) -> None:
+    checked: list[object] = []
+    _endpoint_set(tmp_path, monkeypatch, lambda *a: checked.append(a))
+    host = harness.host
+    host.state = state
+    host.tabpfn = {"platform": "container", "url": "http://gpu:8080/predict"}
+    csv = churn_csv(tmp_path / "churn.csv")
+    replies: list[str] = []
+
+    host.handle(
+        {**cmd, "id": "x", "data": {"csv": str(csv), "target": "churn"}},
         replies.append,
     )
 
-    assert "max_cost_usd" in json.loads(replies[0])["message"]
-    assert not os.environ.get("AUTOFIT_TABPFN_CONCURRENCY")
+    assert refused in json.loads(replies[0])["message"]
+    assert checked == []
 
 
 def test__pin_tabpfn__a_health_limit_replaced__the_users_own_kept(

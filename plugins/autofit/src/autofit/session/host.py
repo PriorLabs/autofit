@@ -1247,52 +1247,55 @@ class Host:
             )
             return
         check = getattr(self, f"_check_{raw.get('type')}", None)
-        # What takes long (an endpoint's test prediction) is checked before the
-        # lock, so `status` and the other commands still answer meanwhile.
+        # What takes long (an endpoint's test prediction) runs after the command's
+        # own checks and outside the lock, so `status` and the other commands
+        # still answer meanwhile; the state is checked again after it.
         prepare = getattr(self, f"_prepare_{raw.get('type')}", None)
-        ready = None
-        if prepare is not None and (states is None or self.state in states):
-            try:
-                ready = prepare()
-            except CommandError as e:
-                self.emit("host.error", re=rid, message=str(e))
-                return
-        with self.lock:
-            try:
-                if states is not None and self.state not in states:
-                    raise CommandError(f"cannot {raw['type']} now: {self._situation()}")
-                if prepare is not None:
-                    if ready is None:  # the state changed while it was checked
-                        raise CommandError(
-                            f"cannot {raw['type']} now: {self._situation()}"
-                        )
-                    raw.update(ready)
+        try:
+            with self.lock:
+                self._check_state(raw, states)
                 if check is not None:
                     check(raw)
-            except CommandError as e:
-                self.emit("host.error", re=rid, message=str(e))
-                return
-            if fit:
-                # The phase moves with the state, so no one sees a round that
-                # fits while it is still `done` or `idle`.
-                self.phase = (
-                    "setup"
-                    if raw["type"] == "fit"
-                    else "retrain"
-                    if raw.get("rebuild")
-                    else "agent"
-                )
-                if raw["type"] == "continue":
-                    self.round += 1
-                # Only what this round records counts for the token check.
-                self._tokens_checked = (
-                    self.progress().n_done if raw["type"] == "continue" else 0
-                )
-                self.set_state("fitting")
+                if prepare is None:
+                    self._begin(raw, fit)
+            if prepare is not None:
+                ready = prepare()
+                with self.lock:
+                    self._check_state(raw, states)  # another may have started
+                    raw.update(ready)
+                    self._begin(raw, fit)
+        except CommandError as e:
+            self.emit("host.error", re=rid, message=str(e))
+            return
         if fit:
             threading.Thread(target=self._run, args=(fn, raw, fit), daemon=True).start()
         else:
             self._run(fn, raw, fit)
+
+    def _check_state(self, raw: dict, states: frozenset[str] | None) -> None:
+        """Refuse a command its state does not allow (`CommandError`); locked."""
+        if states is not None and self.state not in states:
+            raise CommandError(f"cannot {raw['type']} now: {self._situation()}")
+
+    def _begin(self, raw: dict, fit: bool) -> None:
+        """Move a fit command's round into `fitting`; under the lock."""
+        if not fit:
+            return
+        # The phase moves with the state, so no one sees a round that fits while
+        # it is still `done` or `idle`.
+        self.phase = (
+            "setup"
+            if raw["type"] == "fit"
+            else "retrain"
+            if raw.get("rebuild")
+            else "agent"
+        )
+        if raw["type"] == "continue":
+            self.round += 1
+        # Only what this round records counts for the token check.
+        continued = raw["type"] == "continue"
+        self._tokens_checked = self.progress().n_done if continued else 0
+        self.set_state("fitting")
 
     def _run(self, fn: Handler, raw: dict, fit: bool) -> None:
         try:
