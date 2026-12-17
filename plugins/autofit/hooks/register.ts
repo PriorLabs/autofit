@@ -308,6 +308,9 @@ export const NO_KEYED_ENDPOINT =
 /** `/af configure key` where no card is drawn (the desktop app, an IDE). */
 export const KEY_CARD_ELSEWHERE =
   'The key field needs Claude Code in a terminal. Elsewhere, run `autofit configure` in a shell: it asks for the key without showing it.'
+/** `/af configure key` while a key typed earlier is still being checked: it may still be saved. */
+export const KEY_CHECK_RUNNING = (url: string): string =>
+  `A key for ${url} is still being checked, and is saved if it passes; wait for its result, then /af configure key again if needed.`
 /** The line when the install is there but Claude Code did not take the server back. */
 export const RECONNECT_NOTICE = 'installed: type /mcp, pick plugin:autofit:autofit and Reconnect'
 
@@ -842,6 +845,8 @@ export function register(on: On, _options: PluginOptions = {}) {
   let drawsIn: string | null = null
   /** `/af configure key`'s card while it is open. */
   let keyCard: KeyCard | null = null
+  /** Where a key typed in the card is being checked, until its check ends: no card opens over it. */
+  let keyChecked: string | null = null
   /**
    * A /clear (a new conversation) or a resume (one that may have followed a
    * session of its own) moved this process to another conversation: its id and
@@ -1461,6 +1466,9 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (drawsIn !== 'terminal') {
       return KEY_CARD_ELSEWHERE
     }
+    if (keyChecked !== null) {
+      return KEY_CHECK_RUNNING(keyChecked)
+    }
     keyCard = { platform, url, checking: false, result: null }
     h.redraw()
     return `Type the key for ${url} in the field above the prompt; it is sent only there, and never shown again.`
@@ -1480,6 +1488,7 @@ export function register(on: On, _options: PluginOptions = {}) {
       }
       c.checking = true
       c.result = null
+      keyChecked = c.url
       host.redraw()
       const args = ['configure', '--tabpfn-url', c.url, '--platform', c.platform, '--tabpfn-key-stdin', '--json']
       void host
@@ -1492,6 +1501,7 @@ export function register(on: On, _options: PluginOptions = {}) {
           } catch {
             // Not JSON: the reason is in what it printed.
           }
+          keyChecked = null
           if (keyCard !== c) {
             return // closed meanwhile
           }

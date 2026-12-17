@@ -190,6 +190,10 @@ Or with flags (a key is read from standard input, never from the command line):
 | AWS SageMaker | `autofit configure --tabpfn-url sagemaker://<region>/<name> [--aws-profile NAME]` | `tabpfn_client.sagemaker` |
 | SageMaker, async inference | `... --sagemaker-s3 s3://<bucket>/<prefix>` | `tabpfn_client.sagemaker` (`use_async`) |
 
+Configuring the saved SageMaker endpoint again keeps its AWS profile and S3
+location unless you give them; `--aws-profile ""` or `--sagemaker-s3 ""` clears
+one.
+
 Or with variables, which win over the saved setting: `AUTOFIT_TABPFN_URL` (a
 URL, `sagemaker://...`, or `api`), `AUTOFIT_TABPFN_PLATFORM` (`azure`),
 `AUTOFIT_TABPFN_KEY`, `AUTOFIT_AWS_PROFILE` and `AUTOFIT_TABPFN_S3`.

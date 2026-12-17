@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pandas as pd
@@ -1960,14 +1960,117 @@ def test__check_tabpfn__pins_the_endpoint_and_its_request_limit(
     with fake_tabpfn_server() as server:
         server.max_concurrent_requests = 2
         endpoint = settings.parse(server.url)
-        kept = harness.host._check_tabpfn(endpoint)
-        harness.host._pin_tabpfn(kept)
+        harness.host._pin_tabpfn(*harness.host._check_tabpfn(endpoint))
         # A setting changed later does not reach the session.
         settings.save(settings.parse("sagemaker://us-east-1/other"))
 
         assert settings.endpoint() == endpoint
         assert os.environ["AUTOFIT_TABPFN_CONCURRENCY"] == "2"
         assert harness.host.tabpfn == endpoint.to_dict()
+
+
+def _endpoint_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check: Callable
+) -> None:
+    """A saved container whose test prediction is `check`'s."""
+    from autofit import settings
+    from autofit.core import endpoints
+
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    settings.save(settings.parse("http://gpu:8080"))
+    monkeypatch.setattr(endpoints, "check", check)
+
+
+def test__handle__an_endpoint_being_checked__the_host_lock_free(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from autofit.core.endpoints import Check
+
+    checking, answer = threading.Event(), threading.Event()
+
+    def slow_check(endpoint: object, key: object = None) -> Check:
+        checking.set()
+        answer.wait(10)
+        return Check(False, "it did not answer")
+
+    _endpoint_set(tmp_path, monkeypatch, slow_check)
+    host, replies = harness.host, []
+    csv = churn_csv(tmp_path / "churn.csv")
+    cmd = {"type": "fit", "id": "f", "data": {"csv": str(csv), "target": "churn"}}
+    sent = threading.Thread(target=host.handle, args=(cmd, replies.append))
+    sent.start()
+    assert checking.wait(10)
+
+    # Other commands (status) take the lock meanwhile.
+    assert host.lock.acquire(timeout=1)
+    host.lock.release()
+    answer.set()
+    sent.join(10)
+
+    refused = json.loads(replies[0])
+    assert refused["type"] == "host.error" and "did not answer" in refused["message"]
+    assert host.state == "idle"
+
+
+def test__handle__a_refused_fit__the_endpoint_limit_not_kept(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit.core.endpoints import Check
+
+    _endpoint_set(tmp_path, monkeypatch, lambda *_: Check(True, "ok", concurrency=2))
+    csv = churn_csv(tmp_path / "churn.csv")
+    replies: list[str] = []
+    harness.host.handle(
+        {
+            "type": "fit",
+            "id": "f",
+            "data": {"csv": str(csv), "target": "churn"},
+            "max_cost_usd": -1,
+        },
+        replies.append,
+    )
+
+    assert "max_cost_usd" in json.loads(replies[0])["message"]
+    assert not os.environ.get("AUTOFIT_TABPFN_CONCURRENCY")
+
+
+def test__pin_tabpfn__a_health_limit_replaced__the_users_own_kept(
+    harness: HostHarness,
+) -> None:
+    from autofit import settings
+
+    host = harness.host
+    one = settings.parse("http://gpu:8080").to_dict()
+    other = settings.parse("http://gpu:9090").to_dict()
+    host._pin_tabpfn(one, 2)
+    assert os.environ["AUTOFIT_TABPFN_CONCURRENCY"] == "2"
+    # The next pin's endpoint says no limit: the last one's does not pass for it.
+    host._pin_tabpfn(other, None)
+    assert "AUTOFIT_TABPFN_CONCURRENCY" not in os.environ
+
+    host._own_concurrency = "5"
+    os.environ["AUTOFIT_TABPFN_CONCURRENCY"] = "5"
+    host._pin_tabpfn(one, 2)
+    assert os.environ["AUTOFIT_TABPFN_CONCURRENCY"] == "5"
+
+
+def test__ask_accounts__on_an_endpoint__no_tokens_asked(
+    harness: HostHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+    from autofit.core import usage
+    from autofit.session import host as host_module
+
+    asked: list[bool] = []
+    monkeypatch.setattr(usage, "tokens_left", lambda: asked.append(True))
+    monkeypatch.setattr(host_module, "_claude_account", lambda: None)
+    harness.host.tabpfn = settings.parse("http://gpu:8080").to_dict()
+
+    harness.host._ask_accounts()
+
+    assert asked == []
 
 
 def test__check_tabpfn_tokens__on_an_endpoint__the_api_never_asked(

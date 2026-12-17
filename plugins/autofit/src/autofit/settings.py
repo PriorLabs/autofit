@@ -158,7 +158,7 @@ def parse(
             SAGEMAKER,
             region=region,
             name=name,
-            aws_profile=aws_profile,
+            aws_profile=aws_profile or None,
             s3_bucket=bucket,
             s3_prefix=prefix or None,
         )
@@ -225,11 +225,21 @@ def choice() -> Choice:
         except SettingsError as e:
             raise SettingsError(f"{URL_VARIABLE}: {e}") from None
         return Choice(endpoint, "variable")
-    saved = _read().get("tabpfn")
-    if not saved:
-        return Choice(None, "default")
+    saved_endpoint = saved()
+    return Choice(saved_endpoint, "default" if saved_endpoint is None else "file")
+
+
+def saved() -> Endpoint | None:
+    """The endpoint `autofit configure` saved; None for the API.
+
+    Raises:
+        SettingsError: If the settings file cannot be read or is not valid.
+    """
+    kept = _read().get("tabpfn")
+    if not kept:
+        return None
     try:
-        return Choice(Endpoint.from_dict(saved), "file")
+        return Endpoint.from_dict(kept)
     except SettingsError as e:
         raise SettingsError(f"{config_file()}: {e}") from None
 

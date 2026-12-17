@@ -143,6 +143,60 @@ def test_cli__sagemaker_async_saved_without_a_check(
     )
 
 
+def test_cli__sagemaker_again_without_its_flags__the_saved_profile_and_s3_kept(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    url = "sagemaker://us-east-1/x"
+    flags = ["--aws-profile", "prod", "--sagemaker-s3", "s3://b/p"]
+    main(["configure", "--tabpfn-url", url, *flags, "--no-check"])
+    capsys.readouterr()
+
+    assert main(["configure", "--tabpfn-url", url, "--no-check", "--json"]) == 0
+
+    said = json.loads(capsys.readouterr().out)["text"]
+    assert "(async), signed with the AWS profile prod" in said
+    assert settings.endpoint() == settings.parse(url, aws_profile="prod", s3="s3://b/p")
+
+
+def test_cli__sagemaker_flags_empty__cleared(capsys: pytest.CaptureFixture) -> None:
+    url = "sagemaker://us-east-1/x"
+    flags = ["--aws-profile", "prod", "--sagemaker-s3", "s3://b/p"]
+    main(["configure", "--tabpfn-url", url, *flags, "--no-check"])
+
+    main(["configure", "--tabpfn-url", url, "--aws-profile", "", "--no-check"])
+    assert settings.endpoint() == settings.parse(url, s3="s3://b/p")
+    main(["configure", "--tabpfn-url", url, "--sagemaker-s3", "", "--no-check"])
+    assert settings.endpoint() == settings.parse(url)
+
+
+def test_parse__another_sagemaker_endpoint__inherits_nothing() -> None:
+    settings.save(
+        settings.parse("sagemaker://us-east-1/x", aws_profile="prod", s3="s3://b/p")
+    )
+
+    assert configure.parse("sagemaker://us-east-1/y") == settings.parse(
+        "sagemaker://us-east-1/y"
+    )
+    assert configure.parse("sagemaker://eu-west-1/x") == settings.parse(
+        "sagemaker://eu-west-1/x"
+    )
+
+
+def test_configure_tabpfn__sagemaker_again__the_saved_profile_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "sagemaker://us-east-1/x"
+    settings.save(settings.parse(url, aws_profile="prod"))
+    checked: list[settings.Endpoint] = []
+    monkeypatch.setattr(
+        configure, "use_endpoint", lambda endpoint, **_: checked.append(endpoint)
+    )
+
+    mcp_server.configure_tabpfn.__wrapped__(url=url)
+
+    assert checked == [settings.parse(url, aws_profile="prod")]
+
+
 def test_cli__endpoint_flags_without_a_url__refused(
     capsys: pytest.CaptureFixture,
 ) -> None:

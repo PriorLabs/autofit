@@ -392,6 +392,9 @@ class Host:
         self.server: socket.socket | None = None
         self.done = threading.Event()  # set: the host should exit
         self.closed = threading.Event()  # set: the host is exiting
+        # The user's own request limit for endpoints, if any: it wins over the
+        # one an endpoint's health says (`_pin_tabpfn`).
+        self._own_concurrency = os.environ.get(settings.CONCURRENCY_VARIABLE, "")
         # lifecycle
         self.lock = threading.RLock()
         self.state = "idle"
@@ -632,7 +635,8 @@ class Host:
         from autofit.core.usage import tokens_left
 
         self.claude_account = _claude_account()
-        self._keep_tabpfn_left(tokens_left())
+        if self._endpoint is None:  # an endpoint counts no TabPFN tokens
+            self._keep_tabpfn_left(tokens_left())
 
     def _keep_tabpfn_left(self, left: TokensLeft | None) -> None:
         """Keep what the TabPFN account has left, for `status`; not an unknown."""
@@ -1243,10 +1247,26 @@ class Host:
             )
             return
         check = getattr(self, f"_check_{raw.get('type')}", None)
+        # What takes long (an endpoint's test prediction) is checked before the
+        # lock, so `status` and the other commands still answer meanwhile.
+        prepare = getattr(self, f"_prepare_{raw.get('type')}", None)
+        ready = None
+        if prepare is not None and (states is None or self.state in states):
+            try:
+                ready = prepare()
+            except CommandError as e:
+                self.emit("host.error", re=rid, message=str(e))
+                return
         with self.lock:
             try:
                 if states is not None and self.state not in states:
                     raise CommandError(f"cannot {raw['type']} now: {self._situation()}")
+                if prepare is not None:
+                    if ready is None:  # the state changed while it was checked
+                        raise CommandError(
+                            f"cannot {raw['type']} now: {self._situation()}"
+                        )
+                    raw.update(ready)
                 if check is not None:
                     check(raw)
             except CommandError as e:
@@ -1445,7 +1465,6 @@ class Host:
                 f"timeout must be at least 60 seconds per fold, not {timeout!r}"
             )
         self._check_agent(config)
-        cmd["tabpfn"] = self._check_tabpfn(_settled_endpoint())
         audience = cmd.get("audience")
         if audience is not None and audience not in AUDIENCES:
             raise CommandError(
@@ -1470,14 +1489,26 @@ class Host:
         except (ValueError, RuntimeError) as e:
             raise CommandError(str(e)) from None
 
-    @staticmethod
-    def _check_tabpfn(endpoint: settings.Endpoint | None) -> dict | str:
-        """Check that the session's TabPFN can run; what the session keeps of it.
+    def _prepare_fit(self) -> dict:
+        """The new session's TabPFN, checked before the lock (`_check_tabpfn`)."""
+        tabpfn, concurrency = self._check_tabpfn(_settled_endpoint())
+        return {"tabpfn": tabpfn, "tabpfn_concurrency": concurrency}
 
-        An endpoint must answer a test prediction, refused here rather than
-        experiment by experiment; the requests it takes at once, when its health
-        says, cap this process's (`AUTOFIT_TABPFN_CONCURRENCY`). On the API, the
-        token is only looked at: a fit checks it anyway.
+    def _prepare_continue(self) -> dict:
+        """The session's own TabPFN, checked again before the lock."""
+        _, concurrency = self._check_tabpfn(self._endpoint)
+        return {"tabpfn_concurrency": concurrency}
+
+    @staticmethod
+    def _check_tabpfn(
+        endpoint: settings.Endpoint | None,
+    ) -> tuple[dict | str, int | None]:
+        """Check that the session's TabPFN can run.
+
+        What the session keeps of it, and the requests the endpoint takes at
+        once when its health says (for `_pin_tabpfn`). An endpoint must answer a
+        test prediction, refused here rather than experiment by experiment. On
+        the API, the token is only looked at: a fit checks it anyway.
         """
         from autofit.prerequisites import (
             NO_TOKEN,
@@ -1495,29 +1526,35 @@ class Host:
                     f"TabPFN cannot run on {endpoint.label}: {result.detail}. Fix it, "
                     f"or change it with {settings.HOW_TO_CONFIGURE}"
                 )
-            if result.concurrency and not os.environ.get(settings.CONCURRENCY_VARIABLE):
-                os.environ[settings.CONCURRENCY_VARIABLE] = str(result.concurrency)
-            return endpoint.to_dict()
+            return endpoint.to_dict(), result.concurrency
         token = tabpfn_token()
         if token is None:
             raise CommandError(NO_TOKEN)
         if not token_well_formed(token):
             raise CommandError(TOKEN_NOT_VALID)
-        return settings.API
+        return settings.API, None
 
     @property
     def _endpoint(self) -> settings.Endpoint | None:
         """The endpoint the session runs on; None for the TabPFN API."""
         return settings.session_endpoint({"tabpfn": self.tabpfn})
 
-    def _pin_tabpfn(self, tabpfn: dict | str) -> None:
+    def _pin_tabpfn(self, tabpfn: dict | str, concurrency: int | None = None) -> None:
         """Run on the session's TabPFN, whatever the setting says later.
 
         In this process's environment, which the agent and every experiment it
-        runs inherit (`autofit.settings.pin`).
+        runs inherit (`autofit.settings.pin`). `concurrency`, the requests the
+        endpoint's health says it takes at once, caps them
+        (`AUTOFIT_TABPFN_CONCURRENCY`), unless the user set a cap of their own.
         """
         self.tabpfn = tabpfn
         os.environ.update(settings.pin(self._endpoint))
+        if self._own_concurrency.strip():
+            return
+        if concurrency:
+            os.environ[settings.CONCURRENCY_VARIABLE] = str(concurrency)
+        else:
+            os.environ.pop(settings.CONCURRENCY_VARIABLE, None)
 
     @command("fit", states={"idle"}, fit=True)
     def _fit(self, cmd: dict) -> None:
@@ -1528,7 +1565,7 @@ class Host:
         from autofit.core.evaluate import load_custom_metric
         from autofit.core.prompt import check_table_keys
 
-        self._pin_tabpfn(cmd["tabpfn"])
+        self._pin_tabpfn(cmd["tabpfn"], cmd.get("tabpfn_concurrency"))
         source = dict(cmd["data"])
         X, y = load_data(source)
         tables = load_tables(source.get("tables"))
@@ -1666,10 +1703,9 @@ class Host:
 
     def _check_continue(self, cmd: dict) -> None:
         # Refused now, not as a fit error later: this host may have been started
-        # from somewhere without the token (the CLI in a shell), and a refused
-        # round must not count in `round`.
+        # from somewhere without the token (the CLI in a shell; TabPFN is checked
+        # in `_prepare_continue`), and a refused round must not count in `round`.
         self._check_agent({**self.config, **_agent_choice(cmd)})
-        self._check_tabpfn(self._endpoint)
         iterations = cmd.get("iterations")
         if iterations is not None and (
             not isinstance(iterations, int) or iterations < 1
@@ -1710,7 +1746,7 @@ class Host:
         from autofit.core import Autofit
         from autofit.core.agent import effort_level, model_id
 
-        self._pin_tabpfn(self.tabpfn or settings.API)
+        self._pin_tabpfn(self.tabpfn or settings.API, cmd.get("tabpfn_concurrency"))
         rebuild = bool(cmd.get("rebuild"))
         iterations = cmd["iterations"]  # `_check_continue` set it
         # By their ids, so status, the sidebar and later rounds name what runs.

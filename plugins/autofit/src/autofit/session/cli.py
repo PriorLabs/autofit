@@ -370,10 +370,13 @@ def _run(args: argparse.Namespace) -> dict | list:
 
 def _configure(args: argparse.Namespace) -> dict:
     """`autofit configure`: by its flags, else by asking in a terminal."""
-    from autofit import configure, settings
+    from autofit import configure
 
     endpoint_flags = (
-        args.platform or args.aws_profile or args.sagemaker_s3 or args.tabpfn_key_stdin
+        args.platform
+        or args.aws_profile is not None
+        or args.sagemaker_s3 is not None
+        or args.tabpfn_key_stdin
     )
     if (endpoint_flags or args.check_only or args.no_check) and not args.tabpfn_url:
         raise ValueError(
@@ -387,7 +390,7 @@ def _configure(args: argparse.Namespace) -> dict:
     if args.tabpfn_api:
         return configure.use_api()
     if args.tabpfn_url:
-        endpoint = settings.parse(
+        endpoint = configure.parse(
             args.tabpfn_url, args.platform, args.aws_profile, args.sagemaker_s3
         )
         # Read whole from standard input, so a key never shows in the process
@@ -846,13 +849,14 @@ def _parser() -> argparse.ArgumentParser:
         "--aws-profile",
         metavar="NAME",
         help="the AWS profile that signs a SageMaker endpoint's requests "
-        "(default: AWS's own credentials)",
+        '(default: the saved one, else AWS\'s own credentials; "" clears it)',
     )
     configure_cmd.add_argument(
         "--sagemaker-s3",
         metavar="S3_URI",
         help="s3://<bucket>/<prefix>: run a SageMaker endpoint through async "
-        "inference, staged there (no 6 MB or 60 s limit)",
+        "inference, staged there (no 6 MB or 60 s limit); default: the saved "
+        'one, and "" goes back to real-time',
     )
     configure_cmd.add_argument(
         "--check-only", action="store_true", help="only check, save nothing"

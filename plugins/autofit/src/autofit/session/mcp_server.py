@@ -785,13 +785,17 @@ def configure_tabpfn(
     ] = None,
     aws_profile: Annotated[
         str | None,
-        Field(description="SageMaker: the AWS profile that signs requests."),
+        Field(
+            description="SageMaker: the AWS profile that signs requests. Left "
+            'out: the saved one for the same endpoint; "" for the default credentials.'
+        ),
     ] = None,
     sagemaker_s3: Annotated[
         str | None,
         Field(
             description="SageMaker: s3://<bucket>/<prefix> to run through async "
-            "inference (no 6 MB or 60 s limit per request)."
+            "inference (no 6 MB or 60 s limit per request). Left out: the saved "
+            'one for the same endpoint; "" for real-time.'
         ),
     ] = None,
     check_only: Annotated[
@@ -813,7 +817,7 @@ def configure_tabpfn(
         return configure.use_api()
     if url is None:
         return configure.show()
-    endpoint = settings.parse(url, platform, aws_profile, sagemaker_s3)
+    endpoint = configure.parse(url, platform, aws_profile, sagemaker_s3)
     return configure.use_endpoint(endpoint, save=not check_only)
 
 

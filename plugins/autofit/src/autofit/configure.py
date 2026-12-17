@@ -8,6 +8,7 @@ the user: on standard input, at a prompt that does not echo it, or as
 
 from __future__ import annotations
 
+import dataclasses
 import getpass
 from collections.abc import Callable
 
@@ -65,6 +66,44 @@ def show() -> dict:
     return out
 
 
+def parse(
+    url: str,
+    platform: str | None = None,
+    aws_profile: str | None = None,
+    s3: str | None = None,
+) -> settings.Endpoint:
+    """The endpoint `url` names (`settings.parse`), for configuring it again.
+
+    For the SageMaker endpoint already saved, an `aws_profile` or `s3` left out
+    (None) keeps the saved one, so naming the endpoint again does not switch it
+    to other credentials or to real-time inference; "" clears it.
+    """
+    endpoint = settings.parse(url, platform, aws_profile, s3)
+    if endpoint.platform != settings.SAGEMAKER or None not in (aws_profile, s3):
+        return endpoint
+    saved = _saved()
+    if saved is None or (saved.platform, saved.region, saved.name) != (
+        endpoint.platform,
+        endpoint.region,
+        endpoint.name,
+    ):
+        return endpoint
+    keep: dict = {}
+    if aws_profile is None:
+        keep["aws_profile"] = saved.aws_profile
+    if s3 is None:
+        keep.update(s3_bucket=saved.s3_bucket, s3_prefix=saved.s3_prefix)
+    return dataclasses.replace(endpoint, **keep)
+
+
+def _saved() -> settings.Endpoint | None:
+    """The endpoint `autofit configure` saved; None for none, or one not valid."""
+    try:
+        return settings.saved()
+    except settings.SettingsError:
+        return None
+
+
 def use_endpoint(
     endpoint: settings.Endpoint,
     *,
@@ -92,7 +131,12 @@ def use_endpoint(
         settings.save_key(endpoint.url, key)
     settings.save(endpoint)
     said = f" {out['detail']}." if check else " Not checked."
-    text = f"Autofit now uses {endpoint.label}.{said}{_overridden()}"
+    signed = (
+        f", signed with the AWS profile {endpoint.aws_profile}"
+        if endpoint.aws_profile
+        else ""
+    )
+    text = f"Autofit now uses {endpoint.label}{signed}.{said}{_overridden()}"
     return {**out, "saved": True, "text": text}
 
 
