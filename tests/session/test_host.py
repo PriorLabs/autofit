@@ -2067,6 +2067,22 @@ def test__handle__a_command_refused_on_its_own__no_endpoint_check(
     assert checked == []
 
 
+def test__prepare_continue__a_damaged_tabpfn_record__refused_not_the_api(
+    harness: HostHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import prerequisites
+    from autofit.session.host import CommandError
+
+    asked: list[object] = []
+    monkeypatch.setattr(prerequisites, "tabpfn_token", lambda: asked.append(1))
+    host = harness.host
+    host.source, host.tabpfn = {"csv": "x.csv"}, None
+
+    with pytest.raises(CommandError, match="is not valid.*start a new session"):
+        host._prepare_continue()
+    assert asked == []
+
+
 def test__pin_tabpfn__a_health_limit_replaced__the_users_own_kept(
     harness: HostHarness,
 ) -> None:

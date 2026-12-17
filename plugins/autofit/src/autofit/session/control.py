@@ -2181,7 +2181,8 @@ def _check_tabpfn_endpoint(check: Callable[..., None]) -> bool:
     lead = f"TabPFN: {settings.describe(c)}"
     fix = {
         "key": f"Give the endpoint's key with `autofit configure` or "
-        f"{settings.KEY_VARIABLE} (in Claude Code: /af configure key).",
+        f"{settings.KEY_VARIABLE} (in Claude Code: /af configure key "
+        f"{c.endpoint.platform} {c.endpoint.url}).",
         "aws": "Sign in to AWS (`aws sso login`, AWS_PROFILE) with access to the "
         "endpoint, or set its profile with `autofit configure`.",
     }.get(

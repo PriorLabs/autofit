@@ -10,6 +10,8 @@ import {
   KEY_CARD_ELSEWHERE,
   KEY_CHECK_RUNNING,
   NO_KEYED_ENDPOINT,
+  NOT_A_URL,
+  KEY_USAGE,
   COMMAND,
   INSTALLING_NOTICE,
   LOGIN_AFTER_INSTALL,
@@ -1592,6 +1594,47 @@ describe('/af configure', () => {
     expect(w.statuses.at(-1)).toBe('Autofit now uses your Azure endpoint.')
     expect(w.runs.filter(r => r.includes('--tabpfn-key-stdin'))).toHaveLength(1)
     expect((await $.command.run(typed('configure key'))).text).toContain(AZURE.url)
+  })
+
+  test('key with a URL typed: a card for that new endpoint, Azure by its host; the key checked and saved with it', async ($, on) => {
+    const w = world(on, () => null, {
+      answer: argv =>
+        shown(null)(argv) ??
+        (argv[1] === 'configure' ? ok({ saved: true, ok: true, text: 'Autofit now uses your Azure endpoint.' }) : undefined),
+    })
+    await $.session.start(SESSION)
+
+    expect((await $.command.run(typed(`configure key ${AZURE.url}`))).text).toContain(AZURE.url)
+    const card = textOf(await $.ui.render(BAND))
+    expect(card).toContain(`sent only to your Azure endpoint at ${AZURE.url}`)
+    expect(card).toContain('ctrl+x tab') // the band takes the keys only then
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: 'sk-new' })
+    await w.clock.settle()
+
+    const i = w.runs.findIndex(r => r.includes('--tabpfn-key-stdin'))
+    expect(w.runs[i]).toEqual(['autofit', 'configure', '--tabpfn-url', AZURE.url, '--platform', 'azure', '--tabpfn-key-stdin', '--json'])
+    expect(w.stdins[i]).toBe('sk-new')
+    expect(w.statuses.at(-1)).toBe('Autofit now uses your Azure endpoint.')
+  })
+
+  test('key with a platform and URL typed: that platform, whatever the host; the URL kept as typed', async ($, on) => {
+    world(on, () => null, { answer: shown(AZURE) })
+    await $.session.start(SESSION)
+    const url = 'http://GPU-box:8080/Predict'
+
+    expect((await $.command.run(typed(`configure key container ${url}`))).text).toContain(url)
+    expect(textOf(await $.ui.render(BAND))).toContain(`sent only to your TabPFN container at ${url}`)
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: '' }) // closes it
+  })
+
+  test('key with something not a URL, or too much: refused, no card', async ($, on) => {
+    world(on, () => null, { answer: shown(null) })
+    await $.session.start(SESSION)
+
+    expect((await $.command.run(typed('configure key ftp://x/score'))).text).toBe(NOT_A_URL('ftp://x/score'))
+    expect((await $.command.run(typed('configure key azure'))).text).toBe(`Usage: ${KEY_USAGE}`)
+    expect((await $.command.run(typed('configure key a b'))).text).toBe(`Usage: ${KEY_USAGE}`)
+    expect(textOf(await $.ui.render(BAND))).not.toContain('key of your TabPFN endpoint')
   })
 
   test('key where no card is drawn: the terminal setup instead', async ($, on) => {

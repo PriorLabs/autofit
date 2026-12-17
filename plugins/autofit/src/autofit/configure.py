@@ -140,8 +140,24 @@ def use_endpoint(
     return {**out, "saved": True, "text": text}
 
 
-def use_api() -> dict:
-    """Use the Prior Labs TabPFN API; the saved endpoint and its keys are dropped."""
+def use_api(*, save: bool = True) -> dict:
+    """Use the Prior Labs TabPFN API; the saved endpoint is dropped, its keys kept.
+
+    With `save` False, only say whether the API could be used now (a sign-in
+    is there); nothing changes.
+    """
+    if not save:
+        from autofit.prerequisites import tabpfn_token, token_well_formed
+
+        token = tabpfn_token()
+        ok = token is not None and token_well_formed(token)
+        how = "you are signed in" if ok else "sign in first with `autofit login`"
+        return {
+            "tabpfn": "the Prior Labs TabPFN API",
+            "ok": ok,
+            "saved": False,
+            "text": f"Checked, nothing saved: for the Prior Labs TabPFN API, {how}.",
+        }
     settings.save(None)
     return {
         "tabpfn": "the Prior Labs TabPFN API",

@@ -301,10 +301,18 @@ const LOGIN_FAILED = 'Could not start the sign-in: '
 /** How to change which TabPFN Autofit uses: the Python setup, which works without the plugin. */
 export const CONFIGURE_HOW =
   'Change it with `autofit configure` in a terminal (it asks step by step), or ask Claude to set your endpoint. ' +
-  '/af configure key takes an endpoint\'s key in a field of its own.'
-/** `/af configure key` when no container or Azure endpoint is set. */
+  "/af configure key [azure|container] [url] takes an endpoint's key in a field of its own."
+/** A host of Azure ML or Azure AI Foundry, whose URL `/af configure key` takes for Azure unless told. */
+const AZURE_HOST = /\.azure(ml)?\.(com|net)$/i
+/** `/af configure`'s usage. */
+export const KEY_USAGE = '/af configure [key [azure|container] [url]]'
+/** `/af configure key` when no container or Azure endpoint is set, and no URL was typed. */
 export const NO_KEYED_ENDPOINT =
-  'No container or Azure endpoint is set: set one first with `autofit configure`, or ask Claude; then /af configure key.'
+  'No container or Azure endpoint is set: type /af configure key <url> (with azure or container before the URL if ' +
+  'needed) to give its key, or set one with `autofit configure`.'
+/** `/af configure key <url>` with something that is not an http(s) URL. */
+export const NOT_A_URL = (given: string): string =>
+  `${given} is not an endpoint URL: give it with http:// or https://, such as /af configure key https://<endpoint>/score.`
 /** `/af configure key` where no card is drawn (the desktop app, an IDE). */
 export const KEY_CARD_ELSEWHERE =
   'The key field needs Claude Code in a terminal. Elsewhere, run `autofit configure` in a shell: it asks for the key without showing it.'
@@ -566,7 +574,7 @@ const VERBS: Record<string, { takes: Takes; usage: string }> = {
   diff: { takes: 'experiment', usage: '/af diff <experiment number or name>' },
   doctor: { takes: 'nothing', usage: '/af doctor' },
   login: { takes: 'nothing', usage: '/af login' },
-  configure: { takes: 'maybe text', usage: '/af configure [key]' },
+  configure: { takes: 'maybe text', usage: KEY_USAGE },
   status: { takes: 'nothing', usage: '/af status' },
   results: { takes: 'nothing', usage: '/af results' },
   recap: { takes: 'nothing', usage: '/af recap' },
@@ -589,7 +597,7 @@ const HINT =
   'edit <what to change> | budget <n> | continue [n] | base <exp> | ' +
   'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | ' +
   'status | results | recap | log | sessions | watch <session> | detach | name <text> | archive <session> | ' +
-  'copy live|report|model|folder | feedback [what went wrong] | doctor | login | configure [key]'
+  'copy live|report|model|folder | feedback [what went wrong] | doctor | login | configure [key [azure|container] [url]]'
 
 /** `autofit doctor`'s token details that a sign-in fixes: none yet, or a login token refused. */
 const NO_TOKEN = 'no TabPFN API token'
@@ -1436,15 +1444,40 @@ export function register(on: On, _options: PluginOptions = {}) {
    * sign-in starts once it is done (`queue`). What to tell the user now.
    */
   /**
-   * `/af configure [key]`: which TabPFN Autofit uses and how to change it; with
-   * `key`, a card with one field for the key of the container or Azure endpoint
-   * set, which names where the key goes before it is sent. The setup itself is
-   * `autofit configure`'s, which works without the plugin. What to tell the user.
+   * `/af configure [key [azure|container] [url]]`: which TabPFN Autofit uses and
+   * how to change it; with `key`, a card with one field for the key of the
+   * container or Azure endpoint set, or of the one at the URL typed (Azure by its
+   * host unless named), which names where the key goes before it is sent. A new
+   * endpoint is saved with its key only once they pass a test prediction. The
+   * setup itself is `autofit configure`'s, which works without the plugin. What
+   * to tell the user.
    */
   async function configure(h: Host, rest: string): Promise<string> {
-    const arg = rest.trim().toLowerCase()
-    if (arg && arg !== 'key') {
-      return 'Usage: /af configure [key]'
+    const [first = '', ...more] = rest.trim().split(/\s+/).filter(Boolean)
+    const arg = first.toLowerCase()
+    if ((arg && arg !== 'key') || (!arg && more.length)) {
+      return `Usage: ${KEY_USAGE}`
+    }
+    // A URL typed here, by the user: where the key goes never comes from Claude.
+    let typed: { platform: 'container' | 'azure'; url: string } | null = null
+    if (more.length) {
+      const named = more[0].toLowerCase()
+      const platform = named === 'azure' || named === 'container' ? named : null
+      const url = more.slice(platform ? 1 : 0)
+      if (url.length !== 1) {
+        return `Usage: ${KEY_USAGE}`
+      }
+      let host = ''
+      try {
+        const u = new URL(url[0])
+        host = u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : ''
+      } catch {
+        // Not a URL.
+      }
+      if (!host) {
+        return NOT_A_URL(url[0])
+      }
+      typed = { platform: platform ?? (AZURE_HOST.test(host) ? 'azure' : 'container'), url: url[0] }
     }
     const run = await h.autofit(['configure', '--show', '--json'])
     let shown: { text?: unknown; endpoint?: { platform?: unknown; url?: unknown } } = {}
@@ -1459,7 +1492,7 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (!arg) {
       return `${shown.text} ${CONFIGURE_HOW}`
     }
-    const { platform, url } = shown.endpoint ?? {}
+    const { platform, url } = typed ?? shown.endpoint ?? {}
     if ((platform !== 'container' && platform !== 'azure') || typeof url !== 'string') {
       return NO_KEYED_ENDPOINT
     }
@@ -1471,7 +1504,7 @@ export function register(on: On, _options: PluginOptions = {}) {
     }
     keyCard = { platform, url, checking: false, result: null }
     h.redraw()
-    return `Type the key for ${url} in the field above the prompt; it is sent only there, and never shown again.`
+    return `Press ctrl+x tab (or click the field above the prompt), then type the key for ${url}; it is sent only there, and never shown again.`
   }
 
   /** The key card's Enter: check the key and save it with the endpoint, or Cancel. */
@@ -3135,6 +3168,7 @@ export function keyCardView(ui: Ui, c: KeyCard, act: KeyActions): RenderElement 
     children: [
       Text({ bold: true, children: 'The key of your TabPFN endpoint' }),
       Text({ wrap: 'wrap', children: `It is sent only to your ${what} at ${c.url}.` }),
+      c.checking ? null : Text({ dimColor: true, children: 'ctrl+x tab or a click puts the cursor in the field; Esc goes back to the prompt.' }),
       c.checking
         ? Text({ dimColor: true, children: 'Checking with a test prediction…' })
         : Box({

@@ -167,7 +167,15 @@ def test_session_endpoint__api_or_none__the_api() -> None:
 
     assert settings.session_endpoint({"tabpfn": endpoint.to_dict()}) == endpoint
     assert settings.session_endpoint({"tabpfn": "api"}) is None
-    assert settings.session_endpoint({}) is None
+    assert settings.session_endpoint({}) is None  # from before endpoints
+
+
+@pytest.mark.parametrize("kept", [None, "", {}, [], "container", {"url": "x"}])
+def test_session_endpoint__a_record_not_valid__refused_never_the_api(
+    kept: object,
+) -> None:
+    with pytest.raises(settings.SettingsError, match="is not valid"):
+        settings.session_endpoint({"tabpfn": kept})
 
 
 # --- keys --------------------------------------------------------------------
@@ -198,14 +206,14 @@ def test_key__an_empty_one_forgets_it() -> None:
     assert settings.tabpfn_key("https://a.example") is None
 
 
-def test_save__the_api__removes_every_saved_key() -> None:
+def test_save__the_api__the_saved_keys_kept() -> None:
     settings.save_key("https://a.example", "KA")
     settings.save(settings.parse("https://a.example/score", "azure"))
 
     settings.save(None)
 
-    assert not settings.key_file().exists()
     assert settings.endpoint() is None
+    assert settings.tabpfn_key("https://a.example/score") == "KA"
 
 
 def test_pin__json_without_a_key() -> None:

@@ -199,15 +199,18 @@ URL, `sagemaker://...`, or `api`), `AUTOFIT_TABPFN_PLATFORM` (`azure`),
 `AUTOFIT_TABPFN_KEY`, `AUTOFIT_AWS_PROFILE` and `AUTOFIT_TABPFN_S3`.
 `autofit configure --show` says which TabPFN is in use, and `--tabpfn-api`
 switches back to the API. In Claude Code, you can also ask Claude to set an
-endpoint, or type `/af configure`; `/af configure key` takes a key in a field of
-its own, never through the chat.
+endpoint, or type `/af configure`; `/af configure key [azure|container] [url]`
+takes a key in a field of its own, never through the chat. With a URL, it sets up
+a new endpoint: saved with its key once they pass a test prediction.
 
 - An endpoint is checked with a test prediction before it is saved, and again
   when a session starts. `autofit doctor` only checks that it answers.
 - A key is saved in `~/.autofit/tabpfn_keys.json`, readable by you alone, for
-  the endpoint's host alone; it is sent nowhere else.
+  the endpoint's host alone; it is sent nowhere else. It stays when you switch
+  to the API, for when you come back.
 - A session keeps the endpoint it started with, AWS profile included, for its
-  later rounds, predictions and scores.
+  later rounds, predictions and scores. If that record is damaged, the session
+  is refused rather than run on the API.
 - A session sends one request at a time to a real-time SageMaker endpoint, 4 to
   an async one, 3 to Azure, and as many as a container's health allows;
   `AUTOFIT_TABPFN_CONCURRENCY` sets another number. A real-time SageMaker

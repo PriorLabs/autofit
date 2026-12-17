@@ -1078,8 +1078,13 @@ class Host:
         self.max_cost_usd = meta.get("max_cost_usd")
         self.claude_account = meta.get("claude_account")
         self.tabpfn_left = meta.get("tabpfn_left")
-        # A session from before endpoints ran on the API.
-        self.tabpfn = meta.get("tabpfn") or ("api" if self.source else None)
+        # A session from before endpoints ran on the API; a record that is there
+        # is kept as it is, so one not valid is refused (`_endpoint`), never
+        # taken for the API.
+        if "tabpfn" in meta:
+            self.tabpfn = meta["tabpfn"]
+        else:
+            self.tabpfn = settings.API if self.source else None
         self.profile = meta.get("profile")
         self.dataset = meta.get("dataset")
         self.cv_key = meta.get("cv_key")
@@ -1499,7 +1504,11 @@ class Host:
 
     def _prepare_continue(self) -> dict:
         """The session's own TabPFN, checked again before the lock."""
-        _, concurrency = self._check_tabpfn(self._endpoint)
+        try:
+            endpoint = self._endpoint
+        except settings.SettingsError as e:
+            raise CommandError(f"{e}: start a new session") from None
+        _, concurrency = self._check_tabpfn(endpoint)
         return {"tabpfn_concurrency": concurrency}
 
     @staticmethod
@@ -1539,7 +1548,13 @@ class Host:
 
     @property
     def _endpoint(self) -> settings.Endpoint | None:
-        """The endpoint the session runs on; None for the TabPFN API."""
+        """The endpoint the session runs on; None for the TabPFN API.
+
+        Raises:
+            SettingsError: If the session's record of it is not valid.
+        """
+        if self.tabpfn is None and not self.source:
+            return None  # no fit yet: nothing runs
         return settings.session_endpoint({"tabpfn": self.tabpfn})
 
     def _pin_tabpfn(self, tabpfn: dict | str, concurrency: int | None = None) -> None:
@@ -1749,7 +1764,7 @@ class Host:
         from autofit.core import Autofit
         from autofit.core.agent import effort_level, model_id
 
-        self._pin_tabpfn(self.tabpfn or settings.API, cmd.get("tabpfn_concurrency"))
+        self._pin_tabpfn(self.tabpfn, cmd.get("tabpfn_concurrency"))
         rebuild = bool(cmd.get("rebuild"))
         iterations = cmd["iterations"]  # `_check_continue` set it
         # By their ids, so status, the sidebar and later rounds name what runs.

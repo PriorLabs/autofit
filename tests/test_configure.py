@@ -105,13 +105,36 @@ def test_use_endpoint__check_only__saves_nothing(server: FakeServer) -> None:
     assert out["ok"] and not out["saved"] and settings.endpoint() is None
 
 
-def test_use_api__drops_the_endpoint_and_its_keys(server: FakeServer) -> None:
+def test_use_api__drops_the_endpoint_keeps_its_key(server: FakeServer) -> None:
     configure.use_endpoint(settings.parse(server.url), key="K", check=False)
 
     configure.use_api()
 
-    assert settings.endpoint() is None and not settings.key_file().exists()
+    assert settings.endpoint() is None
     assert configure.show()["text"] == "Autofit uses the Prior Labs TabPFN API."
+    # Back on the endpoint, its key is still there.
+    configure.use_endpoint(settings.parse(server.url), check=False)
+    assert settings.tabpfn_key(server.url) == "K"
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_configure_tabpfn__the_api_check_only__nothing_changes(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, signed_in: bool
+) -> None:
+    from autofit import prerequisites
+
+    token = "T" if signed_in else None
+    monkeypatch.setattr(prerequisites, "tabpfn_token", lambda: token)
+    monkeypatch.setattr(prerequisites, "token_well_formed", lambda _: True)
+    endpoint = settings.parse(server.url)
+    configure.use_endpoint(endpoint, key="K", check=False)
+
+    out = mcp_server.configure_tabpfn.__wrapped__(platform="api", check_only=True)
+
+    assert not out["saved"] and out["ok"] is signed_in
+    assert ("signed in" if signed_in else "autofit login") in out["text"]
+    assert settings.endpoint() == endpoint
+    assert settings.tabpfn_key(server.url) == "K"
 
 
 def test_cli__key_on_stdin_never_argv__exit_1_on_a_failed_check(
@@ -189,7 +212,7 @@ def test_configure_tabpfn__sagemaker_again__the_saved_profile_kept(
     settings.save(settings.parse(url, aws_profile="prod"))
     checked: list[settings.Endpoint] = []
     monkeypatch.setattr(
-        configure, "use_endpoint", lambda endpoint, **_: checked.append(endpoint)
+        configure, "use_endpoint", lambda endpoint, **_: checked.append(endpoint) or {}
     )
 
     mcp_server.configure_tabpfn.__wrapped__(url=url)
@@ -288,6 +311,19 @@ def test_mcp__configure_tabpfn__sets_and_checks_an_address_never_a_key(
 
     assert out["saved"] and settings.endpoint() == settings.parse(server.url)
     assert "key" not in mcp_server.configure_tabpfn.__wrapped__.__annotations__
+
+
+def test_mcp__configure_tabpfn__a_key_needed__not_saved_the_command_given(
+    server: FakeServer,
+) -> None:
+    server.key = "K"
+
+    out = mcp_server.configure_tabpfn.__wrapped__(url=server.url)
+
+    assert out["field"] == "key" and not out["saved"]
+    assert settings.endpoint() is None
+    expected = f"/af configure key container {settings.parse(server.url).url}"
+    assert out["key_command"] == expected
 
 
 def test_mcp__configure_tabpfn__api_and_show(server: FakeServer) -> None:

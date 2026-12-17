@@ -799,26 +799,35 @@ def configure_tabpfn(
         ),
     ] = None,
     check_only: Annotated[
-        bool, Field(description="Only check the endpoint; save nothing.")
+        bool,
+        Field(
+            description="Only check, save nothing: the endpoint's test "
+            "prediction, or for the API whether the user is signed in."
+        ),
     ] = False,
 ) -> dict:
     """Set which TabPFN Autofit uses: the Prior Labs API or the user's endpoint.
 
     An endpoint is checked with a test prediction and saved once it passes; a
     failed check's `field` names what to fix (`address`, `key`, `name`, `aws`).
-    It never takes a key: when one is needed (`field` is `key`), tell the user
-    to give it themselves, never in the chat: `autofit configure` in a
-    terminal, the AUTOFIT_TABPFN_KEY variable, or in Claude Code `/af configure
-    key`. A changed setting reaches new sessions, not running ones.
+    It never takes a key: when one is needed (`field` is `key`), the endpoint
+    is not saved, and `key_command` is what the user types in Claude Code to
+    give the key in a field of its own, which saves the endpoint with it once
+    they pass. Give them that command as it is (they type it, not you), and
+    never ask for the key in the chat; `autofit configure` in a terminal works
+    too. A changed setting reaches new sessions, not running ones.
     """
     from autofit import configure, settings
 
     if platform == settings.API:
-        return configure.use_api()
+        return configure.use_api(save=not check_only)
     if url is None:
         return configure.show()
     endpoint = configure.parse(url, platform, aws_profile, sagemaker_s3)
-    return configure.use_endpoint(endpoint, save=not check_only)
+    out = configure.use_endpoint(endpoint, save=not check_only)
+    if out.get("field") == "key" and endpoint.url:
+        out["key_command"] = f"/af configure key {endpoint.platform} {endpoint.url}"
+    return out
 
 
 @_tool

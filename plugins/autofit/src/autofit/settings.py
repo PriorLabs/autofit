@@ -263,12 +263,11 @@ def describe(c: Choice) -> str:
 def save(endpoint: Endpoint | None) -> Path:
     """Keep `endpoint`, or the TabPFN API for None; the settings file.
 
-    Choosing the API also removes the saved keys: none is needed any more.
+    The saved keys stay, for an endpoint chosen again later.
     """
     settings = _read()
     if endpoint is None:
         settings.pop("tabpfn", None)
-        key_file().unlink(missing_ok=True)
     else:
         settings["tabpfn"] = endpoint.to_dict()
     return _write_private(config_file(), settings)
@@ -326,10 +325,26 @@ def using(endpoint: Endpoint | None, key: str | None = None) -> Iterator[None]:
 def session_endpoint(meta: dict) -> Endpoint | None:
     """The endpoint a session's `session.json` kept; None for the API.
 
-    A session from before endpoints ran on the API.
+    The API only when it says so, or for a session from before endpoints (no
+    `tabpfn` at all): a record that is there but not valid never sends the
+    session's rows to the API.
+
+    Raises:
+        SettingsError: If the record is there and names neither.
     """
-    kept = meta.get("tabpfn")
-    return Endpoint.from_dict(kept) if isinstance(kept, dict) else None
+    if "tabpfn" not in meta or meta["tabpfn"] == API:
+        return None
+    kept = meta["tabpfn"]
+    if not isinstance(kept, dict):
+        raise SettingsError(
+            f"the session's record of where TabPFN runs ({kept!r}) is not valid"
+        )
+    try:
+        return Endpoint.from_dict(kept)
+    except SettingsError as e:
+        raise SettingsError(
+            f"the session's record of where TabPFN runs is not valid: {e}"
+        ) from None
 
 
 def _from_json(text: str, where: str) -> Endpoint | None:

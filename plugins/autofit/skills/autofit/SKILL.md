@@ -1040,7 +1040,9 @@ sidebar (without one, it prints the session); `/af p` pauses or resumes; `/af a`
 approves and `/af 2` skips the waiting experiment; `/af stop`, `/af budget <n>`,
 `/af steer <text>`, `/af continue [n]`; `/af doctor` checks the setup and the
 layout; `/af login` signs in to TabPFN; `/af configure` says which TabPFN is in
-use, and `/af configure key` takes an endpoint's key in a field of its own.
+use, and `/af configure key [azure|container] [url]` takes an endpoint's key in
+a field of its own (for a new endpoint, the `key_command` `configure_tabpfn`
+gives).
 `/autofit` is the long form of `/af`.
 
 ## 4. An experiment waits for a decision (approval on)
