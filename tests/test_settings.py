@@ -138,6 +138,16 @@ def test_choice__a_settings_file_not_readable__fails_closed(
         settings.choice()
 
 
+@pytest.mark.parametrize("record", [{}, None, "", False, []])
+def test_choice__an_empty_saved_record__fails_closed_not_the_api(
+    config: Path, record: object
+) -> None:
+    config.write_text(json.dumps({"tabpfn": record}))
+
+    with pytest.raises(settings.SettingsError, match=str(config)):
+        settings.choice()
+
+
 def test_choice__a_saved_endpoint_not_valid__fails_closed(config: Path) -> None:
     config.write_text(json.dumps({"tabpfn": {"platform": "azure", "url": "http://x"}}))
 

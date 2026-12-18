@@ -235,9 +235,12 @@ def saved() -> Endpoint | None:
     Raises:
         SettingsError: If the settings file cannot be read or is not valid.
     """
-    kept = _read().get("tabpfn")
-    if not kept:
+    settings = _read()
+    if "tabpfn" not in settings:
         return None
+    kept = settings["tabpfn"]
+    if not isinstance(kept, dict):
+        raise SettingsError(f"{config_file()}: not an endpoint: {kept!r}")
     try:
         return Endpoint.from_dict(kept)
     except SettingsError as e:
@@ -377,7 +380,7 @@ def _read(path: Path | None = None) -> dict:
 def _write_private(path: Path, data: dict) -> Path:
     """Write `data` as JSON, readable by the user alone, replacing the file whole."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)

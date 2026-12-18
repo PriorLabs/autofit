@@ -464,6 +464,21 @@ def test_check__refused_key__key_at_fault(server: FakeServer) -> None:
     assert not result.ok and result.field == "key"
 
 
+@pytest.mark.parametrize(
+    "prediction",
+    [[], [[0.5, 0.5]], [[float("nan"), 1.0]] * 2, [[0.9, 0.9]] * 2],
+    ids=["none", "one-row", "nan", "not-probabilities"],
+)
+def test_check__an_answer_that_is_no_prediction__fails(
+    server: FakeServer, prediction: list
+) -> None:
+    server.answers = [Answer(200, {"prediction": prediction})]
+
+    result = endpoints.check(settings.parse(server.url))
+
+    assert not result.ok and "no usable prediction" in result.detail
+
+
 def test_check__busy__not_waited_out(server: FakeServer) -> None:
     server.answers = [Answer(503, {"message": "busy"})] * 5
 

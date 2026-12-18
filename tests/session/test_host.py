@@ -1912,6 +1912,27 @@ def test__pause_at_endpoint_failures__three_in_a_row_whatever_the_cause(
         assert control["limit"] == {"kind": "endpoint", "reason": "down"}
 
 
+def test__pause_at_endpoint_failures__tables_too_large__not_the_endpoint_failing(
+    harness: HostHarness,
+) -> None:
+    from autofit import settings
+    from autofit.core.endpoints import check_size
+
+    endpoint = settings.parse("sagemaker://us-east-1/x")
+    with pytest.raises(Exception) as refused:
+        check_size(endpoint, 100_000, 100)
+    # As an experiment's record keeps it.
+    too_large = f"{type(refused.value).__name__}: {refused.value}"
+    host = harness.host
+    host.state, host.phase = "fitting", "agent"
+    host.tabpfn = endpoint.to_dict()
+    _endpoint_records(host.work_dir, *[too_large] * 3)
+
+    host._pause_at_endpoint_failures(host.progress())
+
+    assert not steering.read_control(host.work_dir).get("paused")
+
+
 def test__pause_at_endpoint_failures__resumed__not_paused_again_until_a_new_failure(
     harness: HostHarness,
 ) -> None:

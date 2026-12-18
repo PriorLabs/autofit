@@ -119,6 +119,14 @@ class EndpointError(RuntimeError):
         self.field = field
 
 
+class RequestTooLarge(EndpointError):
+    """A request too large for a real-time SageMaker endpoint, refused before sending.
+
+    The table's fault, not the endpoint's: it does not count toward the pause
+    for an endpoint failing experiment after experiment.
+    """
+
+
 # --- errors ----------------------------------------------------------------
 
 
@@ -275,7 +283,7 @@ def check_size(endpoint: settings.Endpoint | None, rows: int, columns: int) -> N
     """Refuse a table too large for a real-time SageMaker request, before sending.
 
     Raises:
-        EndpointError: If `rows` x `columns` would pass SageMaker's 6 MB.
+        RequestTooLarge: If `rows` x `columns` would pass SageMaker's 6 MB.
     """
     if endpoint is None or endpoint.platform != settings.SAGEMAKER:
         return
@@ -283,7 +291,7 @@ def check_size(endpoint: settings.Endpoint | None, rows: int, columns: int) -> N
         return
     size = rows * columns * _BYTES_PER_CELL
     if size > _SAGEMAKER_MAX_BYTES:
-        raise EndpointError(
+        raise RequestTooLarge(
             f"{rows:,} rows x {columns:,} columns is about {size / 1e6:.0f} MB as "
             f"JSON, over the 6 MB SageMaker takes in a real-time request to "
             f"{endpoint.label.removeprefix('your ')}. Use fewer rows or columns, or "
@@ -697,21 +705,34 @@ def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
         {"a": [float(i) for i in range(12)], "b": [i % 3 for i in range(12)]}
     )
     y = np.array([i % 2 for i in range(12)])
+    where = endpoint.label.removeprefix("your ")
     started = time.monotonic()
     _retry_off.on = True
     try:
         with settings.using(endpoint, key):
             model = models.get_model("tabpfn")
             model.fit(X, y)
-            model.predict_proba(X.head(2))
+            proba = np.asarray(model.predict_proba(X.head(2)), dtype=float)
     except EndpointError as e:
         return Check(False, str(e), e.field)
+    except (ValueError, KeyError, TypeError) as e:
+        # An answer that is not a prediction (not JSON, or not the fields of one).
+        return Check(False, f"{where} gave no usable prediction ({e})")
     finally:
         _retry_off.on = False
+    if (
+        proba.shape != (2, 2)
+        or not np.isfinite(proba).all()
+        or not np.allclose(proba.sum(axis=1), 1, atol=1e-3)
+    ):
+        return Check(
+            False,
+            f"{where} gave no usable prediction: probabilities of shape "
+            f"{proba.shape} for 2 rows of 2 classes",
+        )
     seconds = time.monotonic() - started
     return Check(
         True,
-        f"{MODEL_NAME} on {endpoint.label.removeprefix('your ')} answered a test "
-        f"prediction in {seconds:.1f} s",
+        f"{MODEL_NAME} on {where} answered a test prediction in {seconds:.1f} s",
         concurrency=quick.concurrency,
     )
