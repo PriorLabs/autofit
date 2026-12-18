@@ -6,6 +6,12 @@ import {
   ALIAS,
   ALREADY_SIGNED_IN,
   AUTOFIT_SCRIPT,
+  CONFIGURE_HOW,
+  KEY_CARD_ELSEWHERE,
+  KEY_CHECK_RUNNING,
+  NO_KEYED_ENDPOINT,
+  NOT_A_URL,
+  KEY_USAGE,
   COMMAND,
   INSTALLING_NOTICE,
   LOGIN_AFTER_INSTALL,
@@ -273,6 +279,8 @@ const SAID: Record<string, string> = {
  */
 function world(on: On, current: () => Status | null, options: Options = {}) {
   const runs: string[][] = []
+  // What each `autofit` run got on its standard input, by its place in `runs`.
+  const stdins: (string | undefined)[] = []
   const registered: string[] = []
   const toasts: string[] = []
   const open = new Set<string>()
@@ -326,6 +334,7 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
     expect(e.init?.env).toEqual(PLUGIN_ENV)
     const argv = ['autofit', ...e.argv.slice(4)]
     runs.push(argv)
+    stdins.push((e.init as { stdin?: string } | undefined)?.stdin)
     const answer = (await options.answer?.(argv)) ?? defaults(argv)
     return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -444,6 +453,7 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
 
   return {
     runs,
+    stdins,
     registered,
     toasts,
     open,
@@ -1485,6 +1495,153 @@ describe('the install', () => {
 
     expect(w.connects).toEqual([])
     expect(w.statuses.at(-1)).toBe('cannot run yet (Autofit install): type /af doctor')
+  })
+})
+
+describe('/af configure', () => {
+  const AZURE = { platform: 'azure', url: 'https://tabpfn.westeurope.inference.ml.azure.com/score' }
+  const shown = (endpoint: object | null) => (argv: readonly string[]) =>
+    argv[1] === 'configure' && argv[2] === '--show'
+      ? ok({ text: endpoint ? 'Autofit uses your Azure endpoint.' : 'Autofit uses the Prior Labs TabPFN API.', ...(endpoint ? { endpoint } : {}) })
+      : undefined
+
+  test('no argument: what is in use, and how to change it without the plugin', async ($, on) => {
+    const w = world(on, () => FITTING, { answer: shown(null) })
+    await $.session.start(SESSION)
+
+    const { text } = await $.command.run(typed('configure'))
+
+    expect(text).toBe(`Autofit uses the Prior Labs TabPFN API. ${CONFIGURE_HOW}`)
+    expect(w.ran('configure')).toEqual([['autofit', 'configure', '--show', '--json']])
+  })
+
+  test('key on the API or SageMaker: no card, set a keyed endpoint first', async ($, on) => {
+    world(on, () => FITTING, { answer: shown({ platform: 'sagemaker', region: 'us-east-1', name: 'tabpfn' }) })
+    await $.session.start(SESSION)
+
+    expect((await $.command.run(typed('configure key'))).text).toBe(NO_KEYED_ENDPOINT)
+    expect(textOf(await $.ui.render(BAND))).not.toContain('key of your TabPFN endpoint')
+  })
+
+  test('key: the card names where the key goes before it is typed; the key goes on standard input alone, and a pass closes it', async ($, on) => {
+    const w = world(on, () => null, {
+      answer: argv =>
+        shown(AZURE)(argv) ??
+        (argv[1] === 'configure' ? ok({ saved: true, ok: true, text: 'Autofit now uses your Azure endpoint.' }) : undefined),
+    })
+    await $.session.start(SESSION)
+
+    expect((await $.command.run(typed('configure key'))).text).toContain(AZURE.url)
+    const card = textOf(await $.ui.render(BAND))
+    expect(card).toContain(`sent only to your Azure endpoint at ${AZURE.url}`)
+
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: 'sk-secret' })
+    await w.clock.settle()
+
+    const i = w.runs.findIndex(r => r.includes('--tabpfn-key-stdin'))
+    expect(w.runs[i]).toEqual(['autofit', 'configure', '--tabpfn-url', AZURE.url, '--platform', 'azure', '--tabpfn-key-stdin', '--json'])
+    expect(w.runs.flat()).not.toContain('sk-secret')
+    expect(w.stdins[i]).toBe('sk-secret')
+    expect(textOf(await $.ui.render(BAND))).not.toContain('key of your TabPFN endpoint')
+    expect(w.statuses.at(-1)).toBe('Autofit now uses your Azure endpoint.')
+  })
+
+  test('key refused: the card stays, with why; an empty Enter closes it and sends nothing', async ($, on) => {
+    const w = world(on, () => null, {
+      answer: argv =>
+        shown(AZURE)(argv) ??
+        (argv[1] === 'configure'
+          ? { exitCode: 1, stdout: `${JSON.stringify({ saved: false, ok: false, field: 'key', text: 'Not saved: it answered HTTP 401: denied.' })}\n`, stderr: '' }
+          : undefined),
+    })
+    await $.session.start(SESSION)
+    await $.command.run(typed('configure key'))
+    await $.ui.render(BAND)
+
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: 'wrong' })
+    await w.clock.settle()
+    expect(textOf(await $.ui.render(BAND))).toContain('HTTP 401: denied')
+
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: '  ' })
+    await w.clock.settle()
+    expect(textOf(await $.ui.render(BAND))).not.toContain('key of your TabPFN endpoint')
+    expect(w.runs.filter(r => r.includes('--tabpfn-key-stdin'))).toHaveLength(1)
+  })
+
+  test('key while a check runs: no new card over it; once it passes, a new one opens', async ($, on) => {
+    let answer: (v: unknown) => void = () => {}
+    const pending = new Promise(resolve => {
+      answer = resolve
+    })
+    const w = world(on, () => null, {
+      answer: argv =>
+        shown(AZURE)(argv) ??
+        (argv[1] === 'configure'
+          ? pending.then(() => ok({ saved: true, ok: true, text: 'Autofit now uses your Azure endpoint.' }))
+          : undefined),
+    })
+    await $.session.start(SESSION)
+    await $.command.run(typed('configure key'))
+    await $.ui.render(BAND)
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: 'sk-first' })
+    await w.clock.settle()
+
+    expect((await $.command.run(typed('configure key'))).text).toBe(KEY_CHECK_RUNNING(AZURE.url))
+    expect(textOf(await $.ui.render(BAND))).toContain('Checking with a test prediction')
+
+    answer(null)
+    await w.clock.settle()
+    expect(w.statuses.at(-1)).toBe('Autofit now uses your Azure endpoint.')
+    expect(w.runs.filter(r => r.includes('--tabpfn-key-stdin'))).toHaveLength(1)
+    expect((await $.command.run(typed('configure key'))).text).toContain(AZURE.url)
+  })
+
+  test('key with a URL typed: a card for that new endpoint, Azure by its host; the key checked and saved with it', async ($, on) => {
+    const w = world(on, () => null, {
+      answer: argv =>
+        shown(null)(argv) ??
+        (argv[1] === 'configure' ? ok({ saved: true, ok: true, text: 'Autofit now uses your Azure endpoint.' }) : undefined),
+    })
+    await $.session.start(SESSION)
+
+    expect((await $.command.run(typed(`configure key ${AZURE.url}`))).text).toContain(AZURE.url)
+    const card = textOf(await $.ui.render(BAND))
+    expect(card).toContain(`sent only to your Azure endpoint at ${AZURE.url}`)
+    expect(card).toContain('ctrl+x tab') // the band takes the keys only then
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: 'sk-new' })
+    await w.clock.settle()
+
+    const i = w.runs.findIndex(r => r.includes('--tabpfn-key-stdin'))
+    expect(w.runs[i]).toEqual(['autofit', 'configure', '--tabpfn-url', AZURE.url, '--platform', 'azure', '--tabpfn-key-stdin', '--json'])
+    expect(w.stdins[i]).toBe('sk-new')
+    expect(w.statuses.at(-1)).toBe('Autofit now uses your Azure endpoint.')
+  })
+
+  test('key with a platform and URL typed: that platform, whatever the host; the URL kept as typed', async ($, on) => {
+    world(on, () => null, { answer: shown(AZURE) })
+    await $.session.start(SESSION)
+    const url = 'http://GPU-box:8080/Predict'
+
+    expect((await $.command.run(typed(`configure key container ${url}`))).text).toContain(url)
+    expect(textOf(await $.ui.render(BAND))).toContain(`sent only to your TabPFN container at ${url}`)
+    await $.ui.input({ plugin: 'autofit', key: 'tabpfn-key', text: '' }) // closes it
+  })
+
+  test('key with something not a URL, or too much: refused, no card', async ($, on) => {
+    world(on, () => null, { answer: shown(null) })
+    await $.session.start(SESSION)
+
+    expect((await $.command.run(typed('configure key ftp://x/score'))).text).toBe(NOT_A_URL('ftp://x/score'))
+    expect((await $.command.run(typed('configure key azure'))).text).toBe(`Usage: ${KEY_USAGE}`)
+    expect((await $.command.run(typed('configure key a b'))).text).toBe(`Usage: ${KEY_USAGE}`)
+    expect(textOf(await $.ui.render(BAND))).not.toContain('key of your TabPFN endpoint')
+  })
+
+  test('key where no card is drawn: the terminal setup instead', async ($, on) => {
+    world(on, () => FITTING, { answer: shown(AZURE) })
+    await $.session.start({ ...SESSION, surface: 'desktop' } as unknown as typeof SESSION)
+
+    expect((await $.command.run(typed('configure key'))).text).toBe(KEY_CARD_ELSEWHERE)
   })
 })
 

@@ -44,7 +44,29 @@ user in right away, before any setup question:
    `check_setup` again and go on with the setup. No restart is needed.
 
 A `TABPFN_TOKEN` that is refused is not fixed by a sign-in: pass on
-`check_setup`'s fix. If the `autofit` tools are missing altogether, the plugin is still
+`check_setup`'s fix.
+
+Autofit runs TabPFN on the Prior Labs TabPFN API (the sign-in above) or on the
+user's own TabPFN endpoint, which has no sign-in: a TabPFN container
+(`http://gpu-box:8080`), an Azure AI Foundry / Azure ML deployment (its https
+scoring URL and a key), or an AWS SageMaker endpoint
+(`sagemaker://<region>/<name>`, signed with the user's AWS credentials; with an
+S3 location, through async inference, with no 6 MB or 60 s limit). On an
+endpoint `check_setup` has a `tabpfn_endpoint` check in place of the token's
+and no `tabpfn_tokens_left`: never sign in or ask about TabPFN tokens then.
+When the user names an endpoint, call `configure_tabpfn` with its address (and
+`platform` `azure` for Azure; `aws_profile` and `sagemaker_s3` for SageMaker
+when they give them): it checks it with a test prediction and saves it once it
+passes; pass on its `detail` when it fails, which `field` it points at
+(`address`, `key`, `name`, `aws`). `configure_tabpfn` with `platform` `api`
+switches back; with no arguments it says what is in use. It never takes a key:
+when one is needed, send the user to `autofit configure` in a terminal (it asks
+without echo), to `AUTOFIT_TABPFN_KEY`, or in Claude Code to `/af configure
+key`. Never ask for a key in the chat; if they paste one anyway, do not repeat
+it, and suggest they rotate it. New sessions use the change; a running session
+keeps the TabPFN it started with. Autofit neither creates nor scales endpoints.
+
+If the `autofit` tools are missing altogether, the plugin is still
 installing Autofit, which takes about a minute and connects the tools when it is
 done: tell the user so. If they are still missing after that, ask the user to run
 `/mcp` and reconnect `autofit`.
@@ -676,7 +698,8 @@ Say it at the Budget question, in the question and its options' descriptions
   has left of its `period` budget, and when it `resets`; with `tokens_left` null,
   that it has no limit. Without a quote (`tabpfn` null, or no Scoring step), what
   is left from `check_setup`'s `tabpfn_tokens_left` (`left`; null `left`: no
-  limit), or nothing when that is null too. `start_session`'s text says it
+  limit), or nothing when that is null too (an
+  endpoint counts no tokens). `start_session`'s text says it
   again, from the session's own folds.
 
 ### Lookup tables
@@ -976,7 +999,9 @@ session costs nothing while it waits.
 When `control.limit` is set, Autofit paused the session at a limit of the user's
 accounts: `kind` `claude` (Claude's usage limit or spend cap) or `tabpfn` (the
 TabPFN API's daily or monthly tokens), and `reason`, which says when it resets
-when it knows. Tell the user at once, in their terms: which limit, when it
+when it knows. `kind` `endpoint` is the user's own TabPFN endpoint failing
+experiment after experiment: no reset, they fix it (`autofit doctor` checks
+it), then resume. Tell the user at once, in their terms: which limit, when it
 resets, that nothing runs or is spent while paused, and that the agent keeps
 where it was. Offer two ways on: `resume_session` once the limit has reset (an
 experiment refused again pauses it again), or `stop_session`, which finishes
@@ -1014,7 +1039,11 @@ When you name a typed command, use one of these, never a guess: `/af` opens the
 sidebar (without one, it prints the session); `/af p` pauses or resumes; `/af a` turns approval on or off; `/af 1`
 approves and `/af 2` skips the waiting experiment; `/af stop`, `/af budget <n>`,
 `/af steer <text>`, `/af continue [n]`; `/af doctor` checks the setup and the
-layout; `/af login` signs in to TabPFN. `/autofit` is the long form of `/af`.
+layout; `/af login` signs in to TabPFN; `/af configure` says which TabPFN is in
+use, and `/af configure key [azure|container] [url]` takes an endpoint's key in
+a field of its own (for a new endpoint, the `key_command` `configure_tabpfn`
+gives).
+`/autofit` is the long form of `/af`.
 
 ## 4. An experiment waits for a decision (approval on)
 
@@ -1302,6 +1331,7 @@ numbers from it as they are.
 | `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
 | `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
+| `configure_tabpfn` | `autofit configure [--show \| --tabpfn-api \| --tabpfn-url URL [--platform azure] [--tabpfn-key-stdin] [--aws-profile NAME] [--sagemaker-s3 S3_URI] [--check-only]]` |
 | `quote_tabpfn_tokens` | `autofit quote data.csv --target y [--drop COLUMN]... [--cv-folds N] [--cv-repeats N\|auto] [--budget N]` |
 | `list_sessions` | `autofit sessions [--data data.csv] [--archived]` |
 | `name_session` | `autofit name -s ID "first try"` |

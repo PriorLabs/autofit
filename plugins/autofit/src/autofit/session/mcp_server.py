@@ -752,7 +752,10 @@ def score_session(
 
 @_tool
 def check_setup() -> dict:
-    """Whether Autofit can run here: the TabPFN token, Claude Code and its login.
+    """Whether Autofit can run here: TabPFN, Claude Code and its login.
+
+    TabPFN is the API's token, or the user's own endpoint (`tabpfn_endpoint`,
+    then no token and no `tabpfn_tokens_left`).
 
     Call it before the setup questions of each new session, or when a start fails
     on setup; pass each failed check's `fix` on to the user in plain words. It
@@ -761,6 +764,70 @@ def check_setup() -> dict:
     has left (`tabpfn_tokens_left`), for the budget question.
     """
     return control.check_setup(_root, tabpfn_tokens=True)
+
+
+@_tool
+def configure_tabpfn(
+    url: Annotated[
+        str | None,
+        Field(
+            description="Where TabPFN runs: a container's URL (http://gpu-box:8080), "
+            "an Azure scoring URL (https://...), or sagemaker://<region>/<name>. "
+            "Leave out to only say what Autofit uses now."
+        ),
+    ] = None,
+    platform: Annotated[
+        Literal["api", "container", "azure", "sagemaker"] | None,
+        Field(
+            description="`api` for the Prior Labs TabPFN API; `azure` for an Azure "
+            "URL. Default: container, or sagemaker for sagemaker://."
+        ),
+    ] = None,
+    aws_profile: Annotated[
+        str | None,
+        Field(
+            description="SageMaker: the AWS profile that signs requests. Left "
+            'out: the saved one for the same endpoint; "" for the default credentials.'
+        ),
+    ] = None,
+    sagemaker_s3: Annotated[
+        str | None,
+        Field(
+            description="SageMaker: s3://<bucket>/<prefix> to run through async "
+            "inference (no 6 MB or 60 s limit per request). Left out: the saved "
+            'one for the same endpoint; "" for real-time.'
+        ),
+    ] = None,
+    check_only: Annotated[
+        bool,
+        Field(
+            description="Only check, save nothing: the endpoint's test "
+            "prediction, or for the API whether the user is signed in."
+        ),
+    ] = False,
+) -> dict:
+    """Set which TabPFN Autofit uses: the Prior Labs API or the user's endpoint.
+
+    An endpoint is checked with a test prediction and saved once it passes; a
+    failed check's `field` names what to fix (`address`, `key`, `name`, `aws`).
+    It never takes a key: when one is needed (`field` is `key`), the endpoint
+    is not saved, and `key_command` is what the user types in Claude Code to
+    give the key in a field of its own, which saves the endpoint with it once
+    they pass. Give them that command as it is (they type it, not you), and
+    never ask for the key in the chat; `autofit configure` in a terminal works
+    too. A changed setting reaches new sessions, not running ones.
+    """
+    from autofit import configure, settings
+
+    if platform == settings.API:
+        return configure.use_api(save=not check_only)
+    if url is None:
+        return configure.show()
+    endpoint = configure.parse(url, platform, aws_profile, sagemaker_s3)
+    out = configure.use_endpoint(endpoint, save=not check_only)
+    if out.get("field") == "key" and endpoint.url:
+        out["key_command"] = f"/af configure key {endpoint.platform} {endpoint.url}"
+    return out
 
 
 @_tool

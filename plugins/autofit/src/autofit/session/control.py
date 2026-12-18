@@ -1340,8 +1340,9 @@ def _controls(work: Path, *, live: bool) -> dict:
         # Whether the question paused it, so an answer resumes it: else the
         # pause before it (a data issue, the user's) holds on.
         "question_paused": bool(live and control.get("question_paused")),
-        # The limit of the user's accounts that paused the session: `kind`
-        # (claude or tabpfn) and `reason`, with the reset when it is known
+        # The limit that paused the session: `kind` (claude or tabpfn, an
+        # account's, with the reset when it is known; or endpoint, the user's
+        # TabPFN endpoint failing, theirs to fix) and `reason`
         # (`host._pause_at_limit`).
         "limit": (live and control.get("limit")) or None,
     }
@@ -1931,8 +1932,18 @@ def _use(
 
     `predict` and `score` run in the caller's process, so this record is how
     `status` (and the sidebar) learns that the model is in use, and how that ended.
+    They run on the TabPFN the session ran on, whatever the setting says now.
     """
+    from autofit import settings
+
     d = info.session_dir
+    session_tabpfn = settings.session_endpoint(sessions.read_meta(d))
+    given = run
+
+    def run() -> dict:
+        with settings.using(session_tabpfn):
+            return given()
+
     # A background prediction's id comes from the process that started it.
     started_by = os.environ.pop("AUTOFIT_USE_ID", None)
     use = {
@@ -2018,8 +2029,14 @@ def check_setup(
             {"name": name, "ok": ok, "detail": detail, "fix": None if ok else fix}
         )
 
+    from autofit import settings
+
+    try:
+        endpoint_set = settings.endpoint() is not None
+    except settings.SettingsError:
+        endpoint_set = True  # not taken for the API: `tabpfn_endpoint` says why
     asked = None
-    if tabpfn_tokens:
+    if tabpfn_tokens and not endpoint_set:
         from concurrent.futures import ThreadPoolExecutor
 
         def ask() -> object:
@@ -2033,23 +2050,26 @@ def check_setup(
         pool.shutdown(wait=False)
 
     plugin = os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
-    token, source = token_source()
-    accepted = token_accepted(token) if token else False
-    if token is None:
-        detail = "no TabPFN API token"
-    elif accepted is None:
-        # No answer is no verdict on the token: a fit then says what went wrong.
-        detail = "TabPFN API token set, not checked: the TabPFN API could not tell"
-    elif accepted:
-        detail = "TabPFN API token valid"
-    else:
-        # The mod's line under the prompt reads it: a sign-in to redo.
-        detail = (
-            "TabPFN sign-in expired"
-            if source == "login"
-            else "TabPFN API token not valid"
-        )
-    check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
+    on_endpoint = _check_tabpfn_endpoint(check)
+    accepted: bool | None = None
+    if not on_endpoint:
+        token, source = token_source()
+        accepted = token_accepted(token) if token else False
+        if token is None:
+            detail = "no TabPFN API token"
+        elif accepted is None:
+            # No answer is no verdict on the token: a fit then says what went wrong.
+            detail = "TabPFN API token set, not checked: the TabPFN API could not tell"
+        elif accepted:
+            detail = "TabPFN API token valid"
+        else:
+            # The mod's line under the prompt reads it: a sign-in to redo.
+            detail = (
+                "TabPFN sign-in expired"
+                if source == "login"
+                else "TabPFN API token not valid"
+            )
+        check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
     account = None
     try:
         exe = resolve_claude_executable()
@@ -2126,11 +2146,57 @@ def check_setup(
             },
         },
     }
-    if asked is not None:
-        # A refused token's answer says nothing about the account.
+    if asked is not None and not on_endpoint:
+        # A refused token's answer says nothing about the account; an endpoint
+        # takes no tokens.
         left = asked.result() if accepted is not False else None
         out["tabpfn_tokens_left"] = asdict(left) if left else None
     return out
+
+
+def _check_tabpfn_endpoint(check: Callable[..., None]) -> bool:
+    """`check_setup`'s `tabpfn_endpoint` row; whether it replaces the token's.
+
+    Only whether the endpoint answers (`endpoints.reachable`): no prediction,
+    which would be billed on every start of Claude Code. A setting that cannot
+    be read fails here and is not taken for the API.
+    """
+    from autofit import settings
+
+    try:
+        c = settings.choice()
+    except settings.SettingsError as e:
+        check(
+            "tabpfn_endpoint",
+            False,
+            f"TabPFN setting not valid: {e}",
+            f"Fix it with {settings.HOW_TO_CONFIGURE}.",
+        )
+        return True
+    if c.endpoint is None:
+        return False
+    from autofit.core.endpoints import reachable
+
+    result = reachable(c.endpoint)
+    lead = f"TabPFN: {settings.describe(c)}"
+    fix = {
+        "key": f"Give the endpoint's key with `autofit configure` or "
+        f"{settings.KEY_VARIABLE} (in Claude Code: /af configure key "
+        f"{c.endpoint.platform} {c.endpoint.url}).",
+        "aws": "Sign in to AWS (`aws sso login`, AWS_PROFILE) with access to the "
+        "endpoint, or set its profile with `autofit configure`.",
+    }.get(
+        result.field or "",
+        f"Check the endpoint is up and serves TabPFN-4, or change it with "
+        f"{settings.HOW_TO_CONFIGURE}.",
+    )
+    check(
+        "tabpfn_endpoint",
+        result.ok,
+        f"{lead}: {result.detail}",
+        fix,
+    )
+    return True
 
 
 def quote_tokens(
@@ -2149,8 +2215,8 @@ def quote_tokens(
     column and `drop_columns`. A `fold` column's folds, by their own rows,
     replace `cv_folds` (8) and take no `cv_repeats` (a number or "auto").
     `tabpfn` is `usage.fold_quote`'s answer for `budget` experiments, or None
-    when the API cannot tell. Lookup tables are left out: the columns they add
-    take a little more.
+    when the API cannot tell or the user's endpoint is set (no tokens counted).
+    Lookup tables are left out: the columns they add take a little more.
     """
     import pandas as pd
 
@@ -2194,7 +2260,16 @@ def quote_tokens(
     columns = sum(c not in {*folds, *drops} for c in features)
     n_folds = len(predefined) if folds else 8 if cv_folds is None else cv_folds
     repeats = len(held_out) // n_folds
-    quote = usage.fold_quote(rows, columns, held_out, budget)
+    from autofit import settings
+
+    # On the user's endpoint no TabPFN tokens are counted: the API is not asked.
+    on_endpoint = settings.endpoint() is not None
+    quote = None if on_endpoint else usage.fold_quote(rows, columns, held_out, budget)
+    text = (
+        "TabPFN runs on your own endpoint: it counts no TabPFN tokens."
+        if on_endpoint
+        else _quote_line(quote, n_folds, repeats)
+    )
     return {
         "rows": rows,
         "columns": columns,
@@ -2203,7 +2278,7 @@ def quote_tokens(
         "repeats": repeats,
         "budget": budget,
         "tabpfn": quote,
-        "text": _quote_line(quote, n_folds, repeats),
+        "text": text,
     }
 
 
@@ -2732,6 +2807,12 @@ def _next_step(s: dict) -> str:
                 )
             if s["control"].get("limit"):
                 reason = str(s["control"]["limit"].get("reason") or "").rstrip(".")
+                if s["control"]["limit"].get("kind") == "endpoint":
+                    return (
+                        f"Paused: your TabPFN endpoint failed experiment after "
+                        f"experiment: {reason}. Fix it (`autofit doctor` checks it), "
+                        "then resume; or stop to finish with the best model so far."
+                    )
                 return (
                     f"Paused at a limit: {reason}. Nothing runs or is spent while "
                     "paused. Resume once the limit has reset, or stop to finish "

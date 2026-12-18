@@ -39,6 +39,7 @@ from pathlib import Path
 
 from autofit.prerequisites import login_token_file, private_dir
 from autofit.session import sessions
+from autofit.settings import key_file
 
 FEEDBACK_DIR = Path("~/.autofit/feedback")
 REDACTED = "[REDACTED]"
@@ -284,6 +285,12 @@ def _secrets(settings: list[dict]) -> list[str]:
     try:
         found.add(login_token_file().read_text().strip())
     except OSError:
+        pass
+    try:  # the keys of the user's TabPFN endpoints, which match no pattern
+        found.update(
+            str(v).strip() for v in json.loads(key_file().read_text()).values()
+        )
+    except (OSError, ValueError, AttributeError):
         pass
     envs = [dict(os.environ)] + [s.get("env") or {} for s in settings]
     for env in envs:

@@ -31,7 +31,7 @@ from session_helpers import (
 
 from autofit.core import usage
 from autofit.core.usage import TokensLeft
-from autofit.session import control
+from autofit.session import control, sessions
 from autofit.session.sessions import pid_alive, read_meta
 from tests.plugin_install import fake_uv
 
@@ -2412,6 +2412,75 @@ def test__ensemble__single_on_a_finished_session__says_continue_rebuilds(
     assert "`autofit continue` does that, with no new experiment" in out["text"]
 
 
+# --- the user's own TabPFN endpoint ---------------------------------------------
+
+
+def test__check_setup__on_an_endpoint__its_row_no_prediction_no_token_no_tokens_left(
+    tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+    from tests.fake_tabpfn_server import fake_tabpfn_server
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("TABPFN_TOKEN")
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    from autofit.core import usage
+
+    def asked() -> None:
+        raise AssertionError("the TabPFN API was asked for tokens")
+
+    monkeypatch.setattr(usage, "tokens_left", asked)
+    with fake_tabpfn_server() as server:
+        settings.save(settings.parse(server.url))
+        out = control.check_setup(tmp_path / "sessions", tabpfn_tokens=True)
+
+        assert server.requests == []  # the doctor runs no (billed) prediction
+    names = [c["name"] for c in out["checks"]]
+    assert "tabpfn_endpoint" in names and "tabpfn_token" not in names
+    row = next(c for c in out["checks"] if c["name"] == "tabpfn_endpoint")
+    assert row["ok"] and "serves TabPFN-4" in row["detail"]
+    assert "tabpfn_tokens_left" not in out
+
+
+def test__check_setup__a_settings_file_not_readable__fails_closed(
+    tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    config = tmp_path / "config.json"
+    config.write_text("{broken")
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(config))
+
+    out = control.check_setup(tmp_path / "sessions")
+
+    row = next(c for c in out["checks"] if c["name"] == "tabpfn_endpoint")
+    assert not out["ok"] and not row["ok"] and "cannot be read" in row["detail"]
+
+
+def test__use__runs_on_the_sessions_endpoint_not_todays_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    from autofit import settings
+
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    session = tmp_path / "s1"
+    session.mkdir()
+    kept = settings.parse("sagemaker://us-east-1/tabpfn", aws_profile="prod")
+    sessions.write_meta(session, {"session_id": "s1", "tabpfn": kept.to_dict()})
+    settings.save(settings.parse("http://gpu:8080"))  # changed since
+    info = types.SimpleNamespace(session_dir=str(session))
+
+    out = control._use(
+        info, "predict", "x.csv", lambda: {"on": settings.endpoint()}, keep=()
+    )
+
+    assert out["on"] == kept
+    assert settings.endpoint() == settings.parse("http://gpu:8080")
+
+
 def _fake_quote(
     monkeypatch: pytest.MonkeyPatch, per_row: int | None, left: TokensLeft | None
 ) -> list[tuple]:
@@ -2450,6 +2519,23 @@ def test__quote_tokens__rows_and_columns_as_the_session_counts_them(
     assert out["tabpfn"]["all_folds"]["tokens_per_experiment"] == 400
     assert out["tabpfn"]["one_fold"]["tokens_per_experiment"] == 80
     assert "A budget of 20 fits on all folds." in out["text"]
+
+
+def test__quote_tokens__on_an_endpoint__no_tokens_and_the_api_not_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+
+    asked = _fake_quote(monkeypatch, 10, _LEFT)
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    settings.save(settings.parse("http://gpu:8080"))
+    csv = tmp_path / "churn.csv"
+    pd.DataFrame({"a": range(40), "churn": [0, 1] * 20}).to_csv(csv, index=False)
+
+    out = control.quote_tokens(csv, target="churn")
+
+    assert asked == [] and out["tabpfn"] is None
+    assert "counts no TabPFN tokens" in out["text"]
 
 
 def test__quote_tokens__a_fold_column__its_folds_by_their_own_rows(

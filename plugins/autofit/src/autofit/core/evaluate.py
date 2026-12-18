@@ -929,9 +929,14 @@ def fit_workers(n_cells: int) -> int:
     Each fit waits on TabPFN API calls, not local compute, so a small table runs
     `AUTOFIT_FOLD_WORKERS` (default 8) of them together. Every one holds copies
     of the table, so the count falls with its size: 8 up to 5M cells, 4 at 10M,
-    one from 40M.
+    one from 40M. On the user's endpoint, no more than the requests it takes at
+    once (`endpoints.concurrency`): a fold queued for a request would spend its
+    time limit waiting.
     """
+    from autofit.core.endpoints import concurrency
+
     cap = int(os.environ.get("AUTOFIT_FOLD_WORKERS", "8"))
+    cap = min(cap, concurrency() or cap)
     return max(1, min(cap, _CELLS_PER_WORKER // max(n_cells, 1)))
 
 

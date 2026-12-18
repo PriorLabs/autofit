@@ -298,6 +298,27 @@ export const ALREADY_SIGNED_IN = 'already signed in to TabPFN'
 export const SIGNED_IN_SHOWN_MS = 10_000
 /** How `/af login`'s answer starts when the sign-in could not start. */
 const LOGIN_FAILED = 'Could not start the sign-in: '
+/** How to change which TabPFN Autofit uses: the Python setup, which works without the plugin. */
+export const CONFIGURE_HOW =
+  'Change it with `autofit configure` in a terminal (it asks step by step), or ask Claude to set your endpoint. ' +
+  "/af configure key [azure|container] [url] takes an endpoint's key in a field of its own."
+/** A host of Azure ML or Azure AI Foundry, whose URL `/af configure key` takes for Azure unless told. */
+const AZURE_HOST = /\.azure(ml)?\.(com|net)$/i
+/** `/af configure`'s usage. */
+export const KEY_USAGE = '/af configure [key [azure|container] [url]]'
+/** `/af configure key` when no container or Azure endpoint is set, and no URL was typed. */
+export const NO_KEYED_ENDPOINT =
+  'No container or Azure endpoint is set: type /af configure key <url> (with azure or container before the URL if ' +
+  'needed) to give its key, or set one with `autofit configure`.'
+/** `/af configure key <url>` with something that is not an http(s) URL. */
+export const NOT_A_URL = (given: string): string =>
+  `${given} is not an endpoint URL: give it with http:// or https://, such as /af configure key https://<endpoint>/score.`
+/** `/af configure key` where no card is drawn (the desktop app, an IDE). */
+export const KEY_CARD_ELSEWHERE =
+  'The key field needs Claude Code in a terminal. Elsewhere, run `autofit configure` in a shell: it asks for the key without showing it.'
+/** `/af configure key` while a key typed earlier is still being checked: it may still be saved. */
+export const KEY_CHECK_RUNNING = (url: string): string =>
+  `A key for ${url} is still being checked, and is saved if it passes; wait for its result, then /af configure key again if needed.`
 /** The line when the install is there but Claude Code did not take the server back. */
 export const RECONNECT_NOTICE = 'installed: type /mcp, pick plugin:autofit:autofit and Reconnect'
 
@@ -361,7 +382,8 @@ type Ui = Elements['terminal']
  */
 type Host = Installer & {
   /** This install's `autofit`; a run is stopped after `timeoutMs` (a minute unless said). */
-  autofit: (args: string[], timeoutMs?: number) => Promise<Run>
+  /** `stdin`: written to its standard input, as a key is, never on its command line. */
+  autofit: (args: string[], timeoutMs?: number, stdin?: string) => Promise<Run>
   every: (ms: number, fn: () => void) => Timer
   after: (ms: number, fn: () => void) => void
   redraw: () => void
@@ -413,6 +435,16 @@ type Actions = {
   /** Unfold the SETUP block to every line in full, or fold it back to one row each. */
   setup: () => void
 }
+
+/**
+ * How long `/af configure key` waits for its check: a test fit and predict, of
+ * which one Azure request alone may take 185 s.
+ */
+const KEY_CHECK_MS = 600_000
+
+/** `/af configure key`'s card: the endpoint the key is for, a check on its way, and its last result. */
+type KeyCard = { platform: 'container' | 'azure'; url: string; checking: boolean; result: string | null }
+type KeyActions = { submit: (key: string) => void; cancel: () => void }
 
 /** A message of the user to the agent: `sent`, `read` once the agent has it, or `note` for the next round. */
 export type Message = {
@@ -542,6 +574,7 @@ const VERBS: Record<string, { takes: Takes; usage: string }> = {
   diff: { takes: 'experiment', usage: '/af diff <experiment number or name>' },
   doctor: { takes: 'nothing', usage: '/af doctor' },
   login: { takes: 'nothing', usage: '/af login' },
+  configure: { takes: 'maybe text', usage: KEY_USAGE },
   status: { takes: 'nothing', usage: '/af status' },
   results: { takes: 'nothing', usage: '/af results' },
   recap: { takes: 'nothing', usage: '/af recap' },
@@ -564,7 +597,7 @@ const HINT =
   'edit <what to change> | budget <n> | continue [n] | base <exp> | ' +
   'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | ' +
   'status | results | recap | log | sessions | watch <session> | detach | name <text> | archive <session> | ' +
-  'copy live|report|model|folder | feedback [what went wrong] | doctor | login'
+  'copy live|report|model|folder | feedback [what went wrong] | doctor | login | configure [key [azure|container] [url]]'
 
 /** `autofit doctor`'s token details that a sign-in fixes: none yet, or a login token refused. */
 const NO_TOKEN = 'no TabPFN API token'
@@ -609,6 +642,7 @@ type DoctorRow = { mark: 'ok' | 'NO' | 'tip'; topic: string; detail: string; fix
 /** `autofit doctor`'s checks by name, as the one-line notice names them. */
 const CHECK_TOPICS: Record<string, string> = {
   tabpfn_token: 'TabPFN token',
+  tabpfn_endpoint: 'TabPFN endpoint',
   claude: 'Claude Code',
   claude_version: 'Claude Code version',
   claude_login: 'Claude Code login',
@@ -815,6 +849,12 @@ export function register(on: On, _options: PluginOptions = {}) {
   let attached: string | null = null
   /** This Claude Code conversation's id, for `autofit feedback` to find its transcript. */
   let conversationId: string | null = null
+  /** Where this session draws (`session.start`): the key card is the terminal's alone. */
+  let drawsIn: string | null = null
+  /** `/af configure key`'s card while it is open. */
+  let keyCard: KeyCard | null = null
+  /** Where a key typed in the card is being checked, until its check ends: no card opens over it. */
+  let keyChecked: string | null = null
   /**
    * A /clear (a new conversation) or a resume (one that may have followed a
    * session of its own) moved this process to another conversation: its id and
@@ -1403,6 +1443,117 @@ export function register(on: On, _options: PluginOptions = {}) {
    * the approval in the background (`--finish`). While Autofit still installs, the
    * sign-in starts once it is done (`queue`). What to tell the user now.
    */
+  /**
+   * `/af configure [key [azure|container] [url]]`: which TabPFN Autofit uses and
+   * how to change it; with `key`, a card with one field for the key of the
+   * container or Azure endpoint set, or of the one at the URL typed (Azure by its
+   * host unless named), which names where the key goes before it is sent. A new
+   * endpoint is saved with its key only once they pass a test prediction. The
+   * setup itself is `autofit configure`'s, which works without the plugin. What
+   * to tell the user.
+   */
+  async function configure(h: Host, rest: string): Promise<string> {
+    const [first = '', ...more] = rest.trim().split(/\s+/).filter(Boolean)
+    const arg = first.toLowerCase()
+    if ((arg && arg !== 'key') || (!arg && more.length)) {
+      return `Usage: ${KEY_USAGE}`
+    }
+    // A URL typed here, by the user: where the key goes never comes from Claude.
+    let typed: { platform: 'container' | 'azure'; url: string } | null = null
+    if (more.length) {
+      const named = more[0].toLowerCase()
+      const platform = named === 'azure' || named === 'container' ? named : null
+      const url = more.slice(platform ? 1 : 0)
+      if (url.length !== 1) {
+        return `Usage: ${KEY_USAGE}`
+      }
+      let host = ''
+      try {
+        const u = new URL(url[0])
+        host = u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : ''
+      } catch {
+        // Not a URL.
+      }
+      if (!host) {
+        return NOT_A_URL(url[0])
+      }
+      typed = { platform: platform ?? (AZURE_HOST.test(host) ? 'azure' : 'container'), url: url[0] }
+    }
+    const run = await h.autofit(['configure', '--show', '--json'])
+    let shown: { text?: unknown; endpoint?: { platform?: unknown; url?: unknown } } = {}
+    try {
+      shown = JSON.parse(run.stdout) as typeof shown
+    } catch {
+      // Not JSON: the reason is in what it printed.
+    }
+    if (run.exitCode !== 0 || typeof shown.text !== 'string') {
+      return `Could not read the setting: ${errorOf(run) || 'autofit configure gave no answer'}. ${CONFIGURE_HOW}`
+    }
+    if (!arg) {
+      return `${shown.text} ${CONFIGURE_HOW}`
+    }
+    const { platform, url } = typed ?? shown.endpoint ?? {}
+    if ((platform !== 'container' && platform !== 'azure') || typeof url !== 'string') {
+      return NO_KEYED_ENDPOINT
+    }
+    if (drawsIn !== 'terminal') {
+      return KEY_CARD_ELSEWHERE
+    }
+    if (keyChecked !== null) {
+      return KEY_CHECK_RUNNING(keyChecked)
+    }
+    keyCard = { platform, url, checking: false, result: null }
+    h.redraw()
+    return `Press ctrl+x tab (or click the field above the prompt), then type the key for ${url}; it is sent only there, and never shown again.`
+  }
+
+  /** The key card's Enter: check the key and save it with the endpoint, or Cancel. */
+  const keyActions: KeyActions = {
+    submit: key => {
+      const c = keyCard
+      if (!c || c.checking || !host) {
+        return
+      }
+      if (!key.trim()) {
+        keyCard = null
+        host.redraw()
+        return
+      }
+      c.checking = true
+      c.result = null
+      keyChecked = c.url
+      host.redraw()
+      const args = ['configure', '--tabpfn-url', c.url, '--platform', c.platform, '--tabpfn-key-stdin', '--json']
+      void host
+        .autofit(args, KEY_CHECK_MS, key)
+        .catch(failedRun)
+        .then(run => {
+          let out: { saved?: unknown; text?: unknown } = {}
+          try {
+            out = JSON.parse(run.stdout) as typeof out
+          } catch {
+            // Not JSON: the reason is in what it printed.
+          }
+          keyChecked = null
+          if (keyCard !== c) {
+            return // closed meanwhile
+          }
+          c.checking = false
+          if (out.saved === true) {
+            keyCard = null
+            pin(typeof out.text === 'string' ? out.text : 'Key saved.')
+          } else {
+            c.result = typeof out.text === 'string' ? out.text : errorOf(run) || 'the check gave no answer'
+          }
+          host?.redraw()
+        })
+    },
+    cancel: () => {
+      keyCard = null
+      host?.redraw()
+    },
+  }
+
   async function login(h: Host, queue = true): Promise<string> {
     if (signIn.finishing) {
       return `A sign-in is waiting for your approval: ${pinned ?? 'see the line under the prompt'}.`
@@ -1538,8 +1689,11 @@ export function register(on: On, _options: PluginOptions = {}) {
         ? 'Show the user the question now, in their terms, with its choices; pass their answer to the agent ' +
           'with steer_session, which resumes the session. Do not answer it yourself.'
         : newLimit
-        ? 'Tell the user now which limit was reached and when it resets, if it says; they resume once it has, ' +
-          'or stop to finish with the best model so far. They decide.'
+        ? s.control.limit?.kind === 'endpoint'
+          ? 'Tell the user now that their TabPFN endpoint failed experiment after experiment, and why; they fix ' +
+            'it (`autofit doctor` checks it) and resume, or stop to finish with the best model so far. They decide.'
+          : 'Tell the user now which limit was reached and when it resets, if it says; they resume once it has, ' +
+            'or stop to finish with the best model so far. They decide.'
         : newFlag
         ? 'Tell the user now, in their terms, and offer a new session on data without the issue, or to ' +
           'resume this one as it is; they decide.'
@@ -1870,6 +2024,7 @@ export function register(on: On, _options: PluginOptions = {}) {
       // No id: what this conversation follows is not kept for a resume.
     }
     conversationId = conversation
+    drawsIn = e.surface
     // The plugin's folders, for `autofit` runs: no fallback to another install
     // when it rejects. Only these two: the rest (the conversation's id, its trace)
     // would reach the hosts these runs start, and the agent they run.
@@ -1879,7 +2034,8 @@ export function register(on: On, _options: PluginOptions = {}) {
       .catch(() => ({}) as Record<string, string>)
     const bound: Host = {
       ...installerOf($),
-      autofit: (args, timeoutMs = 60_000) => $.process.run(['sh', '-c', AUTOFIT_SCRIPT, 'autofit', ...args], { timeoutMs, env }),
+      autofit: (args, timeoutMs = 60_000, stdin) =>
+        $.process.run(['sh', '-c', AUTOFIT_SCRIPT, 'autofit', ...args], { timeoutMs, env, ...(stdin === undefined ? {} : { stdin }) }),
       every: (ms, fn) => $.clock.every(ms, fn),
       after: (ms, fn) => {
         $.clock.after(ms, fn)
@@ -2243,6 +2399,9 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (verb === 'login') {
       return { text: await login(host) }
     }
+    if (verb === 'configure') {
+      return { text: await configure(host, rest) }
+    }
     if (verb === 'copy') {
       // The sidebar's copy buttons, for terminals where clicks do not arrive.
       const paths: Record<string, string | null | undefined> = {
@@ -2436,6 +2595,10 @@ export function register(on: On, _options: PluginOptions = {}) {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     learnLayout(e.viewport)
+    // `/af configure key`'s card, while open, in place of the approval card.
+    if (keyCard && e.surface === 'terminal' && !e.props.hasSurvey) {
+      return keyCardView($.ui.resolve(e), keyCard, keyActions)
+    }
     const s = status
     if (!s || !showsCard(s) || e.props.hasSurvey || e.surface !== 'terminal') {
       return next(e)
@@ -2832,7 +2995,9 @@ export function phaseText(s: Status, starting: string | null = null): string {
     return `starting ${starting}…`
   }
   if (s.control.paused && s.control.limit) {
-    return 'paused at a limit: resume once it resets'
+    return s.control.limit.kind === 'endpoint'
+      ? 'paused: your TabPFN endpoint fails; resume once it is fixed'
+      : 'paused at a limit: resume once it resets'
   }
   if (s.control.paused && s.control.question) {
     // Before the budget: a question on the last experiment holds the final model.
@@ -2984,6 +3149,45 @@ function card(ui: Ui, s: Status, view: CardView): RenderElement {
       ...change(ui, waiting.changes, waiting.experiment, true),
       Text({ dimColor: true, wrap: 'truncate-start', children: shortPath(waiting.train_py) }),
     ]),
+  })
+}
+
+/**
+ * `/af configure key`'s card: where the key goes, named before it is typed, and
+ * one field for it. Enter checks it with a test prediction and saves it with the
+ * endpoint; an empty Enter or Cancel closes the card.
+ */
+export function keyCardView(ui: Ui, c: KeyCard, act: KeyActions): RenderElement {
+  const { Box, Text, Button, Input } = ui
+  const what = c.platform === 'azure' ? 'Azure endpoint' : 'TabPFN container'
+  return Box({
+    flexDirection: 'column',
+    borderStyle: 'round',
+    borderColor: PLUM,
+    paddingX: 1,
+    children: [
+      Text({ bold: true, children: 'The key of your TabPFN endpoint' }),
+      Text({ wrap: 'wrap', children: `It is sent only to your ${what} at ${c.url}.` }),
+      c.checking ? null : Text({ dimColor: true, children: 'ctrl+x tab or a click puts the cursor in the field; Esc goes back to the prompt.' }),
+      c.checking
+        ? Text({ dimColor: true, children: 'Checking with a test prediction…' })
+        : Box({
+            flexDirection: 'row',
+            gap: 3,
+            children: [
+              Input({
+                key: 'tabpfn-key',
+                label: 'Key',
+                placeholder: 'paste the key, then Enter (empty: close)',
+                submitLabel: 'check',
+                autoFocus: true,
+                onSubmit: value => act.submit(value),
+              }),
+              Button({ key: 'cancel', label: 'Cancel', plain: true, onPress: () => act.cancel() }),
+            ],
+          }),
+      c.result ? Text({ color: YELLOW, wrap: 'wrap', children: c.result }) : null,
+    ],
   })
 }
 

@@ -58,7 +58,7 @@ from typing import IO, TYPE_CHECKING, Any
 
 import cloudpickle
 
-from autofit import hooks, steering
+from autofit import hooks, settings, steering
 from autofit.records import (
     FINAL_MODEL_FILE,
     experiment_dir_name,
@@ -99,6 +99,8 @@ _LOCK_WAIT_S = 30.0
 # A host no client reached this long after its start exits.
 _IDLE_EXIT_S = 60.0
 _DECISIONS_KEPT = 20
+# The user's endpoint failing this many experiments in a row pauses the session.
+_ENDPOINT_FAILURES_TO_PAUSE = 3
 _CHANGES_KEPT = 20
 _MESSAGES_KEPT = 50  # answered ones; those still open are always kept
 _REPLY_CHARS = 1000  # of the agent's answer to a message, kept from its start
@@ -390,6 +392,9 @@ class Host:
         self.server: socket.socket | None = None
         self.done = threading.Event()  # set: the host should exit
         self.closed = threading.Event()  # set: the host is exiting
+        # The user's own request limit for endpoints, if any: it wins over the
+        # one an endpoint's health says (`_pin_tabpfn`).
+        self._own_concurrency = os.environ.get(settings.CONCURRENCY_VARIABLE, "")
         # lifecycle
         self.lock = threading.RLock()
         self.state = "idle"
@@ -453,6 +458,11 @@ class Host:
         # (`prerequisites.claude_account`), asked as each round starts.
         self.tabpfn_left: dict | None = None
         self.claude_account: str | None = None
+        # The TabPFN the session runs on, settled as it starts and kept for every
+        # round (`autofit.settings.pin`): the endpoint's settings, or "api".
+        self.tabpfn: dict | str | None = None
+        # Experiments recorded at the last check for endpoint failures.
+        self._endpoint_checked = 0
         self._last_mtimes: tuple = ()
         self.live_path: str | None = None  # the live page, once written
         self._live_key: tuple | None = None  # what the live page last showed
@@ -505,6 +515,7 @@ class Host:
             self.save_meta(progress)
         self._pause_at_data_issue(progress)
         self._check_tabpfn_tokens(progress)
+        self._pause_at_endpoint_failures(progress)
         last = progress.experiments[-1] if progress.experiments else None
         self.emit(
             "progress",
@@ -612,6 +623,8 @@ class Host:
         """
         from autofit.core.usage import budget_fit, with_tokens_left
 
+        if self._endpoint is not None:
+            return None  # an endpoint counts no TabPFN tokens: the API is not asked
         per, left = with_tokens_left(self._experiment_tokens)
         self._keep_tabpfn_left(left)
         fit = budget_fit(per, left, experiments)
@@ -622,7 +635,8 @@ class Host:
         from autofit.core.usage import tokens_left
 
         self.claude_account = _claude_account()
-        self._keep_tabpfn_left(tokens_left())
+        if self._endpoint is None:  # an endpoint counts no TabPFN tokens
+            self._keep_tabpfn_left(tokens_left())
 
     def _keep_tabpfn_left(self, left: TokensLeft | None) -> None:
         """Keep what the TabPFN account has left, for `status`; not an unknown."""
@@ -674,7 +688,8 @@ class Host:
         n = progress.n_done
         with self.lock:
             if (
-                n == self._tokens_checked
+                self._endpoint is not None  # no TabPFN API tokens to run out of
+                or n == self._tokens_checked
                 or progress.best is None
                 or self.stopping
                 or self.state != "fitting"
@@ -696,6 +711,32 @@ class Host:
             name="tabpfn-tokens",
             daemon=True,
         ).start()
+
+    def _pause_at_endpoint_failures(self, progress: AutofitProgress) -> None:
+        """Pause once the user's endpoint failed the last experiments in a row.
+
+        Whatever the cause (down, a refused key, expired AWS credentials, a
+        deleted endpoint): only the user can fix it, and the agent would keep
+        writing experiments that fail the same way. Asked once per new
+        experiment record; the baseline's failure stops the fit instead
+        (`_stop_if_the_baseline_failed`).
+        """
+        from autofit.core.endpoints import EndpointError
+
+        n = progress.n_done
+        with self.lock:
+            if n == self._endpoint_checked or self.tabpfn in (None, "api"):
+                return
+            self._endpoint_checked = n
+        failed = 0
+        for record in reversed(progress.experiments):
+            error = (record.error or "") if record.status == "error" else ""
+            if not error.startswith(f"{EndpointError.__name__}: "):
+                break
+            failed += 1
+        if failed >= _ENDPOINT_FAILURES_TO_PAUSE and progress.best is not None:
+            last = progress.experiments[-1].error or ""
+            self._pause_at_limit("endpoint", last.split(": ", 1)[-1])
 
     def _pause_at_tabpfn_limit(self, refusal: str | None) -> None:
         """Pause: the API refused an experiment, or too few tokens are left.
@@ -1004,6 +1045,7 @@ class Host:
                 "llm_cost_usd": self.agent_cost,
                 "claude_account": self.claude_account,
                 "tabpfn_left": self.tabpfn_left,
+                "tabpfn": self.tabpfn,
                 "llm_tokens": self.agent_tokens,
                 "messages": self.messages,
                 "decisions": self.decisions[-_DECISIONS_KEPT:],
@@ -1036,6 +1078,13 @@ class Host:
         self.max_cost_usd = meta.get("max_cost_usd")
         self.claude_account = meta.get("claude_account")
         self.tabpfn_left = meta.get("tabpfn_left")
+        # A session from before endpoints ran on the API; a record that is there
+        # is kept as it is, so one not valid is refused (`_endpoint`), never
+        # taken for the API.
+        if "tabpfn" in meta:
+            self.tabpfn = meta["tabpfn"]
+        else:
+            self.tabpfn = settings.API if self.source else None
         self.profile = meta.get("profile")
         self.dataset = meta.get("dataset")
         self.cv_key = meta.get("cv_key")
@@ -1203,36 +1252,55 @@ class Host:
             )
             return
         check = getattr(self, f"_check_{raw.get('type')}", None)
-        with self.lock:
-            try:
-                if states is not None and self.state not in states:
-                    raise CommandError(f"cannot {raw['type']} now: {self._situation()}")
+        # What takes long (an endpoint's test prediction) runs after the command's
+        # own checks and outside the lock, so `status` and the other commands
+        # still answer meanwhile; the state is checked again after it.
+        prepare = getattr(self, f"_prepare_{raw.get('type')}", None)
+        try:
+            with self.lock:
+                self._check_state(raw, states)
                 if check is not None:
                     check(raw)
-            except CommandError as e:
-                self.emit("host.error", re=rid, message=str(e))
-                return
-            if fit:
-                # The phase moves with the state, so no one sees a round that
-                # fits while it is still `done` or `idle`.
-                self.phase = (
-                    "setup"
-                    if raw["type"] == "fit"
-                    else "retrain"
-                    if raw.get("rebuild")
-                    else "agent"
-                )
-                if raw["type"] == "continue":
-                    self.round += 1
-                # Only what this round records counts for the token check.
-                self._tokens_checked = (
-                    self.progress().n_done if raw["type"] == "continue" else 0
-                )
-                self.set_state("fitting")
+                if prepare is None:
+                    self._begin(raw, fit)
+            if prepare is not None:
+                ready = prepare()
+                with self.lock:
+                    self._check_state(raw, states)  # another may have started
+                    raw.update(ready)
+                    self._begin(raw, fit)
+        except CommandError as e:
+            self.emit("host.error", re=rid, message=str(e))
+            return
         if fit:
             threading.Thread(target=self._run, args=(fn, raw, fit), daemon=True).start()
         else:
             self._run(fn, raw, fit)
+
+    def _check_state(self, raw: dict, states: frozenset[str] | None) -> None:
+        """Refuse a command its state does not allow (`CommandError`); locked."""
+        if states is not None and self.state not in states:
+            raise CommandError(f"cannot {raw['type']} now: {self._situation()}")
+
+    def _begin(self, raw: dict, fit: bool) -> None:
+        """Move a fit command's round into `fitting`; under the lock."""
+        if not fit:
+            return
+        # The phase moves with the state, so no one sees a round that fits while
+        # it is still `done` or `idle`.
+        self.phase = (
+            "setup"
+            if raw["type"] == "fit"
+            else "retrain"
+            if raw.get("rebuild")
+            else "agent"
+        )
+        if raw["type"] == "continue":
+            self.round += 1
+        # Only what this round records counts for the token check.
+        continued = raw["type"] == "continue"
+        self._tokens_checked = self.progress().n_done if continued else 0
+        self.set_state("fitting")
 
     def _run(self, fn: Handler, raw: dict, fit: bool) -> None:
         try:
@@ -1418,15 +1486,9 @@ class Host:
 
     @staticmethod
     def _check_agent(config: dict) -> None:
-        """Claude Code is there, the agent's model and effort exist, and a token."""
+        """Claude Code is there, and the agent's model and effort exist."""
         from autofit.core.agent import effort_level, model_id
-        from autofit.prerequisites import (
-            NO_TOKEN,
-            TOKEN_NOT_VALID,
-            resolve_claude_executable,
-            tabpfn_token,
-            token_well_formed,
-        )
+        from autofit.prerequisites import resolve_claude_executable
 
         try:
             model_id(config.get("model"))
@@ -1434,20 +1496,94 @@ class Host:
             resolve_claude_executable()
         except (ValueError, RuntimeError) as e:
             raise CommandError(str(e)) from None
+
+    def _prepare_fit(self) -> dict:
+        """The new session's TabPFN, checked before the lock (`_check_tabpfn`)."""
+        tabpfn, concurrency = self._check_tabpfn(_settled_endpoint())
+        return {"tabpfn": tabpfn, "tabpfn_concurrency": concurrency}
+
+    def _prepare_continue(self) -> dict:
+        """The session's own TabPFN, checked again before the lock."""
+        try:
+            endpoint = self._endpoint
+        except settings.SettingsError as e:
+            raise CommandError(f"{e}: start a new session") from None
+        _, concurrency = self._check_tabpfn(endpoint)
+        return {"tabpfn_concurrency": concurrency}
+
+    @staticmethod
+    def _check_tabpfn(
+        endpoint: settings.Endpoint | None,
+    ) -> tuple[dict | str, int | None]:
+        """Check that the session's TabPFN can run.
+
+        What the session keeps of it, and the requests the endpoint takes at
+        once when its health says (for `_pin_tabpfn`). An endpoint must answer a
+        test prediction, refused here rather than experiment by experiment. On
+        the API, the token is only looked at: a fit checks it anyway.
+        """
+        from autofit.prerequisites import (
+            NO_TOKEN,
+            TOKEN_NOT_VALID,
+            tabpfn_token,
+            token_well_formed,
+        )
+
+        if endpoint is not None:
+            from autofit.core.endpoints import check
+
+            result = check(endpoint)
+            if not result.ok:
+                raise CommandError(
+                    f"TabPFN cannot run on {endpoint.label}: {result.detail}. Fix it, "
+                    f"or change it with {settings.HOW_TO_CONFIGURE}"
+                )
+            return endpoint.to_dict(), result.concurrency
         token = tabpfn_token()
         if token is None:
             raise CommandError(NO_TOKEN)
         if not token_well_formed(token):
             raise CommandError(TOKEN_NOT_VALID)
+        return settings.API, None
+
+    @property
+    def _endpoint(self) -> settings.Endpoint | None:
+        """The endpoint the session runs on; None for the TabPFN API.
+
+        Raises:
+            SettingsError: If the session's record of it is not valid.
+        """
+        if self.tabpfn is None and not self.source:
+            return None  # no fit yet: nothing runs
+        return settings.session_endpoint({"tabpfn": self.tabpfn})
+
+    def _pin_tabpfn(self, tabpfn: dict | str, concurrency: int | None = None) -> None:
+        """Run on the session's TabPFN, whatever the setting says later.
+
+        In this process's environment, which the agent and every experiment it
+        runs inherit (`autofit.settings.pin`). `concurrency`, the requests the
+        endpoint's health says it takes at once, caps them
+        (`AUTOFIT_TABPFN_CONCURRENCY`), unless the user set a cap of their own.
+        """
+        self.tabpfn = tabpfn
+        os.environ.update(settings.pin(self._endpoint))
+        if self._own_concurrency.strip():
+            return
+        if concurrency:
+            os.environ[settings.CONCURRENCY_VARIABLE] = str(concurrency)
+        else:
+            os.environ.pop(settings.CONCURRENCY_VARIABLE, None)
 
     @command("fit", states={"idle"}, fit=True)
     def _fit(self, cmd: dict) -> None:
         """Run Autofit on the data (fit thread)."""
         from autofit.core import Autofit
         from autofit.core.agent import effort_level, model_id
+        from autofit.core.endpoints import EndpointError, check_size
         from autofit.core.evaluate import load_custom_metric
         from autofit.core.prompt import check_table_keys
 
+        self._pin_tabpfn(cmd["tabpfn"], cmd.get("tabpfn_concurrency"))
         source = dict(cmd["data"])
         X, y = load_data(source)
         tables = load_tables(source.get("tables"))
@@ -1459,6 +1595,10 @@ class Host:
         # data file; they go into the CV key instead.
         dataset = fingerprint.dataset(X, y, target=target, source=source)
         X = X.drop(columns=drop)
+        try:
+            check_size(self._endpoint, len(X), X.shape[1])
+        except EndpointError as e:
+            raise CommandError(str(e)) from None
         check_table_keys(X, tables, source.get("table_keys"))
         unlabeled = load_test_set(source.get("test_set"), X, target=target)
         config = dict(cmd.get("config") or {})
@@ -1581,8 +1721,8 @@ class Host:
 
     def _check_continue(self, cmd: dict) -> None:
         # Refused now, not as a fit error later: this host may have been started
-        # from somewhere without the token (the CLI in a shell), and a refused
-        # round must not count in `round`.
+        # from somewhere without the token (the CLI in a shell; TabPFN is checked
+        # in `_prepare_continue`), and a refused round must not count in `round`.
         self._check_agent({**self.config, **_agent_choice(cmd)})
         iterations = cmd.get("iterations")
         if iterations is not None and (
@@ -1624,6 +1764,7 @@ class Host:
         from autofit.core import Autofit
         from autofit.core.agent import effort_level, model_id
 
+        self._pin_tabpfn(self.tabpfn, cmd.get("tabpfn_concurrency"))
         rebuild = bool(cmd.get("rebuild"))
         iterations = cmd["iterations"]  # `_check_continue` set it
         # By their ids, so status, the sidebar and later rounds name what runs.
@@ -2250,6 +2391,12 @@ class Host:
         if baseline is not None and baseline.get("status") == "success":
             return
         error = ((baseline or {}).get("metrics") or {}).get("error") or "no result"
+        if self._endpoint is not None and error.startswith("EndpointError: "):
+            # No reference to resume from: the endpoint is the user's to fix.
+            error += (
+                f". Fix {self._endpoint.label} ({settings.HOW_TO_CONFIGURE}), then "
+                "start the session again"
+            )
         with self.lock:
             self.last_error = one_line(f"the baseline failed: {error}")
             self._baseline_failed = True
@@ -2264,6 +2411,19 @@ def _refers(ref: str, entry: dict) -> bool:
     return ref in (experiment, name, entry.get("experiment_name")) or (
         ref.isdigit() and number.isdigit() and int(ref) == int(number)
     )
+
+
+def _settled_endpoint() -> settings.Endpoint | None:
+    """The endpoint a new session runs on, None for the TabPFN API.
+
+    Raises:
+        CommandError: If the setting cannot be read or is not valid: the session
+            runs on neither, rather than on the API.
+    """
+    try:
+        return settings.endpoint()
+    except settings.SettingsError as e:
+        raise CommandError(f"{e}. Fix it with {settings.HOW_TO_CONFIGURE}") from None
 
 
 def _agent_choice(cmd: dict) -> dict:
