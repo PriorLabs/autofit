@@ -2540,7 +2540,9 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (verb === 'export') {
       // The final model, or the experiment named: the recipe lands in this folder.
       const run = await host.autofit(['export', ...(rest ? ['--experiment', rest] : []), ...sessionArgs()])
-      return { text: cliText(verb, run) }
+      // The CLI names shell commands. Here the user is in a conversation: Claude can open the notebook for them.
+      const here = run.exitCode === 0 ? '\n\nHere: say "open the notebook", and Claude opens it in your browser.' : ''
+      return { text: cliText(verb, run) + here }
     }
     if (READ_VERBS.has(verb)) {
       const run = await host.autofit([verb, ...(rest ? [rest] : []), ...sessionArgs()])

@@ -1328,16 +1328,21 @@ numbers from it as they are.
   feature code, their weights and the code that fits and predicts; it is a
   script too. Ask which model they want: the final model (the default), or one
   experiment by number or name, such as the best single one. Write it into
-  their folder. Then say where the file is, and offer the two next steps: open
-  it as a notebook, or predict a file with it. Do not make them copy a command
-  when you can run it:
-  - To open it, run `open` from the result in the background: it starts marimo
-    and opens the notebook in their browser. Say that the first start takes
-    about half a minute, while its packages install.
-  - To predict, give them `command` from the result, and say what the file
-    needs: the training CSV, the new rows, and the API key in `TABPFN_TOKEN`.
-    Say that it fits through the TabPFN API on every run, which uses TabPFN
-    tokens. In this conversation, `predict` does the same without a new fit.
+  their folder. Then say where the file is, and offer to open it as a notebook.
+  Do not make them copy a command when you can run it:
+  - To open it (also when they say "open the notebook" after `/af export`), run
+    `open` from the result in the background: it starts marimo and opens the
+    notebook in their browser. Say that the first start takes about half a
+    minute, while its packages install.
+  - To run it elsewhere (a shell, a job, their own code), give them `command`
+    from the result, and say what the file needs: the training CSV, the new
+    rows, and the API key in `TABPFN_TOKEN`. Say that it fits through the
+    TabPFN API on every run, which uses TabPFN tokens.
+  - "Predict" stays the session's own model: for new rows in this conversation
+    use `predict`, which needs no new fit. Run the recipe's `command` yourself
+    only when they ask for the exported recipe by name. It reads the key from
+    `TABPFN_TOKEN` alone: when your shell does not have it, say so and let them
+    set it; do not read their saved sign-in for it.
 
   Say that the agent wrote the feature code in the file, so they should read it
   before they run it elsewhere. The export is refused for a session with lookup
