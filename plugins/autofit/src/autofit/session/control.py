@@ -1719,7 +1719,7 @@ def export(
     info = sessions.find_session(ref, session_root)
     out = recipes.export_recipe(info.session_dir, experiment, output)
     text = (
-        f"Wrote {out['recipe']}: {', '.join(out['experiments'])}.\n\n"
+        f"Wrote {out['recipe']}\n{out['exported']}\n\n"
         "Next:\n"
         f"  Open the notebook     {out['open']}\n"
         f"  Run it on new rows    {out['command']}\n"

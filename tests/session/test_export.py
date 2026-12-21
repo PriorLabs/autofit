@@ -117,6 +117,13 @@ def _run(recipe: str | Path, *args: object) -> subprocess.CompletedProcess:
     )
 
 
+def _predictions(folder: Path) -> Path:
+    """The file a recipe wrote for `new.csv`, named after the recipe."""
+    (path,) = folder.glob("new.*.predictions.csv")
+    assert path.name != "new.predictions.csv"
+    return path
+
+
 def _train_csv(session: Path) -> Path:
     return Path(json.loads((session / "session.json").read_text())["data"]["csv"])
 
@@ -133,7 +140,7 @@ def test__export__final_model__recipe_predicts_what_autofit_predict_does(
     assert run.returncode == 0, run.stderr
     assert "50 predictions written" in run.stdout
     pd.testing.assert_frame_equal(
-        pd.read_csv(tmp_path / "new.predictions.csv"), pd.read_csv(want["predictions"])
+        pd.read_csv(_predictions(tmp_path)), pd.read_csv(want["predictions"])
     )
 
 
@@ -177,7 +184,7 @@ def test__export__regression_session__recipe_predicts_what_autofit_predict_does(
 
     assert run.returncode == 0, run.stderr
     pd.testing.assert_frame_equal(
-        pd.read_csv(tmp_path / "new.predictions.csv"), pd.read_csv(want["predictions"])
+        pd.read_csv(_predictions(tmp_path)), pd.read_csv(want["predictions"])
     )
 
 
@@ -200,7 +207,7 @@ def test__export__blend_with_a_scripted_experiment__weighted_mean_of_both_pipeli
 
     assert run.returncode == 0, run.stderr
     assert out["experiments"] == ["001_baseline", SCRIPTED]
-    got = pd.read_csv(tmp_path / "new.predictions.csv")
+    got = pd.read_csv(_predictions(tmp_path))
     np.testing.assert_allclose(got[["proba_False", "proba_True"]].to_numpy(), want)
     assert not np.allclose(probas[0], probas[1])  # the weights matter
 
@@ -262,6 +269,7 @@ def test__export__twice__same_bytes(churn: Path, tmp_path: Path) -> None:
     )
 
     assert Path(first["recipe"]).read_bytes() == Path(second["recipe"]).read_bytes()
+    assert first["text"].startswith(f"Wrote {first['recipe']}\n{first['exported']}\n")
     assert (
         f"  Open the notebook     {first['open']}\n"
         f"  Run it on new rows    {first['command']}\n"
@@ -287,6 +295,32 @@ def test__export__command__paths_that_work_from_the_current_folder(
         f"uv run '{recipe}' --train train.csv new_rows.csv"
     )
     assert beside_the_data["open"] == f"uvx marimo edit --sandbox '{recipe}'"
+
+
+def test__export__default_name_and_summary__say_what_the_recipe_holds(
+    churn: Path, blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    sid = json.loads((churn / "session.json").read_text())["session_id"]
+
+    final_one = export_recipe(churn)
+    final_blend = export_recipe(blend)
+    chosen = export_recipe(blend, SCRIPTED)
+
+    assert Path(final_one["recipe"]).name == f"af_recipe_{sid}_001.py"
+    assert final_one["exported"] == (
+        "The session's final model: experiment 001_baseline alone."
+    )
+    assert Path(final_blend["recipe"]).name == f"af_recipe_{sid}_blend.py"
+    assert final_blend["exported"] == (
+        "The session's final model: a blend of 001_baseline (weight 1) and "
+        f"{SCRIPTED} (weight 3)."
+    )
+    assert Path(chosen["recipe"]).name == f"af_recipe_{sid}_090.py"
+    assert chosen["exported"] == (
+        f"Experiment {SCRIPTED} alone, not the session's final model."
+    )
+    assert f"RECIPE = '{sid}_blend'" in Path(final_blend["recipe"]).read_text()
 
 
 def test__export__script_changed_since_the_run__refused(
@@ -325,4 +359,4 @@ def test__recipe__new_rows_without_a_training_column__stops_naming_it(
 
     assert run.returncode == 1
     assert "new.csv has no column: plan." in run.stderr
-    assert not (tmp_path / "new.predictions.csv").exists()
+    assert not list(tmp_path.glob("new.*.predictions.csv"))

@@ -1188,7 +1188,7 @@ def _parser() -> argparse.ArgumentParser:
     exported.add_argument(
         "-o",
         "--output",
-        help="the file to write (default: autofit_recipe_<session>.py, here)",
+        help="the file to write (default: af_recipe_<session>_<experiment>.py, here)",
     )
     based = add("base", "build the next experiments on this one")
     based.add_argument("experiment", help="its number or name (one that ran)")

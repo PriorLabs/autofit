@@ -80,13 +80,28 @@ def export_recipe(
         if has:
             raise ValueError(f"a recipe cannot reproduce a session with {what} yet")
 
-    name = f"autofit_recipe_{meta['session_id']}"
+    final_weights = final["weights"] or {final["best"]: 1.0}
     if experiment is None:
-        weights = final["weights"] or {final["best"]: 1.0}
+        weights = final_weights
     else:
-        chosen = experiment_dir_name(exp, experiment, succeeded=True)
-        weights = {chosen: 1.0}
-        name += f"_{chosen}"
+        weights = {experiment_dir_name(exp, experiment, succeeded=True): 1.0}
+    # The session, then the experiment's number, or `blend`: short, and another
+    # model of the session gets another name.
+    slug = meta["session_id"] + (
+        "_blend" if len(weights) > 1 else f"_{next(iter(weights)).split('_')[0]}"
+    )
+    names = [f"{key} (weight {weight:g})" for key, weight in sorted(weights.items())]
+    if len(weights) > 1:
+        exported = (
+            "The session's final model: a blend of "
+            f"{', '.join(names[:-1])} and {names[-1]}."
+        )
+    elif weights == final_weights:
+        exported = f"The session's final model: experiment {next(iter(weights))} alone."
+    else:
+        exported = (
+            f"Experiment {next(iter(weights))} alone, not the session's final model."
+        )
     X, y = load_data(str(work / "train.csv"), target="target")
     members = [
         _member(exp / key, weight, X, y) for key, weight in sorted(weights.items())
@@ -94,7 +109,7 @@ def export_recipe(
     task = meta["config"]["task"]
     # A final model of one experiment has no blend score.
     score = final["score"] if len(members) > 1 else members[0]["score"]
-    path = Path(output) if output else Path.cwd() / f"{name}.py"
+    path = Path(output) if output else Path.cwd() / f"af_recipe_{slug}.py"
     train_file = Path(data["csv"]).name
     text = _notebook(
         members,
@@ -108,6 +123,7 @@ def export_recipe(
         chart=_chart(exp, task, members, score if len(members) > 1 else None),
         versions=json.loads((session_dir / sessions.MODEL_VERSIONS).read_text()),
         file=path.name,
+        slug=slug,
     )
     # A name from the data or the session (a target with a quote in it) can break
     # the text it is written into.
@@ -119,6 +135,7 @@ def export_recipe(
     return {
         "recipe": str(path.resolve()),
         "experiments": [m["key"] for m in members],
+        "exported": exported,
         "open": f"uvx marimo edit --sandbox {_from_here(path)}",
         "command": (
             f"uv run {_from_here(path)} --train {_from_here(data['csv'])} new_rows.csv"
@@ -300,6 +317,7 @@ def _notebook(
     score: float,
     versions: dict,
     file: str,
+    slug: str,
 ) -> str:
     """The recipe's text: a marimo notebook that is also a script."""
     blend = len(members) > 1
@@ -320,8 +338,8 @@ def _notebook(
             "that fits and predicts. Read the feature code before you run it.\n\n"
             f"```\n{command}\n```\n\n"
             "It fits on the training rows through the TabPFN API, predicts the new "
-            "rows and writes `new_rows.predictions.csv`. The API key comes from the "
-            "`TABPFN_TOKEN` environment variable."
+            f"rows and writes `new_rows.{slug}.predictions.csv`. The API key comes "
+            "from the `TABPFN_TOKEN` environment variable."
         ),
         _text(
             "## Where it comes from\n\n"
@@ -396,6 +414,7 @@ def _notebook(
     )
     setup = (
         _SETUP.replace("{target}", repr(target))
+        .replace("{slug}", repr(slug))
         .replace("{features}", repr(features))
         .replace("{task}", repr(task))
     )
@@ -422,6 +441,8 @@ _SETUP = """with app.setup:
     TARGET = {target}
     FEATURES = {features}
     TASK = {task}
+    # Names this recipe's predictions file, apart from Autofit's own.
+    RECIPE = {slug}
     # How Autofit reads a table: the columns get the types the experiments were
     # written for.
     READ_CSV = {"low_memory": False, "float_precision": "round_trip"}
@@ -502,7 +523,7 @@ def main():
         "-o",
         "--output",
         type=Path,
-        help="where to write (default: <new_rows>.predictions.csv)",
+        help="where to write (default: <new_rows>.<recipe>.predictions.csv)",
     )
     args = parser.parse_args()
     if not os.getenv("TABPFN_TOKEN"):
@@ -534,7 +555,7 @@ def main():
     # The columns the model does not read (an id) go first, so each prediction
     # keeps its row. The target, when the new rows have it, stays out.
     kept = [c for c in new.columns if c not in [*FEATURES, TARGET, *out.columns]]
-    path = args.output or args.new_rows.with_suffix(".predictions.csv")
+    path = args.output or args.new_rows.with_suffix(f".{RECIPE}.predictions.csv")
     pd.concat([new[kept], out], axis=1).to_csv(path, index=False)
     print(f"{len(out)} predictions written to {path}")
 '''

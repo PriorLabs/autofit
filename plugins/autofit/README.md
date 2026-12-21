@@ -444,7 +444,7 @@ autofit export                      # the model as one notebook that fits and pr
 `autofit export` writes the final model, or one experiment with `--experiment`, as a
 [marimo](https://marimo.io) notebook: the feature code the agent wrote, the TabPFN
 settings and the blend, in one file. It runs as a script on a training CSV and new
-rows (`uv run autofit_recipe_<session>.py --train train.csv new.csv`), with the API
+rows (`uv run af_recipe_<session>_<experiment>.py --train train.csv new.csv`), with the API
 key in `TABPFN_TOKEN`, and needs nothing from the session.
 
 ```python
