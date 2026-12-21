@@ -222,6 +222,7 @@ def test__export__recipe__a_valid_marimo_notebook_with_a_chapter_for_each_experi
     assert f"### {SCRIPTED}\n\n    Weight 3 of 4." in text
     assert "Tenure in years, and how common each plan is." in text
     assert "class TenureYears(BaseEstimator, TransformerMixin):" in text
+    assert "uvx marimo edit --sandbox recipe.py" in text
     assert "evaluate(" not in text
     # The chart of the session's experiments: a ring on each of the recipe's two.
     assert text.count("<svg ") == 1 and text.count('r="11"') == 2
@@ -261,7 +262,9 @@ def test__export__twice__same_bytes(churn: Path, tmp_path: Path) -> None:
     )
 
     assert Path(first["recipe"]).read_bytes() == Path(second["recipe"]).read_bytes()
-    assert first["command"] in first["text"]
+    assert (
+        f"Open it   {first['open']}\n  Predict   {first['command']}\n" in first["text"]
+    )
 
 
 def test__export__command__paths_that_work_from_the_current_folder(
@@ -271,12 +274,18 @@ def test__export__command__paths_that_work_from_the_current_folder(
     recipe = (tmp_path / "my recipe.py").resolve()
 
     monkeypatch.chdir(tmp_path)
-    beside_the_recipe = export_recipe(churn, output=recipe)["command"]
+    beside_the_recipe = export_recipe(churn, output=recipe)
     monkeypatch.chdir(train.parent)
-    beside_the_data = export_recipe(churn, output=recipe)["command"]
+    beside_the_data = export_recipe(churn, output=recipe)
 
-    assert beside_the_recipe == f"uv run 'my recipe.py' --train {train} new_rows.csv"
-    assert beside_the_data == f"uv run '{recipe}' --train train.csv new_rows.csv"
+    assert beside_the_recipe["command"] == (
+        f"uv run 'my recipe.py' --train {train} new_rows.csv"
+    )
+    assert beside_the_recipe["open"] == "uvx marimo edit --sandbox 'my recipe.py'"
+    assert beside_the_data["command"] == (
+        f"uv run '{recipe}' --train train.csv new_rows.csv"
+    )
+    assert beside_the_data["open"] == f"uvx marimo edit --sandbox '{recipe}'"
 
 
 def test__export__script_changed_since_the_run__refused(

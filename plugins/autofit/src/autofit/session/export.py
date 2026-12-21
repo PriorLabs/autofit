@@ -57,7 +57,8 @@ def export_recipe(
     """Write the recipe of the session's final model, or of one `experiment`.
 
     Without `output`, into the current folder. Returns the recipe's path, its
-    experiments and the command that runs it.
+    experiments, and the commands that open it as a notebook (`open`) and that
+    predict with it (`command`).
 
     Raises ValueError for a session a recipe cannot reproduce, and for an
     experiment whose script no longer builds the pipeline the session scored.
@@ -118,6 +119,7 @@ def export_recipe(
     return {
         "recipe": str(path.resolve()),
         "experiments": [m["key"] for m in members],
+        "open": f"uvx marimo edit --sandbox {_from_here(path)}",
         "command": (
             f"uv run {_from_here(path)} --train {_from_here(data['csv'])} new_rows.csv"
         ),
@@ -366,6 +368,8 @@ def _notebook(
             "## 3. Run it\n\n"
             "As a command, where the last cell runs `main()`:\n\n"
             f"```\n{command} [-o predictions.csv]\n```\n\n"
+            "As a notebook, to read and change it:\n\n"
+            f"```\nuvx marimo edit --sandbox {file}\n```\n\n"
             "From your own code:\n\n"
             "```python\n"
             f"from {Path(file).stem} import FEATURES, TARGET, build_model\n\n"

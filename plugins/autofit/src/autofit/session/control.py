@@ -1719,8 +1719,11 @@ def export(
     info = sessions.find_session(ref, session_root)
     out = recipes.export_recipe(info.session_dir, experiment, output)
     text = (
-        f"Wrote {out['recipe']}: {', '.join(out['experiments'])}.\n"
-        f"Predict with it:\n  {out['command']}"
+        f"Wrote {out['recipe']}: {', '.join(out['experiments'])}.\n\n"
+        "Next:\n"
+        f"  Open it   {out['open']}\n"
+        f"  Predict   {out['command']}\n"
+        "            (the API key in TABPFN_TOKEN)"
     )
     return {"session_id": info.session_id, **out, "text": text}
 
