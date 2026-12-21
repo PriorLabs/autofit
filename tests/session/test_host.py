@@ -24,6 +24,7 @@ from session_helpers import (
 
 from autofit import steering
 from autofit.core import models
+from autofit.session import sessions
 from autofit.session.host import PROTOCOL_VERSION
 from autofit.session.sessions import read_meta
 
@@ -2159,3 +2160,38 @@ def test__check_tabpfn_tokens__on_an_endpoint__the_api_never_asked(
     host._check_tabpfn_tokens(host.progress())
 
     assert not asked.wait(0.5)
+
+
+def test__pause_at_endpoint_failures__continued__only_this_rounds_failures_count(
+    harness: HostHarness,
+) -> None:
+    from autofit import settings
+
+    host = harness.host
+    host.state, host.phase = "done", "idle"
+    host.tabpfn = settings.parse("http://gpu:8080").to_dict()
+    _endpoint_records(host.work_dir, *["EndpointError: down"] * 3)
+    host._begin({"type": "continue"}, True)  # the user continues after the pause
+    _endpoint_records(host.work_dir, *["EndpointError: down"] * 4)
+
+    host._pause_at_endpoint_failures(host.progress())
+
+    # Four failures in a row, but one of them in this round.
+    assert not steering.read_control(host.work_dir).get("paused")
+    host.fit_finished.set()  # no fit runs, so closing the host does not wait
+
+
+def test__endpoint__session_json_not_readable__fails_not_the_api(
+    harness: HostHarness,
+) -> None:
+    from autofit import settings
+    from autofit.session.host import Host
+
+    host = harness.host
+    (host.session_dir / sessions.META).write_text("{not json")
+
+    restored = Host(host.session_dir, host.session_id)
+    restored.restore()
+
+    with pytest.raises(settings.SettingsError, match="cannot be read"):
+        restored._endpoint

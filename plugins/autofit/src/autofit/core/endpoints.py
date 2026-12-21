@@ -104,6 +104,9 @@ _SAGEMAKER_MAX_BYTES = 6_000_000
 _BYTES_PER_CELL = 20
 # How long the doctor's check waits.
 _QUICK_TIMEOUT_S = 5.0
+# The most the test prediction of `check` may take, well under the 120 s a
+# session's caller waits for its start (`control.REPLY_TIMEOUT_S`).
+_CHECK_TIMEOUT_S = 75.0
 
 
 class EndpointError(RuntimeError):
@@ -213,16 +216,28 @@ def _endpoint_error(error: Exception, endpoint: settings.Endpoint) -> EndpointEr
             "60 s. Use fewer rows, a larger instance, or async inference "
             "(an S3 location for the endpoint)."
         )
+    b = botocore.exceptions
     if isinstance(
         error,
-        (botocore.exceptions.NoCredentialsError, botocore.exceptions.ProfileNotFound),
+        (
+            b.NoCredentialsError,
+            b.ProfileNotFound,
+            # An AWS sign-in that expired or cannot be read (`aws sso login`).
+            b.SSOError,
+            b.TokenRetrievalError,
+            b.CredentialRetrievalError,
+            b.PartialCredentialsError,
+            b.NoAuthTokenError,
+        ),
     ):
         return EndpointError(f"AWS cannot sign for {where}: {error}", "aws")
     if (aws := _aws_code(error)) is not None:
         detail = error.response.get("Error", {}).get("Message")
         field = "aws" if aws in _AWS_REFUSALS else None
-        if aws == "ValidationException":
-            field = "name"  # such as no endpoint of that name
+        # `describe_endpoint` says ValidationException, `invoke_endpoint`
+        # ValidationError: such as no endpoint of that name.
+        if aws in ("ValidationException", "ValidationError"):
+            field = "name"
         return EndpointError(f"{where} refused the request: {aws}: {detail}", field)
     return EndpointError(f"{where} failed: {error}")
 
@@ -371,6 +386,14 @@ class _EndpointMixin(_RetryMixin):
 
         try:
             return _call_with_retry(held, _retryable)
+        except (KeyError, json.JSONDecodeError) as e:
+            # The client reads the answer's JSON and its `prediction`: an answer
+            # that is neither is the endpoint's, and counts toward the pause.
+            where = endpoint.label.removeprefix("your ")
+            raise EndpointError(
+                f"{where} answered something that is not a prediction "
+                f"({type(e).__name__}: {e})"
+            ) from e
         except Exception as e:
             if isinstance(e, EndpointError) or not _is_endpoint_error(e):
                 raise
@@ -651,6 +674,14 @@ def reachable(endpoint: settings.Endpoint, key: str | None = None) -> Check:
         return Check(False, f"{where} {said} (HTTP {response.status_code})", "key")
     if response.status_code >= 500:
         return Check(False, f"{where} answered HTTP {response.status_code}")
+    if response.status_code in (404, 410):
+        # Nothing there: a wrong path, or a deployment that is gone. An Azure
+        # scoring URL that is there answers a GET with 405.
+        return Check(
+            False,
+            f"{where}: nothing at {target} (HTTP {response.status_code})",
+            "address",
+        )
     try:
         build = response.json()["build"]
         models_served = [str(m) for m in build["models"]]
@@ -691,6 +722,19 @@ def _sagemaker_status(endpoint: settings.Endpoint) -> Check:
     return Check(True, f"{where} is InService")
 
 
+def _check_timeouts(endpoint: settings.Endpoint) -> dict:
+    """The check's own limits, shorter than an experiment's (`_CHECK_TIMEOUT_S`).
+
+    A session's start waits for the check, and its caller waits only
+    `control.REPLY_TIMEOUT_S` for the start: a check that outlasted it could start
+    a session the caller was told had failed. A real-time SageMaker request ends
+    at 60 s anyway.
+    """
+    if endpoint.platform == settings.SAGEMAKER:
+        return {"async_timeout_s": _CHECK_TIMEOUT_S} if endpoint.use_async else {}
+    return {"timeout_s": _CHECK_TIMEOUT_S}
+
+
 def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
     """Whether Autofit can run on `endpoint`: it answers a test prediction.
 
@@ -710,7 +754,7 @@ def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
     _retry_off.on = True
     try:
         with settings.using(endpoint, key):
-            model = models.get_model("tabpfn")
+            model = models.get_model("tabpfn", **_check_timeouts(endpoint))
             model.fit(X, y)
             proba = np.asarray(model.predict_proba(X.head(2)), dtype=float)
     except EndpointError as e:

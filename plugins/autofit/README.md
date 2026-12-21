@@ -196,7 +196,8 @@ one.
 
 Or with variables, which win over the saved setting: `AUTOFIT_TABPFN_URL` (a
 URL, `sagemaker://...`, or `api`), `AUTOFIT_TABPFN_PLATFORM` (`azure`),
-`AUTOFIT_TABPFN_KEY`, `AUTOFIT_AWS_PROFILE` and `AUTOFIT_TABPFN_S3`.
+`AUTOFIT_TABPFN_KEY` (with `AUTOFIT_TABPFN_URL` set, sent to that endpoint
+alone), `AUTOFIT_AWS_PROFILE` and `AUTOFIT_TABPFN_S3`.
 `autofit configure --show` says which TabPFN is in use, and `--tabpfn-api`
 switches back to the API. In Claude Code, you can also ask Claude to set an
 endpoint, or type `/af configure`; `/af configure key [azure|container] [url]`

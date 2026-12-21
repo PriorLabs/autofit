@@ -461,8 +461,12 @@ class Host:
         # The TabPFN the session runs on, settled as it starts and kept for every
         # round (`autofit.settings.pin`): the endpoint's settings, or "api".
         self.tabpfn: dict | str | None = None
-        # Experiments recorded at the last check for endpoint failures.
+        # Experiments recorded at the last check for endpoint failures, and
+        # before this round: an earlier round's failures pause nothing.
         self._endpoint_checked = 0
+        self._endpoint_round_start = 0
+        # A restored session whose session.json cannot be read (`restore`).
+        self._meta_unreadable = False
         self._last_mtimes: tuple = ()
         self.live_path: str | None = None  # the live page, once written
         self._live_key: tuple | None = None  # what the live page last showed
@@ -725,11 +729,21 @@ class Host:
 
         n = progress.n_done
         with self.lock:
-            if n == self._endpoint_checked or self.tabpfn in (None, "api"):
+            if (
+                n == self._endpoint_checked
+                or self.tabpfn in (None, "api")
+                or self.stopping
+                or self.state != "fitting"
+                or self.phase not in ("setup", "agent")
+            ):
                 return
             self._endpoint_checked = n
+            round_start = self._endpoint_round_start
+        budget = progress.max_iterations or int(self.config.get("max_iterations") or 20)
+        if n >= budget:
+            return  # no experiment comes next
         failed = 0
-        for record in reversed(progress.experiments):
+        for record in reversed(progress.experiments[round_start:]):
             error = (record.error or "") if record.status == "error" else ""
             if not error.startswith(f"{EndpointError.__name__}: "):
                 break
@@ -1069,6 +1083,8 @@ class Host:
         """Rebuild the session from its directory (a host started with --resume)."""
         d = self.session_dir
         meta = sessions.read_meta(d)
+        # Where it ran is not known: refused (`_endpoint`), never the API.
+        self._meta_unreadable = sessions.meta_unreadable(d)
         self.session_id = str(meta.get("session_id") or self.session_id)
         self.created = float(meta.get("created") or self.created)
         self.source = meta.get("data") or {}
@@ -1297,9 +1313,10 @@ class Host:
         )
         if raw["type"] == "continue":
             self.round += 1
-        # Only what this round records counts for the token check.
+        # Only what this round records counts for the token and endpoint checks.
         continued = raw["type"] == "continue"
         self._tokens_checked = self.progress().n_done if continued else 0
+        self._endpoint_checked = self._endpoint_round_start = self._tokens_checked
         self.set_state("fitting")
 
     def _run(self, fn: Handler, raw: dict, fit: bool) -> None:
@@ -1551,8 +1568,14 @@ class Host:
         """The endpoint the session runs on; None for the TabPFN API.
 
         Raises:
-            SettingsError: If the session's record of it is not valid.
+            SettingsError: If the session's record of it is not valid, or its
+                `session.json` cannot be read.
         """
+        if self._meta_unreadable:
+            raise settings.SettingsError(
+                f"{self.session_dir / sessions.META} cannot be read, so where the "
+                "session's TabPFN runs is not known"
+            )
         if self.tabpfn is None and not self.source:
             return None  # no fit yet: nothing runs
         return settings.session_endpoint({"tabpfn": self.tabpfn})

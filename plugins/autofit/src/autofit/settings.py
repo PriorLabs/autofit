@@ -29,12 +29,14 @@ only ever sent to the origin it was saved for.
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import functools
 import json
 import os
-import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import urlsplit
 
 CONFIG_FILE = "~/.autofit/config.json"
@@ -60,6 +62,9 @@ HOW_TO_CONFIGURE = (
     "`autofit configure` (or the AUTOFIT_TABPFN_URL variable; in Claude Code, "
     "/af configure)"
 )
+
+
+T = TypeVar("T")
 
 
 class SettingsError(ValueError):
@@ -193,11 +198,13 @@ class Choice:
     source: str
 
 
-# A choice for this process alone, over every other, and the key to send it
-# (`using`).
-_override: Choice | None = None
-_override_key: str | None = None
-_override_lock = threading.Lock()
+# A choice over every other, and the key to send it, for the code inside a
+# `using` block alone: its thread, and the worker threads it starts with a copy
+# of its context (`run_in_context`). Other threads of the process (other tool
+# calls of the MCP server) keep the setting.
+_override: contextvars.ContextVar[tuple[Choice, str | None] | None] = (
+    contextvars.ContextVar("tabpfn_override", default=None)
+)
 
 
 def choice() -> Choice:
@@ -206,8 +213,8 @@ def choice() -> Choice:
     Raises:
         SettingsError: If the choice set cannot be read or is not valid.
     """
-    if _override is not None:
-        return _override
+    if (override := _override.get()) is not None:
+        return override[0]
     pinned = os.environ.get(PIN_VARIABLE, "").strip()
     if pinned:
         return Choice(_from_json(pinned, PIN_VARIABLE), "session")
@@ -266,9 +273,10 @@ def describe(c: Choice) -> str:
 def save(endpoint: Endpoint | None) -> Path:
     """Keep `endpoint`, or the TabPFN API for None; the settings file.
 
-    The saved keys stay, for an endpoint chosen again later.
+    The saved keys stay, for an endpoint chosen again later. A settings file
+    that cannot be read is replaced: saving is how the user repairs it.
     """
-    settings = _read()
+    settings = _read_or_new(config_file())
     if endpoint is None:
         settings.pop("tabpfn", None)
     else:
@@ -284,18 +292,36 @@ def origin(url: str) -> str:
 
 
 def tabpfn_key(url: str) -> str | None:
-    """The key to send to `url`: `AUTOFIT_TABPFN_KEY`, else its origin's saved one."""
-    if _override is not None and _override_key is not None:
-        return _override_key or None  # "": none, not the saved one
+    """The key to send to `url`, and to no other origin.
+
+    The key a `using` block checks, for its endpoint's origin; else
+    `AUTOFIT_TABPFN_KEY`, for the origin of `AUTOFIT_TABPFN_URL` (any origin
+    when that is not set); else the key saved for `url`'s origin.
+    """
+    if (override := _override.get()) is not None and override[1] is not None:
+        endpoint = override[0].endpoint
+        if (
+            endpoint is not None
+            and endpoint.url
+            and origin(endpoint.url) == origin(url)
+        ):
+            return override[1] or None  # "": none, not the saved one
     variable = os.environ.get(KEY_VARIABLE, "").strip()
     if variable:
-        return variable
+        named = os.environ.get(URL_VARIABLE, "").strip()
+        if not named.startswith(("http://", "https://")) or origin(named) == origin(
+            url
+        ):
+            return variable
     return _read(key_file()).get(origin(url))
 
 
 def save_key(url: str, key: str | None) -> Path:
-    """Keep `key` for `url`'s origin alone, or forget it for None or ""."""
-    keys = _read(key_file())
+    """Keep `key` for `url`'s origin alone, or forget it for None or "".
+
+    A keys file that cannot be read is replaced, as `save` does.
+    """
+    keys = _read_or_new(key_file())
     if key and key.strip():
         keys[origin(url)] = key.strip()
     else:
@@ -313,16 +339,20 @@ def using(endpoint: Endpoint | None, key: str | None = None) -> Iterator[None]:
     """Run this process on `endpoint` (None: the API) for the `with` block.
 
     For one session's predictions in a process that serves many, such as the
-    MCP server, and for a check of a key not saved yet (`key`). One block at a
-    time.
+    MCP server, and for a check of a key not saved yet (`key`, sent to
+    `endpoint`'s origin alone). Only this thread, and the workers it starts with
+    `run_in_context`, see it.
     """
-    global _override, _override_key
-    with _override_lock:
-        _override, _override_key = Choice(endpoint, "session"), key
-        try:
-            yield
-        finally:
-            _override, _override_key = None, None
+    token = _override.set((Choice(endpoint, "session"), key))
+    try:
+        yield
+    finally:
+        _override.reset(token)
+
+
+def run_in_context(fn: Callable[..., T]) -> Callable[..., T]:
+    """`fn`, to run in a worker thread with the caller's `using` (its context)."""
+    return functools.partial(contextvars.copy_context().run, fn)
 
 
 def session_endpoint(meta: dict) -> Endpoint | None:
@@ -375,6 +405,14 @@ def _read(path: Path | None = None) -> dict:
     if not isinstance(data, dict):
         raise SettingsError(f"{path} is not a JSON object")
     return data
+
+
+def _read_or_new(path: Path) -> dict:
+    """`_read(path)`, or {} for a file that cannot be read, which a write replaces."""
+    try:
+        return _read(path)
+    except SettingsError:
+        return {}
 
 
 def _write_private(path: Path, data: dict) -> Path:

@@ -36,7 +36,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
 
-from autofit import diffs, hooks
+from autofit import diffs, hooks, settings
 from autofit.core import pickling, server_cv
 from autofit.core.data import load_data
 from autofit.core.ensemble import greedy_ensemble
@@ -989,10 +989,15 @@ def predict_workers(n_cells: int, n_members: int) -> int:
     the TabPFN API, so up to 50M cells it runs at least 4 members together (a
     200,000-row, 200-column file: 27 minutes one by one, 7.5 four at a time).
     Each member holds about three copies of the table while it predicts, so the
-    floor falls with size: 2 up to 100M cells, 1 above.
+    floor falls with size: 2 up to 100M cells, 1 above. On the user's endpoint,
+    no more than the requests it takes at once, as for `fit_workers`.
     """
+    from autofit.core.endpoints import concurrency
+
     floor = 4 if n_cells <= 50_000_000 else 2 if n_cells <= 100_000_000 else 1
-    return max(1, min(n_members, max(fit_workers(n_cells), floor)))
+    workers = max(fit_workers(n_cells), floor)
+    workers = min(workers, concurrency() or workers)
+    return max(1, min(n_members, workers))
 
 
 def _server_job_timeout(timeout: float, n_folds: int) -> float:
@@ -1043,8 +1048,9 @@ def _run_folds_in_parallel(
         with cancel_scope(ended):
             return run_fold(train_idx, val_idx)
 
+    # In the caller's context: its TabPFN (`settings.using`).
     futures = {
-        executor.submit(run, train_idx, val_idx): i
+        executor.submit(settings.run_in_context(run), train_idx, val_idx): i
         for i, (_, _, _, train_idx, val_idx) in enumerate(folds)
     }
     outputs: list[np.ndarray | None] = [None] * len(folds)

@@ -116,7 +116,12 @@ def _handler(server: FakeServer) -> type[BaseHTTPRequestHandler]:
             if self._refused():
                 return
             if self.path != "/health":
-                self._send(404, {"message": "not found"})
+                # A health at another path is not there; the scoring path is,
+                # for POST only (as Azure answers a GET on it).
+                if self.path.endswith("/health"):
+                    self._send(404, {"message": "not found"})
+                else:
+                    self._send(405, {"message": "method not allowed"})
                 return
             self._send(
                 server.health_status,

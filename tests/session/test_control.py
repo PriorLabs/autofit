@@ -2766,3 +2766,44 @@ def test__quote_tokens__the_same_folds_and_columns_the_session_quotes_at_start(
     key = "one_fold" if config.get("single_fold") else "all_folds"
     assert out["tabpfn"][key]["tokens_per_experiment"] == 10 * sum(session)
     assert set(session) <= set(quoted)
+
+
+def test__use__session_json_not_readable__fails_not_the_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    from autofit import settings
+
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    session = tmp_path / "s1"
+    session.mkdir()
+    (session / sessions.META).write_text("{not json")
+    info = types.SimpleNamespace(session_dir=str(session))
+    ran = []
+
+    with pytest.raises(settings.SettingsError, match="cannot be read"):
+        control._use(info, "predict", "x.csv", lambda: ran.append(1) or {}, keep=())
+
+    assert ran == []
+
+
+@pytest.mark.parametrize("plugin", [True, False])
+def test__check_tabpfn_endpoint__key_refused__how_to_give_it_where_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: bool
+) -> None:
+    from autofit import settings
+    from autofit.core import endpoints
+
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    settings.save(settings.parse("http://gpu:8080"))
+    monkeypatch.setattr(
+        endpoints, "reachable", lambda _: endpoints.Check(False, "refused", "key")
+    )
+    rows = []
+
+    control._check_tabpfn_endpoint(lambda *row: rows.append(row), plugin)
+
+    [(_, ok, _, fix)] = rows
+    assert not ok and "autofit configure" in fix
+    assert ("/af configure key" in fix) is plugin

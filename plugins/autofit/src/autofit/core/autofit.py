@@ -18,7 +18,7 @@ import pandas as pd
 from sklearn.base import BaseEstimator, clone
 from sklearn.pipeline import Pipeline
 
-from autofit import hooks
+from autofit import hooks, settings
 from autofit.core import pickling
 from autofit.core.agent import (
     DEFAULT_EFFORT,
@@ -498,8 +498,14 @@ class Autofit(BaseEstimator):
             preds: list = [None] * len(members)
             workers = predict_workers(X.size, len(members))
             with ThreadPoolExecutor(max_workers=workers) as executor:
+                # In the caller's context: its TabPFN (`settings.using`).
                 futures = {
-                    executor.submit(self._pipeline_predict, pipeline, X, method): i
+                    executor.submit(
+                        settings.run_in_context(self._pipeline_predict),
+                        pipeline,
+                        X,
+                        method,
+                    ): i
                     for i, pipeline in enumerate(members)
                 }
                 for done, future in enumerate(as_completed(futures), start=1):
@@ -911,7 +917,10 @@ class Autofit(BaseEstimator):
         # the table's size allows: each waits on the API.
         keys = [best_exp_key, *members]
         with ThreadPoolExecutor(max_workers=fit_workers(X_for_model.size)) as executor:
-            fitted = dict(zip(keys, executor.map(_retrain_one, keys)))
+            jobs = [
+                executor.submit(settings.run_in_context(_retrain_one), k) for k in keys
+            ]
+            fitted = dict(zip(keys, (job.result() for job in jobs)))
         self.best_pipeline_ = fitted[best_exp_key]
         self.fitted_pipelines_ = fitted
         # The best experiment can sit outside the selected ensemble.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -172,6 +173,32 @@ def test_using__overrides_for_the_block_alone() -> None:
     assert settings.endpoint() is None
 
 
+def test_using__this_thread_and_its_workers_alone() -> None:
+    """Another thread of the process (another MCP tool call) keeps the setting."""
+    endpoint = settings.parse("http://gpu:8080")
+    seen: dict[str, object] = {}
+
+    def other() -> None:
+        seen["other"] = settings.endpoint()
+
+    with settings.using(endpoint):
+        with ThreadPoolExecutor(2) as pool:
+            pool.submit(other).result()
+            seen["worker"] = pool.submit(
+                settings.run_in_context(settings.endpoint)
+            ).result()
+
+    assert seen == {"other": None, "worker": endpoint}
+
+
+def test_using__its_key_for_its_origin_alone() -> None:
+    settings.save_key("https://b.example/score", "KB")
+
+    with settings.using(settings.parse("http://gpu:8080"), key="K"):
+        assert settings.tabpfn_key("http://gpu:8080/predict") == "K"
+        assert settings.tabpfn_key("https://b.example/score") == "KB"
+
+
 def test_session_endpoint__api_or_none__the_api() -> None:
     endpoint = settings.parse("http://gpu:8080")
 
@@ -207,6 +234,32 @@ def test_key__the_variable_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOFIT_TABPFN_KEY", "KV")
 
     assert settings.tabpfn_key("https://b.example") == "KV"
+
+
+def test_key__the_variable_with_its_url__for_that_origin_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings.save_key("https://a.example/score", "KA")
+    monkeypatch.setenv("AUTOFIT_TABPFN_URL", "https://b.example/score")
+    monkeypatch.setenv("AUTOFIT_TABPFN_KEY", "KB")
+
+    assert settings.tabpfn_key("https://b.example/score") == "KB"
+    # A session pinned to a.example keeps its own key, never b's.
+    assert settings.tabpfn_key("https://a.example/score") == "KA"
+    assert settings.tabpfn_key("https://c.example/score") is None
+
+
+@pytest.mark.parametrize("text", ["{not json", "[1, 2]"])
+def test_save__a_file_not_readable__replaced(config: Path, text: str) -> None:
+    config.write_text(text)
+    settings.key_file().write_text(text)
+    endpoint = settings.parse("https://a.example/score", "azure")
+
+    settings.save(endpoint)
+    settings.save_key(str(endpoint.url), "KA")
+
+    assert settings.endpoint() == endpoint
+    assert settings.tabpfn_key(str(endpoint.url)) == "KA"
 
 
 def test_key__an_empty_one_forgets_it() -> None:

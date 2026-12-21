@@ -88,6 +88,20 @@ def read_meta(session_dir: str | Path) -> dict:
         return {}
 
 
+def meta_unreadable(session_dir: str | Path) -> bool:
+    """Whether `session.json` is there but cannot be read as a JSON object.
+
+    `read_meta` gives {} for it as for a missing one; where the session runs
+    must not be taken from that (`autofit.settings.session_endpoint`).
+    """
+    try:
+        return not isinstance(json.loads((Path(session_dir) / META).read_text()), dict)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 def write_meta(session_dir: str | Path, meta: dict) -> None:
     """Replace `session.json` atomically."""
     write_json(Path(session_dir) / META, meta)
