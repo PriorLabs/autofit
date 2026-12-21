@@ -576,6 +576,7 @@ const VERBS: Record<string, { takes: Takes; usage: string }> = {
   steer: { takes: 'text', usage: '/af steer <what the agent should know>' },
   log: { takes: 'nothing', usage: '/af log' },
   diff: { takes: 'experiment', usage: '/af diff <experiment number or name>' },
+  export: { takes: 'maybe text', usage: '/af export [experiment number or name]' },
   doctor: { takes: 'nothing', usage: '/af doctor' },
   login: { takes: 'maybe --force', usage: '/af login [--force] (--force signs in again while the sign-in is valid)' },
   configure: { takes: 'maybe text', usage: KEY_USAGE },
@@ -599,7 +600,7 @@ const HINT =
   'Usage: /af (the sidebar; the session printed where it does not dock), or ' +
   '/af pause | resume | stop | approval on [rule] | approval off | approve | skip [why] | ' +
   'edit <what to change> | budget <n> | continue [n] | base <exp> | ' +
-  'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | ' +
+  'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | export [exp] | ' +
   'status | results | recap | log | sessions | watch <session> | detach | name <text> | archive <session> | ' +
   'copy live|report|model|folder | feedback [what went wrong] | doctor | login [--force] | configure [key [azure|container] [url]]'
 
@@ -2535,6 +2536,11 @@ export function register(on: On, _options: PluginOptions = {}) {
     }
     if (verb === 'name' && !status) {
       return { text: 'No session followed here: /af watch <id> first.' }
+    }
+    if (verb === 'export') {
+      // The final model, or the experiment named: the recipe lands in this folder.
+      const run = await host.autofit(['export', ...(rest ? ['--experiment', rest] : []), ...sessionArgs()])
+      return { text: cliText(verb, run) }
     }
     if (READ_VERBS.has(verb)) {
       const run = await host.autofit([verb, ...(rest ? [rest] : []), ...sessionArgs()])

@@ -310,6 +310,22 @@ def test__predict_and_score__experiments__passed_on(
     assert seen["experiment"] == "7" and seen["experiments"] == ["7", "9"]
 
 
+def test__export_recipe__experiment_and_path__passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        control, "export", lambda *a, **kw: seen.update(kw, ref=a) or {}
+    )
+
+    mcp_server.export_recipe("abc123", "/work/recipe.py", experiment="7")
+
+    assert seen["ref"] == ("abc123",)
+    assert (seen["experiment"], seen["output"]) == ("7", "/work/recipe.py")
+
+
 @pytest.mark.parametrize(("threshold", "background"), [(1, True), (10**9, False)])
 def test__predict__large_file__run_in_the_background(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threshold: int, background: bool

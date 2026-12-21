@@ -426,6 +426,9 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
     if (verb === 'sessions') {
       return ok(options.list?.() ?? [])
     }
+    if (verb === 'export') {
+      return { exitCode: 0, stdout: `Wrote recipe.py: ${argv.includes('--experiment') ? argv[argv.indexOf('--experiment') + 1] : 'final model'}\n`, stderr: '' }
+    }
     if (verb === 'diff') {
       const changes = { against: '001_baseline', diff: '@@ -3,1 +3,2 @@\n+    ("ratio", TenureRatio()),\n     ("model", m),', more: false }
       return argv.includes('--json')
@@ -1351,6 +1354,20 @@ describe('/af', () => {
     expect(w.runs).toContainEqual(['autofit', 'diff', '3', '-s', 'a1b2c3'])
     expect(diff.text).toBe('3 against 001_baseline:\n```diff\n+ ratio\n```')
     expect(recap.text).toBe('recap of a1b2c3')
+  })
+
+  test('/af export writes the recipe of the final model, or of the named experiment', async ($, on) => {
+    const w = world(on, () => FITTING)
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    const final = await $.command.run(typed('export'))
+    const one = await $.command.run(typed('export 6'))
+
+    expect(w.runs).toContainEqual(['autofit', 'export', '-s', 'a1b2c3'])
+    expect(w.runs).toContainEqual(['autofit', 'export', '--experiment', '6', '-s', 'a1b2c3'])
+    expect(final.text).toBe('Wrote recipe.py: final model')
+    expect(one.text).toBe('Wrote recipe.py: 6')
   })
 
   test('/af log prints the agent log as the CLI writes it', async ($, on) => {

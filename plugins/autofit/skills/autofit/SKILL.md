@@ -1323,6 +1323,17 @@ numbers from it as they are.
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new
   rows have keys the fit's tables may not cover.
+- To use the model outside Autofit (another machine, a scheduled job, their own
+  code): `export_recipe`. It writes one marimo notebook with the experiments'
+  feature code, their weights and the code that fits and predicts; it is a
+  script too. Ask which model they want: the final model (the default), or one
+  experiment by number or name, such as the best single one. Write it into
+  their folder. Then give them `command` from the result, and say what the file
+  needs: the training CSV, the new rows, and the API key in `TABPFN_TOKEN`. Say
+  that it fits through the TabPFN API on every run, which uses TabPFN tokens,
+  and that the agent wrote the feature code in it, so they should read it
+  before they run it elsewhere. It is refused for a session with lookup tables,
+  a fixed test set or a post-processing step: say so, and point to `predict`.
 
 ## Command line
 
@@ -1345,6 +1356,7 @@ numbers from it as they are.
 | `continue_session` | `autofit continue -s ID -n 5 --note "..."` |
 | `session_results` | `autofit results -s ID` |
 | `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
+| `export_recipe` | `autofit export -s ID [--experiment 7] [-o recipe.py]` |
 | `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
 | `configure_tabpfn` | `autofit configure [--show \| --tabpfn-api \| --tabpfn-url URL [--platform azure] [--tabpfn-key-stdin] [--aws-profile NAME] [--sagemaker-s3 S3_URI] [--check-only]]` |

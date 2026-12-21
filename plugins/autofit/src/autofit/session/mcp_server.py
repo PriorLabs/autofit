@@ -744,6 +744,33 @@ def predict(
 
 
 @_tool
+def export_recipe(
+    session_id: Session,
+    output_path: Annotated[
+        str,
+        Field(
+            description="Absolute path of the file to write, in the user's folder; "
+            "name it autofit_recipe_<session id>.py."
+        ),
+    ],
+    experiment: Experiment | None = None,
+) -> dict:
+    """Write a finished session's model as a recipe: one marimo notebook.
+
+    The notebook holds the experiments' feature code, their weights and the code
+    that fits them on a training CSV and predicts new rows. It runs as a script
+    (`command` in the result) and needs nothing from the session. Without
+    `experiment` it is the final model; with it, that experiment alone.
+
+    A session with lookup tables, a fixed test set or a post-processing step is
+    refused.
+    """
+    return control.export(
+        session_id, experiment=experiment, output=output_path, session_root=_root
+    )
+
+
+@_tool
 def score_session(
     session_id: Session,
     test_path: Annotated[
