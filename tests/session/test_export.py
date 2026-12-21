@@ -263,7 +263,7 @@ def test__export__twice__same_bytes(churn: Path, tmp_path: Path) -> None:
 
     assert Path(first["recipe"]).read_bytes() == Path(second["recipe"]).read_bytes()
     assert (
-        f"Open it   {first['open']}\n  Predict   {first['command']}\n" in first["text"]
+        f"Open it   {first['open']}\n  Run it    {first['command']}\n" in first["text"]
     )
 
 
