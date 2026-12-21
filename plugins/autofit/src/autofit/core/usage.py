@@ -13,10 +13,12 @@ refusal (`UsageLimitReached`) still ends the run with the best model so far.
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Callable, TypeVar
 
+from autofit.core import models
 from autofit.core.models import MODEL_PATH, N_ESTIMATORS, _authorize_newest
 from autofit.core.server_cv import _within
 
@@ -44,10 +46,23 @@ class TokensLeft:
 
 
 def _ask(call: Callable[[], Any]) -> Any:
-    """`call()` with the newest token, or None on any error or after `_TIMEOUT_S`."""
+    """`call()` with the newest token, or None on any error or after `_TIMEOUT_S`.
+
+    A 401 is retried once on a token that took the refused one's place, as a fit
+    is (`models._reauthorize`): a refused `TABPFN_TOKEN` gives way to the sign-in.
+    The retry has what is left of `_TIMEOUT_S`, which bounds the question whole.
+    """
     try:
         _authorize_newest()
-        return _within(_TIMEOUT_S, call)
+        used = models._token_in_use
+        start = time.monotonic()
+        try:
+            return _within(_TIMEOUT_S, call)
+        except RuntimeError as e:
+            if "[HTTP 401]" not in str(e) or not models._reauthorize(used):
+                raise
+        left = _TIMEOUT_S - (time.monotonic() - start)
+        return _within(left, call) if left > 0 else None
     except Exception:  # no verdict: the run goes on as without a limit
         return None
 

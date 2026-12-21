@@ -35,6 +35,7 @@ from autofit.prerequisites import (
     TOKEN_NOT_VALID,
     tabpfn_token,
     token_well_formed,
+    variable_refused,
 )
 
 logger = logging.getLogger(__name__)
@@ -221,12 +222,15 @@ def _reauthorize(refused: str | None) -> bool:
     A token from `autofit login` expires or is signed out while a session runs;
     the user then signs in again, and the running processes take the new token.
     Another thread may have taken it first: then this call retries on it too.
+    A refused `TABPFN_TOKEN` gives way to the saved sign-in (`variable_refused`).
     False when the saved token is that same one, missing or malformed: the 401
     stands.
     """
     with _auth_lock:
         if _token_in_use != refused:
             return True
+        if refused:
+            variable_refused(refused)
         token = tabpfn_token()
         if not token or token == refused or not token_well_formed(token):
             return False
