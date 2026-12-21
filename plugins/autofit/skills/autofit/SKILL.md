@@ -1348,6 +1348,18 @@ numbers from it as they are.
   before they run it elsewhere. The export is refused for a session with lookup
   tables, a fixed test set or a post-processing step: say so, and point to
   `predict`.
+- When they ask how to predict by themselves, answer by place, in a few lines,
+  and do not call one way the recommended one:
+  - On this machine: `autofit predict -s ID new.csv`. It uses the fitted model,
+    so it needs no key and no new fit, and writes `new.predictions.csv`.
+  - Anywhere else: the recipe's `command`. It fits through the TabPFN API on
+    each run, needs the training CSV and `TABPFN_TOKEN`, and writes
+    `new.<recipe>.predictions.csv`, so the two never overwrite each other.
+
+  Say that both give the same predictions. Do not say that the recipe needs no
+  Autofit: `uv` installs the `autofit` package for it; it needs no session and
+  no plugin. When they hand you a file to predict, predict it and explain
+  neither way.
 
 ## Command line
 
