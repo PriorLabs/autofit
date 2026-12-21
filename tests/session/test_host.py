@@ -24,6 +24,7 @@ from session_helpers import (
 
 from autofit import steering
 from autofit.core import models
+from autofit.session import sessions
 from autofit.session.host import PROTOCOL_VERSION
 from autofit.session.sessions import read_meta
 
@@ -2159,3 +2160,41 @@ def test__check_tabpfn_tokens__on_an_endpoint__the_api_never_asked(
     host._check_tabpfn_tokens(host.progress())
 
     assert not asked.wait(0.5)
+
+
+def test__pause_at_endpoint_failures__continued__only_this_rounds_failures_count(
+    harness: HostHarness,
+) -> None:
+    from autofit import settings
+
+    host = harness.host
+    host.state, host.phase = "done", "idle"
+    host.tabpfn = settings.parse("http://gpu:8080").to_dict()
+    _endpoint_records(host.work_dir, *["EndpointError: down"] * 3)
+    host._begin({"type": "continue"}, True)  # the user continues after the pause
+    _endpoint_records(host.work_dir, *["EndpointError: down"] * 4)
+
+    host._pause_at_endpoint_failures(host.progress())
+
+    # Four failures in a row, but one of them in this round.
+    assert not steering.read_control(host.work_dir).get("paused")
+    host.fit_finished.set()  # no fit runs, so closing the host does not wait
+
+
+@pytest.mark.parametrize("text", ["{not json", "[1, 2]"])
+def test__main__resume_session_json_not_readable__refused_and_left_as_it_is(
+    tmp_path: Path, text: str
+) -> None:
+    from autofit.session import host
+
+    session = tmp_path / "s1"
+    session.mkdir()
+    (session / "train.pkl").write_bytes(b"")  # a session that has run
+    (session / sessions.META).write_text(text)
+
+    code = host.main(["--session-dir", str(session), "--resume"])
+
+    # Not rebuilt from nothing and saved as a session that never ran (which the
+    # next resume would run on the TabPFN API).
+    assert code == 1
+    assert (session / sessions.META).read_text() == text

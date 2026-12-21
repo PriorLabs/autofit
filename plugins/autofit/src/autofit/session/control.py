@@ -290,6 +290,9 @@ def _command(
             if current.running and current.socket:
                 link = _connect(current)
             else:
+                # A host refuses a session.json it cannot read (`Host.restore`):
+                # said here, not retried.
+                sessions.read_meta_strict(current.session_dir)
                 link = _spawn(Path(current.session_dir), resume=True)
         except _Retry as e:
             last = e
@@ -1937,7 +1940,7 @@ def _use(
     from autofit import settings
 
     d = info.session_dir
-    session_tabpfn = settings.session_endpoint(sessions.read_meta(d))
+    session_tabpfn = settings.session_endpoint(sessions.read_meta_strict(d))
     given = run
 
     def run() -> dict:
@@ -2050,7 +2053,7 @@ def check_setup(
         pool.shutdown(wait=False)
 
     plugin = os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
-    on_endpoint = _check_tabpfn_endpoint(check)
+    on_endpoint = _check_tabpfn_endpoint(check, plugin)
     accepted: bool | None = None
     if not on_endpoint:
         token, source = token_source()
@@ -2154,7 +2157,7 @@ def check_setup(
     return out
 
 
-def _check_tabpfn_endpoint(check: Callable[..., None]) -> bool:
+def _check_tabpfn_endpoint(check: Callable[..., None], plugin: bool = False) -> bool:
     """`check_setup`'s `tabpfn_endpoint` row; whether it replaces the token's.
 
     Only whether the endpoint answers (`endpoints.reachable`): no prediction,
@@ -2181,8 +2184,13 @@ def _check_tabpfn_endpoint(check: Callable[..., None]) -> bool:
     lead = f"TabPFN: {settings.describe(c)}"
     fix = {
         "key": f"Give the endpoint's key with `autofit configure` or "
-        f"{settings.KEY_VARIABLE} (in Claude Code: /af configure key "
-        f"{c.endpoint.platform} {c.endpoint.url}).",
+        f"{settings.KEY_VARIABLE}"
+        + (
+            f" (in Claude Code: /af configure key {c.endpoint.platform} "
+            f"{c.endpoint.url})."
+            if plugin
+            else "."
+        ),
         "aws": "Sign in to AWS (`aws sso login`, AWS_PROFILE) with access to the "
         "endpoint, or set its profile with `autofit configure`.",
     }.get(

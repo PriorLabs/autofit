@@ -104,6 +104,12 @@ _SAGEMAKER_MAX_BYTES = 6_000_000
 _BYTES_PER_CELL = 20
 # How long the doctor's check waits.
 _QUICK_TIMEOUT_S = 5.0
+# The most the test prediction of `check` may take, well under the 120 s a
+# session's caller waits for its start (`control.REPLY_TIMEOUT_S`).
+_CHECK_TIMEOUT_S = 75.0
+# The most the whole check may take: a test prediction later than this fails,
+# since a session's caller may have given up on its start by then.
+_CHECK_DEADLINE_S = 90.0
 
 
 class EndpointError(RuntimeError):
@@ -213,16 +219,28 @@ def _endpoint_error(error: Exception, endpoint: settings.Endpoint) -> EndpointEr
             "60 s. Use fewer rows, a larger instance, or async inference "
             "(an S3 location for the endpoint)."
         )
+    b = botocore.exceptions
     if isinstance(
         error,
-        (botocore.exceptions.NoCredentialsError, botocore.exceptions.ProfileNotFound),
+        (
+            b.NoCredentialsError,
+            b.ProfileNotFound,
+            # An AWS sign-in that expired or cannot be read (`aws sso login`).
+            b.SSOError,
+            b.TokenRetrievalError,
+            b.CredentialRetrievalError,
+            b.PartialCredentialsError,
+            b.NoAuthTokenError,
+        ),
     ):
         return EndpointError(f"AWS cannot sign for {where}: {error}", "aws")
     if (aws := _aws_code(error)) is not None:
         detail = error.response.get("Error", {}).get("Message")
         field = "aws" if aws in _AWS_REFUSALS else None
-        if aws == "ValidationException":
-            field = "name"  # such as no endpoint of that name
+        # `describe_endpoint` says ValidationException, `invoke_endpoint`
+        # ValidationError: such as no endpoint of that name.
+        if aws in ("ValidationException", "ValidationError"):
+            field = "name"
         return EndpointError(f"{where} refused the request: {aws}: {detail}", field)
     return EndpointError(f"{where} failed: {error}")
 
@@ -375,6 +393,33 @@ class _EndpointMixin(_RetryMixin):
             if isinstance(e, EndpointError) or not _is_endpoint_error(e):
                 raise
             raise _endpoint_error(e, endpoint) from e
+
+    def _invoke(self, X_test: ArrayLike, *args, **kwargs) -> dict:
+        """The client's prediction request, its answer checked to be one.
+
+        An answer that is not a JSON object with a `prediction` is the
+        endpoint's fault, and counts toward the pause.
+        """
+        try:
+            answer = super()._invoke(X_test, *args, **kwargs)
+        except json.JSONDecodeError as e:
+            raise self._no_prediction(f"not JSON: {e}") from e
+        except AttributeError as e:
+            # The client reads the answer's `model_id` with `.get`.
+            if e.name != "get" or isinstance(e.obj, dict):
+                raise
+            raise self._no_prediction(f"a JSON {type(e.obj).__name__}") from e
+        if not isinstance(answer, dict):
+            raise self._no_prediction(f"a JSON {type(answer).__name__}")
+        if answer.get("prediction") is None:
+            raise self._no_prediction("no `prediction` in it")
+        return answer
+
+    def _no_prediction(self, why: str) -> EndpointError:
+        where = self._endpoint().label.removeprefix("your ")
+        return EndpointError(
+            f"{where} answered something that is not a prediction ({why})"
+        )
 
     def _build_tabpfn_config(self) -> dict:
         """The client's config, with the categorical columns and `presets`."""
@@ -651,6 +696,16 @@ def reachable(endpoint: settings.Endpoint, key: str | None = None) -> Check:
         return Check(False, f"{where} {said} (HTTP {response.status_code})", "key")
     if response.status_code >= 500:
         return Check(False, f"{where} answered HTTP {response.status_code}")
+    if response.status_code in (404, 410) and endpoint.platform == settings.AZURE:
+        # Nothing at the URL the user gave: a wrong path, or a deployment that
+        # is gone. An Azure scoring URL that is there answers a GET with 405. A
+        # container's `/health` is a path Autofit derives, which a gateway may
+        # not pass on: its test prediction says.
+        return Check(
+            False,
+            f"{where}: nothing at {target} (HTTP {response.status_code})",
+            "address",
+        )
     try:
         build = response.json()["build"]
         models_served = [str(m) for m in build["models"]]
@@ -691,6 +746,19 @@ def _sagemaker_status(endpoint: settings.Endpoint) -> Check:
     return Check(True, f"{where} is InService")
 
 
+def _check_timeouts(endpoint: settings.Endpoint) -> dict:
+    """The check's own limits, shorter than an experiment's (`_CHECK_TIMEOUT_S`).
+
+    A session's start waits for the check, and its caller waits only
+    `control.REPLY_TIMEOUT_S` for the start: a check that outlasted it could start
+    a session the caller was told had failed. A real-time SageMaker request ends
+    at 60 s anyway.
+    """
+    if endpoint.platform == settings.SAGEMAKER:
+        return {"async_timeout_s": _CHECK_TIMEOUT_S} if endpoint.use_async else {}
+    return {"timeout_s": _CHECK_TIMEOUT_S}
+
+
 def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
     """Whether Autofit can run on `endpoint`: it answers a test prediction.
 
@@ -698,6 +766,7 @@ def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
     estimator every experiment uses, with `key` in place of the saved one. For
     setup and a session's start; the doctor only asks `reachable`.
     """
+    began = time.monotonic()
     quick = reachable(endpoint, key)
     if not quick.ok:
         return quick
@@ -710,7 +779,7 @@ def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
     _retry_off.on = True
     try:
         with settings.using(endpoint, key):
-            model = models.get_model("tabpfn")
+            model = models.get_model("tabpfn", **_check_timeouts(endpoint))
             model.fit(X, y)
             proba = np.asarray(model.predict_proba(X.head(2)), dtype=float)
     except EndpointError as e:
@@ -731,6 +800,14 @@ def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
             f"{proba.shape} for 2 rows of 2 classes",
         )
     seconds = time.monotonic() - started
+    if (took := time.monotonic() - began) > _CHECK_DEADLINE_S:
+        # Each request has its own limits; together they can still outlast the
+        # caller (a slow S3 upload, a slow connect and a slow answer).
+        return Check(
+            False,
+            f"{where} answered a test prediction, but the check took {took:.0f} s: "
+            f"more than the {_CHECK_DEADLINE_S:.0f} s a session's start waits",
+        )
     return Check(
         True,
         f"{MODEL_NAME} on {where} answered a test prediction in {seconds:.1f} s",

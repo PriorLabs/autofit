@@ -1042,7 +1042,7 @@ approves and `/af 2` skips the waiting experiment; `/af stop`, `/af budget <n>`,
 layout; `/af login` signs in to TabPFN; `/af configure` says which TabPFN is in
 use, and `/af configure key [azure|container] [url]` takes an endpoint's key in
 a field of its own (for a new endpoint, the `key_command` `configure_tabpfn`
-gives).
+gives; where it gives none, pass on its `key_how`).
 `/autofit` is the long form of `/af`.
 
 ## 4. An experiment waits for a decision (approval on)

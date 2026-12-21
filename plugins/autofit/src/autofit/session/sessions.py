@@ -81,11 +81,38 @@ class SessionInfo:
 
 
 def read_meta(session_dir: str | Path) -> dict:
-    """`session.json` of a session ({} if missing or unreadable)."""
+    """`session.json` of a session ({} if missing or unreadable).
+
+    Where the session runs must not be taken from this: use `read_meta_strict`.
+    """
     try:
-        return json.loads((Path(session_dir) / META).read_text())
-    except (OSError, json.JSONDecodeError):
+        return read_meta_strict(session_dir)
+    except ValueError:  # SettingsError
         return {}
+
+
+def read_meta_strict(session_dir: str | Path) -> dict:
+    """`session.json` of a session; {} if there is none yet.
+
+    Raises:
+        SettingsError: If it is there but cannot be read as a JSON object, so
+            where the session's TabPFN runs is not known (and must not be taken
+            for the API, `autofit.settings.session_endpoint`).
+    """
+    from autofit.settings import SettingsError
+
+    path = Path(session_dir) / META
+    try:
+        meta = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        meta = None
+    if not isinstance(meta, dict):
+        raise SettingsError(
+            f"{path} cannot be read, so where the session's TabPFN runs is not known"
+        )
+    return meta
 
 
 def write_meta(session_dir: str | Path, meta: dict) -> None:

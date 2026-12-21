@@ -55,14 +55,36 @@ _FIELD_ANSWER = {"address": "url", "key": "key", "name": "name", "aws": "aws_pro
 
 
 def show() -> dict:
-    """Which TabPFN Autofit uses, where that was set, and whether a key is there."""
-    c = settings.choice()
+    """Which TabPFN Autofit uses, where that was set, and whether a key is there.
+
+    A setting that cannot be read is said (`error`), not raised: configuring
+    again is how it is repaired.
+    """
+    try:
+        c = settings.choice()
+    except settings.SettingsError as e:
+        return {
+            "tabpfn": None,
+            "source": "error",
+            "error": str(e),
+            "text": f"The TabPFN setting cannot be read ({e}). Set it again here: "
+            "saving replaces it.",
+        }
     out: dict = {"tabpfn": settings.describe(c), "source": c.source}
     if c.endpoint is not None:
         out["endpoint"] = c.endpoint.to_dict()
         if c.endpoint.url:
-            out["key_set"] = settings.tabpfn_key(c.endpoint.url) is not None
+            try:
+                out["key_set"] = settings.tabpfn_key(c.endpoint.url) is not None
+            except settings.SettingsError as e:
+                out["key_set"] = None
+                out["error"] = str(e)
     out["text"] = f"Autofit uses {out['tabpfn']}."
+    if "error" in out:
+        out["text"] += (
+            f" Its key cannot be read ({out['error']}). Give it again here: "
+            "saving replaces the file."
+        )
     return out
 
 

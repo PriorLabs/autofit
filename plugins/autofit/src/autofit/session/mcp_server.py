@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import shlex
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -811,12 +812,14 @@ def configure_tabpfn(
     An endpoint is checked with a test prediction and saved once it passes; a
     failed check's `field` names what to fix (`address`, `key`, `name`, `aws`).
     It never takes a key: when one is needed (`field` is `key`), the endpoint
-    is not saved, and `key_command` is what the user types in Claude Code to
-    give the key in a field of its own, which saves the endpoint with it once
-    they pass. Give them that command as it is (they type it, not you), and
-    never ask for the key in the chat; `autofit configure` in a terminal works
-    too. A changed setting reaches new sessions, not running ones.
+    is not saved, and `key_how` says how the user gives it themselves. In
+    Claude Code, `key_command` is what they type to give the key in a field of
+    its own, which saves the endpoint with it once they pass. Give them that
+    as it is (they type it, not you), and never ask for the key in the chat.
+    A changed setting reaches new sessions, not running ones.
     """
+    import os
+
     from autofit import configure, settings
 
     if platform == settings.API:
@@ -826,7 +829,27 @@ def configure_tabpfn(
     endpoint = configure.parse(url, platform, aws_profile, sagemaker_s3)
     out = configure.use_endpoint(endpoint, save=not check_only)
     if out.get("field") == "key" and endpoint.url:
-        out["key_command"] = f"/af configure key {endpoint.platform} {endpoint.url}"
+        command = shlex.join(
+            [
+                "autofit",
+                "configure",
+                "--tabpfn-url",
+                endpoint.url,
+                "--platform",
+                endpoint.platform,
+                "--tabpfn-key-stdin",
+            ]
+        )
+        variables = [settings.KEY_VARIABLE, settings.URL_VARIABLE]
+        if endpoint.platform == settings.AZURE:
+            variables.append(f"{settings.PLATFORM_VARIABLE}=azure")
+        out["key_how"] = (
+            f"In a terminal: `{command}` with the key on standard input, or set "
+            f"{', '.join(variables[:-1])} and {variables[-1]}."
+        )
+        # The key card is the plugin's (Claude Code's terminal).
+        if os.environ.get("AUTOFIT_VIA_PLUGIN") == "1":
+            out["key_command"] = f"/af configure key {endpoint.platform} {endpoint.url}"
     return out
 
 

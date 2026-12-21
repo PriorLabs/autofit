@@ -1064,6 +1064,32 @@ def test__predict__ensemble__progress_per_member_in_use(
     assert (use["members_done"], use["members_total"]) == (3, 3)
 
 
+def test__predict__ensemble__each_member_on_the_callers_tabpfn(
+    fitted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+
+    model = scoring.load_model(fitted)
+    model.ensemble_pipelines_ = [model.best_pipeline_] * 3
+    model.ensemble_weights_ = [1.0, 1.0, 1.0]
+    rows = pd.read_csv(churn_csv(tmp_path / "x.csv", n=10)).drop(columns=["churn"])
+    endpoint = settings.parse("http://gpu:8080")
+    seen = []
+    predict = model._pipeline_predict
+
+    def recorded(*args: object) -> object:
+        seen.append(settings.endpoint())
+        return predict(*args)
+
+    monkeypatch.setattr(model, "_pipeline_predict", recorded)
+    with settings.using(endpoint):
+        # The fake TabPFN answers wherever the setting points.
+        model.predict(rows)
+
+    # In the members' worker threads too: the setting is the caller's alone.
+    assert seen == [endpoint] * 3
+
+
 def test__fit__test_set__kept_flagged_for_the_folds_and_in_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

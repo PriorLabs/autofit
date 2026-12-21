@@ -461,8 +461,10 @@ class Host:
         # The TabPFN the session runs on, settled as it starts and kept for every
         # round (`autofit.settings.pin`): the endpoint's settings, or "api".
         self.tabpfn: dict | str | None = None
-        # Experiments recorded at the last check for endpoint failures.
+        # Experiments recorded at the last check for endpoint failures, and
+        # before this round: an earlier round's failures pause nothing.
         self._endpoint_checked = 0
+        self._endpoint_round_start = 0
         self._last_mtimes: tuple = ()
         self.live_path: str | None = None  # the live page, once written
         self._live_key: tuple | None = None  # what the live page last showed
@@ -725,11 +727,21 @@ class Host:
 
         n = progress.n_done
         with self.lock:
-            if n == self._endpoint_checked or self.tabpfn in (None, "api"):
+            if (
+                n == self._endpoint_checked
+                or self.tabpfn in (None, "api")
+                or self.stopping
+                or self.state != "fitting"
+                or self.phase not in ("setup", "agent")
+            ):
                 return
             self._endpoint_checked = n
+            round_start = self._endpoint_round_start
+        budget = progress.max_iterations or int(self.config.get("max_iterations") or 20)
+        if n >= budget:
+            return  # no experiment comes next
         failed = 0
-        for record in reversed(progress.experiments):
+        for record in reversed(progress.experiments[round_start:]):
             error = (record.error or "") if record.status == "error" else ""
             if not error.startswith(f"{EndpointError.__name__}: "):
                 break
@@ -1066,9 +1078,15 @@ class Host:
         )
 
     def restore(self) -> None:
-        """Rebuild the session from its directory (a host started with --resume)."""
+        """Rebuild the session from its directory (a host started with --resume).
+
+        Raises:
+            SettingsError: If its `session.json` cannot be read: rebuilt from
+                nothing, the session would be saved as one that never ran, and
+                run on the TabPFN API next time.
+        """
         d = self.session_dir
-        meta = sessions.read_meta(d)
+        meta = sessions.read_meta_strict(d)
         self.session_id = str(meta.get("session_id") or self.session_id)
         self.created = float(meta.get("created") or self.created)
         self.source = meta.get("data") or {}
@@ -1297,9 +1315,10 @@ class Host:
         )
         if raw["type"] == "continue":
             self.round += 1
-        # Only what this round records counts for the token check.
+        # Only what this round records counts for the token and endpoint checks.
         continued = raw["type"] == "continue"
         self._tokens_checked = self.progress().n_done if continued else 0
+        self._endpoint_checked = self._endpoint_round_start = self._tokens_checked
         self.set_state("fitting")
 
     def _run(self, fn: Handler, raw: dict, fit: bool) -> None:
@@ -2776,7 +2795,12 @@ def main(argv: list[str] | None = None) -> int:
 
     host = Host(session_dir, session_id)
     if args.resume:
-        host.restore()
+        try:
+            host.restore()
+        except settings.SettingsError as e:
+            # Before `save_meta`: the file is left as it is, to be repaired.
+            print(f"cannot resume {session_dir}: {e}", file=sys.stderr)
+            return 1
     hooks.reset()
     hooks.set_listener(host.on_hook)
     host.listen()

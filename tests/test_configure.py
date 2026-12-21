@@ -257,6 +257,18 @@ def test_ask__a_refused_key__asked_again_from_the_key(server: FakeServer) -> Non
     ]
 
 
+def test_ask__a_settings_file_not_readable__said_and_replaced(
+    config: Path, server: FakeServer
+) -> None:
+    config.write_text("{not json")
+
+    shown = configure.show()
+    out, _ = _ask("2", server.url, "")
+
+    assert shown["source"] == "error" and "cannot be read" in shown["text"]
+    assert out["saved"] and settings.endpoint() == settings.parse(server.url)
+
+
 def test_ask__a_url_not_valid__asked_again(server: FakeServer) -> None:
     out, _ = _ask("2", "gpu-box", "", server.url, "")
 
@@ -313,17 +325,27 @@ def test_mcp__configure_tabpfn__sets_and_checks_an_address_never_a_key(
     assert "key" not in mcp_server.configure_tabpfn.__wrapped__.__annotations__
 
 
-def test_mcp__configure_tabpfn__a_key_needed__not_saved_the_command_given(
-    server: FakeServer,
+@pytest.mark.parametrize("plugin", [True, False])
+def test_mcp__configure_tabpfn__a_key_needed__not_saved_the_way_to_give_it(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, plugin: bool
 ) -> None:
     server.key = "K"
+    if plugin:
+        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+    else:
+        monkeypatch.delenv("AUTOFIT_VIA_PLUGIN", raising=False)
 
     out = mcp_server.configure_tabpfn.__wrapped__(url=server.url)
 
     assert out["field"] == "key" and not out["saved"]
     assert settings.endpoint() is None
-    expected = f"/af configure key container {settings.parse(server.url).url}"
-    assert out["key_command"] == expected
+    url = settings.parse(server.url).url
+    assert f"autofit configure --tabpfn-url {url}" in out["key_how"]
+    # The key card is Claude Code's alone: no slash command for other hosts.
+    if plugin:
+        assert out["key_command"] == f"/af configure key container {url}"
+    else:
+        assert "key_command" not in out
 
 
 def test_mcp__configure_tabpfn__api_and_show(server: FakeServer) -> None:
@@ -345,3 +367,12 @@ def test_feedback__endpoint_keys_are_taken_out() -> None:
     settings.save_key("https://a.example", "azure-key-0123456789")
 
     assert "azure-key-0123456789" in feedback._secrets([])
+
+
+def test_show__a_keys_file_not_readable__said(server: FakeServer) -> None:
+    configure.use_endpoint(settings.parse(server.url), check=False)
+    settings.key_file().write_text("{not json")
+
+    shown = configure.show()
+
+    assert shown["key_set"] is None and "cannot be read" in shown["text"]

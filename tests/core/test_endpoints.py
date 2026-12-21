@@ -7,11 +7,13 @@ a fake SageMaker runtime and S3 that forward to it.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import pickle
 import threading
 from collections.abc import Iterator
 from pathlib import Path
 
+import botocore.exceptions
 import numpy as np
 import pandas as pd
 import pytest
@@ -19,7 +21,7 @@ from botocore.exceptions import NoCredentialsError
 
 from autofit import settings
 from autofit.core import endpoints, models
-from autofit.core.evaluate import fit_workers
+from autofit.core.evaluate import fit_workers, predict_workers
 from tests.fake_tabpfn_server import (
     Answer,
     FakeS3,
@@ -62,7 +64,10 @@ def _azure(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> settings.Endp
         "url": f"{server.url}/score",
     }.items():
         object.__setattr__(endpoint, name, value)
-    monkeypatch.setattr(settings, "_override", settings.Choice(endpoint, "session"))
+    in_use = (settings.Choice(endpoint, "session"), None)
+    monkeypatch.setattr(
+        settings, "_override", contextvars.ContextVar("in_use", default=in_use)
+    )
     return endpoint
 
 
@@ -431,6 +436,16 @@ def test_fit_workers__no_more_than_the_endpoint_takes(
     assert fit_workers(100) == 1
 
 
+def test_predict_workers__no_more_than_the_endpoint_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert predict_workers(100, 8) == 8
+    _use(settings.parse("sagemaker://us-east-1/x"), monkeypatch)
+
+    # Not the floor of 4 a prediction on the API gets.
+    assert predict_workers(100, 8) == 1
+
+
 # --- checks --------------------------------------------------------------------------
 
 
@@ -500,3 +515,116 @@ def test_reachable__down__address_at_fault() -> None:
     result = endpoints.reachable(settings.parse("http://127.0.0.1:9"))
 
     assert not result.ok and result.field == "address"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        botocore.exceptions.SSOError(),
+        botocore.exceptions.TokenRetrievalError(provider="sso", error_msg="expired"),
+    ],
+    ids=["sso", "token"],
+)
+def test_sagemaker__aws_sign_in_expired__aws_at_fault(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def expired(*_: object) -> object:
+        raise error
+
+    monkeypatch.setattr(endpoints, "_aws_client", expired)
+    _use(settings.parse("sagemaker://us-east-1/x"), monkeypatch)
+    model = models.get_model("tabpfn").fit(X, y)
+
+    with pytest.raises(endpoints.EndpointError) as e:
+        model.predict_proba(X.head(2))
+
+    assert e.value.field == "aws"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, [1, 2], None, {"prediction": None}],
+    ids=["no-prediction", "list", "null", "null-prediction"],
+)
+def test_container__an_answer_that_is_no_prediction__an_endpoint_error(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, body: object
+) -> None:
+    server.answers = [Answer(200, body)]
+    _use(settings.parse(server.url), monkeypatch)
+    model = models.get_model("tabpfn").fit(X, y)
+
+    with pytest.raises(endpoints.EndpointError, match="not a prediction"):
+        model.predict_proba(X.head(2))
+
+
+def test_reachable__azure_nothing_at_its_url__address_at_fault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    url = "https://x.eastus.inference.ml.azure.com/score"
+    monkeypatch.setattr(
+        endpoints.httpx, "get", lambda *_, **__: httpx.Response(404, json={})
+    )
+
+    result = endpoints.reachable(settings.parse(url, platform="azure"))
+
+    assert not result.ok and result.field == "address"
+    assert "HTTP 404" in result.detail
+
+
+def test_reachable__container_no_health_at_its_path__left_to_the_prediction(
+    server: FakeServer,
+) -> None:
+    # A gateway may pass on the scoring path alone: its health is not there.
+    result = endpoints.reachable(settings.parse(f"{server.url}/gateway/predict"))
+
+    assert result.ok
+
+
+def test_check__the_check_limits_sent_to_the_model(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[dict] = []
+    get_model = models.get_model
+
+    def recorded(name: str, **kwargs: object) -> object:
+        given.append(kwargs)
+        return get_model(name, **kwargs)
+
+    monkeypatch.setattr(models, "get_model", recorded)
+
+    assert endpoints.check(settings.parse(server.url)).ok
+    assert given == [{"timeout_s": endpoints._CHECK_TIMEOUT_S}]
+
+
+@pytest.mark.parametrize(
+    ("url", "s3", "limits"),
+    [
+        ("http://gpu:8080", None, {"timeout_s": endpoints._CHECK_TIMEOUT_S}),
+        ("sagemaker://us-east-1/x", None, {}),
+        (
+            "sagemaker://us-east-1/x",
+            "s3://b",
+            {"async_timeout_s": endpoints._CHECK_TIMEOUT_S},
+        ),
+    ],
+    ids=["container", "real-time", "async"],
+)
+def test_check__shorter_limits_than_an_experiments(
+    url: str, s3: str | None, limits: dict
+) -> None:
+    endpoint = settings.parse(url, **({"s3": s3} if s3 else {}))
+
+    assert endpoints._check_timeouts(endpoint) == limits
+
+
+def test_check__a_test_prediction_too_late__fails(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Any check takes longer than this.
+    monkeypatch.setattr(endpoints, "_CHECK_DEADLINE_S", -1.0)
+
+    result = endpoints.check(settings.parse(server.url))
+
+    assert not result.ok and "a session's start waits" in result.detail
