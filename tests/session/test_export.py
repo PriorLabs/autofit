@@ -263,8 +263,9 @@ def test__export__twice__same_bytes(churn: Path, tmp_path: Path) -> None:
 
     assert Path(first["recipe"]).read_bytes() == Path(second["recipe"]).read_bytes()
     assert (
-        f"Open it   {first['open']}\n  Run it    {first['command']}\n" in first["text"]
-    )
+        f"  Open the notebook     {first['open']}\n"
+        f"  Run it on new rows    {first['command']}\n"
+    ) in first["text"]
 
 
 def test__export__command__paths_that_work_from_the_current_folder(

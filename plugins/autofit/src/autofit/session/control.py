@@ -1721,9 +1721,9 @@ def export(
     text = (
         f"Wrote {out['recipe']}: {', '.join(out['experiments'])}.\n\n"
         "Next:\n"
-        f"  Open it   {out['open']}\n"
-        f"  Run it    {out['command']}\n"
-        "            (the API key in TABPFN_TOKEN)"
+        f"  Open the notebook     {out['open']}\n"
+        f"  Run it on new rows    {out['command']}\n"
+        "                        (the API key in TABPFN_TOKEN)"
     )
     return {"session_id": info.session_id, **out, "text": text}
 
