@@ -1328,12 +1328,21 @@ numbers from it as they are.
   feature code, their weights and the code that fits and predicts; it is a
   script too. Ask which model they want: the final model (the default), or one
   experiment by number or name, such as the best single one. Write it into
-  their folder. Then give them `command` from the result, and say what the file
-  needs: the training CSV, the new rows, and the API key in `TABPFN_TOKEN`. Say
-  that it fits through the TabPFN API on every run, which uses TabPFN tokens,
-  and that the agent wrote the feature code in it, so they should read it
-  before they run it elsewhere. It is refused for a session with lookup tables,
-  a fixed test set or a post-processing step: say so, and point to `predict`.
+  their folder. Then say where the file is, and offer the two next steps: open
+  it as a notebook, or predict a file with it. Do not make them copy a command
+  when you can run it:
+  - To open it, run `open` from the result in the background: it starts marimo
+    and opens the notebook in their browser. Say that the first start takes
+    about half a minute, while its packages install.
+  - To predict, give them `command` from the result, and say what the file
+    needs: the training CSV, the new rows, and the API key in `TABPFN_TOKEN`.
+    Say that it fits through the TabPFN API on every run, which uses TabPFN
+    tokens. In this conversation, `predict` does the same without a new fit.
+
+  Say that the agent wrote the feature code in the file, so they should read it
+  before they run it elsewhere. The export is refused for a session with lookup
+  tables, a fixed test set or a post-processing step: say so, and point to
+  `predict`.
 
 ## Command line
 
