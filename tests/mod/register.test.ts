@@ -2019,6 +2019,59 @@ describe('the doctor on its own', () => {
     })
   }
 
+  test('/af login --force typed while the queued sign-in starts and finds a valid one: a forced sign-in follows', async ($, on) => {
+    let installed = false
+    let finishInstall: () => void = () => {}
+    let answerStart: (a: Answer) => void = () => {}
+    const w = world(on, () => FITTING, {
+      setup: check => {
+        if (check || installed) {
+          return installed ? READY : NOT_READY
+        }
+        return new Promise<Answer>(resolve => {
+          finishInstall = () => {
+            installed = true
+            resolve(READY)
+          }
+        })
+      },
+      answer: argv => {
+        if (argv[1] === 'login' && argv[2] === '--start') {
+          if (!installed) {
+            return INSTALLING
+          }
+          if (argv[3] === '--force') {
+            return ok({ already: false, browser_opened: true, user_code: 'BCDF-GHJK', verification_uri: 'https://platform.example/device', expires_in: 600, text: 'To sign in, open the link.' })
+          }
+          return new Promise<Answer>(resolve => {
+            answerStart = resolve
+          })
+        }
+        if (argv[1] === 'login' && argv[2] === '--finish') {
+          return new Promise<Answer>(() => {})
+        }
+        return undefined
+      },
+    })
+
+    await $.session.start(SESSION)
+    await $.ui.render(footer(true))
+    await w.clock.advance(TICK)
+    expect((await $.command.run(typed('login'))).text).toBe(LOGIN_AFTER_INSTALL)
+    finishInstall()
+    await w.clock.advance(TICK)
+    // The queued sign-in's start is under way, without --force.
+    expect(w.ran('login').filter(r => r[2] === '--start')).toHaveLength(2)
+    expect((await $.command.run(typed('login --force'))).text).toBe(LOGIN_AFTER_INSTALL)
+
+    answerStart(ok({ already: true, token_file: '/home/u/.autofit/login_token', text: 'Already signed in.' }))
+    await w.clock.advance(TICK)
+
+    const starts = w.ran('login').filter(r => r[2] === '--start')
+    expect(starts.at(-1)).toEqual(['autofit', 'login', '--start', '--force', '--json'])
+    expect(w.statuses.at(-1)).toBe('approve code BCDF-GHJK at https://platform.example/device')
+  })
+
   test('/af login when already signed in: says so, starts nothing', async ($, on) => {
     const w = world(on, () => FITTING, {
       answer: argv => (argv[1] === 'login' ? ok({ already: true, token_file: '/home/u/.autofit/login_token', text: 'Already signed in: the token is valid.' }) : undefined),

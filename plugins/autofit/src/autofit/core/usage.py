@@ -13,6 +13,7 @@ refusal (`UsageLimitReached`) still ends the run with the best model so far.
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Callable, TypeVar
@@ -49,16 +50,19 @@ def _ask(call: Callable[[], Any]) -> Any:
 
     A 401 is retried once on a token that took the refused one's place, as a fit
     is (`models._reauthorize`): a refused `TABPFN_TOKEN` gives way to the sign-in.
+    The retry has what is left of `_TIMEOUT_S`, which bounds the question whole.
     """
     try:
         _authorize_newest()
         used = models._token_in_use
+        start = time.monotonic()
         try:
             return _within(_TIMEOUT_S, call)
         except RuntimeError as e:
             if "[HTTP 401]" not in str(e) or not models._reauthorize(used):
                 raise
-        return _within(_TIMEOUT_S, call)
+        left = _TIMEOUT_S - (time.monotonic() - start)
+        return _within(left, call) if left > 0 else None
     except Exception:  # no verdict: the run goes on as without a limit
         return None
 

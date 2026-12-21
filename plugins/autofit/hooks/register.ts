@@ -1466,7 +1466,13 @@ export function register(on: On, _options: PluginOptions = {}) {
     // starts no second one, and the doctor waits.
     signIn.afterInstall = ensureInstalled(h)
       .then(async () => {
-        const text = await login(h, false, signIn.forceAfterInstall)
+        const forced = signIn.forceAfterInstall
+        let text = await login(h, false, forced)
+        // A `/af login --force` typed while that call ran, and found a valid
+        // sign-in it kept: the sign-in it asked for starts now.
+        if (signIn.forceAfterInstall && !forced && !signIn.finishing && !text.startsWith(LOGIN_FAILED)) {
+          text = await login(h, false, true)
+        }
         if (text.startsWith(LOGIN_FAILED)) {
           pin(`sign-in not started (${text.slice(LOGIN_FAILED.length)}): type /af login`)
         } else if (!signIn.finishing) {

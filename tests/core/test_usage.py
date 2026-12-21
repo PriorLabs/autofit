@@ -169,6 +169,29 @@ def test__tokens_left__tabpfn_token_refused__asks_again_with_the_sign_in(
     assert asked[2:] == ["tok-saved"]
 
 
+@pytest.mark.parametrize(("elapsed", "second"), [(4.0, 6.0), (11.0, None)])
+def test__ask__a_401_retried_within_the_same_time_limit(
+    monkeypatch: pytest.MonkeyPatch, elapsed: float, second: float | None
+) -> None:
+    # `_TIMEOUT_S` bounds the whole question: the retry has what is left of it.
+    monkeypatch.setattr(usage, "_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(models, "_reauthorize", lambda used: True)
+    clock = iter([0.0, elapsed])
+    monkeypatch.setattr(usage.time, "monotonic", lambda: next(clock))
+    limits: list[float] = []
+
+    def within(timeout_s: float, call: object) -> str:
+        limits.append(timeout_s)
+        if len(limits) == 1:
+            raise RuntimeError("Fail to call get_api_usage: [HTTP 401] Invalid token.")
+        return "answer"
+
+    monkeypatch.setattr(usage, "_within", within)
+
+    assert usage._ask(lambda: None) == ("answer" if second else None)
+    assert limits == [10.0, *([second] if second else [])]
+
+
 def test__experiment_tokens__each_fold_size_quoted_once__summed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
