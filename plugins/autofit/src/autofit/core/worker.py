@@ -68,19 +68,43 @@ def _run_timeout() -> float:
     )
 
 
-def _steering() -> ModuleType:
-    """`steering.py`, the user's controls.
+def _load(name: str) -> ModuleType:
+    """A standard-library-only module of the package, such as `steering.py`.
 
     Loaded by path: importing the package would cost the seconds of library
     loading this client avoids.
     """
     spec = importlib.util.spec_from_file_location(
-        "_autofit_steering", Path(__file__).parents[1] / "steering.py"
+        f"_autofit_{name}", Path(__file__).parents[1] / f"{name}.py"
     )
     assert spec is not None and spec.loader is not None
-    steering = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(steering)
-    return steering
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _steering() -> ModuleType:
+    """`steering.py`, the user's controls."""
+    return _load("steering")
+
+
+def _hand_over_steers(steering: ModuleType) -> None:
+    """Print the user's messages that wait for the agent, signed.
+
+    Only for an agent that takes no message during its turn: the loop then names
+    its inbox in `STEER_INBOX_ENV`, and the agent reads them in this run's output.
+    """
+    inbox = os.environ.get(steering.STEER_INBOX_ENV)
+    code = os.environ.get(steering.STEER_CODE_ENV)
+    if not inbox or not code or not Path(inbox).is_dir():
+        return
+    steer_hook = _load("steer_hook")
+    steers = [(t.strip(), user) for t, user in steer_hook.take(inbox) if t.strip()]
+    if steers:
+        print(
+            "\n" + "\n\n".join(steer_hook.message(t, code, user=u) for t, u in steers),
+            flush=True,
+        )
 
 
 def _run_script(train_py: str) -> str | None:
@@ -230,12 +254,14 @@ def _run(train_py: str) -> int:
     if message is not None:
         # Not run and not recorded: a skipped or held experiment uses no budget.
         print(message, flush=True)
+        _hand_over_steers(steering)
         return 2
     marker = steering.mark_running(train_py)
     try:
         return _run_experiment(train_py)
     finally:
         marker.unlink(missing_ok=True)
+        _hand_over_steers(steering)
 
 
 def _run_experiment(train_py: str) -> int:

@@ -42,7 +42,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
-from autofit import diffs, steering
+from autofit import agents, diffs, steering
 from autofit.records import (
     FINAL_MODEL_FILE,
     change_text,
@@ -443,9 +443,9 @@ def start(
     if tabpfn:
         text += " " + _tabpfn_line(tabpfn)
     model = (started.get("config") or {}).get("model")
-    claude = _claude_line(started.get("claude_account"), model)
-    if claude:
-        text += " " + claude
+    spend = _agent_line(started.get("agent_account"), model)
+    if spend:
+        text += " " + spend
     live = started.get("live")
     if live:
         text += f"\nOpen this file in your browser to follow the session.\n{live}"
@@ -472,30 +472,36 @@ def start(
     }
 
 
-def _claude_line(account: str | None, model: str | None) -> str | None:
-    """What the agent's Claude use costs, worded for who pays for it."""
-    low_high = _CLAUDE_USD_PER_EXPERIMENT.get(str(model))
-    if low_high is None:
+def _agent_line(account: str | None, model: str | None) -> str | None:
+    """What the agent's use costs, worded for who pays for it."""
+    try:
+        agent = agents.for_model(model)
+    except ValueError:
         return None
-    usd = f"${low_high[0]:.2f} to ${low_high[1]:.2f} an experiment"
+    use = f"The agent's {agent.vendor} use"
+    low_high = agent.usd_per_experiment.get(str(model))
+    # Without a typical range yet (a new agent): what it is priced by.
+    usd = (
+        f"${low_high[0]:.2f} to ${low_high[1]:.2f} an experiment" if low_high else None
+    )
     if account == "plan":
         # No dollars: they would be the use at API prices, not what the plan costs.
         line = (
-            "The agent's Claude use counts toward your Claude plan's usage limits "
-            "(or your organization's), like your own Claude Code work."
+            f"{use} counts toward your {agent.plan} plan's usage limits (or your "
+            f"organization's), like your own {agent.program} work."
         )
     elif account == "api_key":
-        line = f"The agent's Claude use is billed to your API key: typically {usd}."
+        line = f"{use} is billed to your API key: " + (
+            f"typically {usd}." if usd else "per token, at list prices."
+        )
     elif account == "cloud":
-        line = (
-            "The agent's Claude use is billed by your cloud provider: typically "
-            f"{usd} at Anthropic's list prices."
+        line = f"{use} is billed by your cloud provider: " + (
+            f"typically {usd} at list prices." if usd else "per token."
         )
     else:
         line = (
-            f"The agent's Claude use typically costs {usd}; on a Claude plan it "
-            "counts toward the plan's usage limit."
-        )
+            f"{use} typically costs {usd}" if usd else f"{use} is billed per token"
+        ) + f"; on a {agent.plan} plan it counts toward the plan's usage limit."
     return line + " A limit reached pauses the run until you resume it."
 
 
@@ -1220,7 +1226,9 @@ def status(
         "llm_cost_usd": round(progress.usage.llm_cost_usd, 4),
         # Who pays for that: `api_key`, `cloud`, `plan` (the dollars are then the
         # use at API prices), or None when it is not known.
-        "claude_account": meta.get("claude_account"),
+        "agent_account": meta.get("agent_account"),
+        # Whose use the agent is, by its model: Claude (Claude Code) or Codex.
+        "agent": agents.vendor(config.get("model")),
         # What the TabPFN account had left at the last check: `left` None is no
         # limit; None when it was never known.
         "tabpfn_left": meta.get("tabpfn_left"),
@@ -1343,7 +1351,7 @@ def _controls(work: Path, *, live: bool) -> dict:
         # Whether the question paused it, so an answer resumes it: else the
         # pause before it (a data issue, the user's) holds on.
         "question_paused": bool(live and control.get("question_paused")),
-        # The limit that paused the session: `kind` (claude or tabpfn, an
+        # The limit that paused the session: `kind` (agent or tabpfn, an
         # account's, with the reset when it is known; or endpoint, the user's
         # TabPFN endpoint failing, theirs to fix) and `reason`
         # (`host._pause_at_limit`).
@@ -2003,8 +2011,10 @@ def check_setup(
     The TabPFN token (one call to the TabPFN API), Claude Code (the agent), its
     version and its login, the version of uv (which installs Autofit), and a
     session root it can write to. Each check is `{name, ok, detail, fix}`; `ok` is
-    all of them. `claude` says who pays for the agent's Claude use (`account`) and
-    what an experiment typically costs on each model; with `tabpfn_tokens`, a
+    all of them but the `optional` ones: the agents other than the default, shown
+    once installed. `agents` says per agent whether it is `ready`, its `models`,
+    who pays for its use (`account`) and what an experiment typically costs on
+    each model (`usd_range`, when known); with `tabpfn_tokens`, a
     second call to the TabPFN API says what the account has left
     (`tabpfn_tokens_left`).
 
@@ -2014,12 +2024,8 @@ def check_setup(
     (`prerequisites.token_fix`).
     """
     from autofit.prerequisites import (
-        MIN_CLAUDE_CODE,
         MIN_UV,
-        claude_account,
-        claude_auth,
         program_version,
-        resolve_claude_executable,
         token_accepted,
         token_fix,
         token_source,
@@ -2027,10 +2033,13 @@ def check_setup(
 
     checks = []
 
-    def check(name: str, ok: bool, detail: str, fix: str | None = None) -> None:
-        checks.append(
-            {"name": name, "ok": ok, "detail": detail, "fix": None if ok else fix}
-        )
+    def check(
+        name: str, ok: bool, detail: str, fix: str | None = None, optional: bool = False
+    ) -> None:
+        row = {"name": name, "ok": ok, "detail": detail, "fix": None if ok else fix}
+        if optional:
+            row["optional"] = True
+        checks.append(row)
 
     from autofit import settings
 
@@ -2073,37 +2082,30 @@ def check_setup(
                 else "TabPFN API token not valid"
             )
         check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
-    account = None
-    try:
-        exe = resolve_claude_executable()
-    except RuntimeError as e:
-        check("claude", False, "Claude Code not found", str(e))
-    else:
-        check("claude", True, f"Claude Code at {exe}")
-        version = program_version(exe)
-        oldest = ".".join(map(str, MIN_CLAUDE_CODE))
-        # A version it cannot read passes: the check is for the known-old ones.
-        check(
-            "claude_version",
-            version is None or version >= MIN_CLAUDE_CODE,
-            f"Claude Code {'.'.join(map(str, version))}"
-            if version
-            else "Claude Code version unknown",
-            f"Update Claude Code to {oldest} or newer (`claude update`) and restart "
-            "it: older versions may lack auto mode, without which installing "
-            "Autofit asks you to approve each step, and the Autofit sidebar.",
-        )
-        auth = claude_auth(exe)
-        account = claude_account(auth)
-        logged_in = bool(auth.get("loggedIn"))
-        check(
-            "claude_login",
-            logged_in,
-            f"Claude Code logged in ({auth.get('authMethod', 'unknown')})"
-            if logged_in
-            else "Claude Code is not logged in",
-            "Run `claude auth login` once, or set ANTHROPIC_API_KEY.",
-        )
+
+    found = {}
+    for agent in agents.AGENTS:
+        rows, account = agent.checks()
+        required = agent is agents.DEFAULT_AGENT
+        installed = rows[0].ok
+        # Another agent is optional: shown once installed, never what holds
+        # Autofit back.
+        if required or installed:
+            for row in rows:
+                check(row.name, row.ok, row.detail, row.fix, optional=not required)
+        ready = all(row.ok for row in rows)
+        found[agent.name] = {
+            "program": agent.program,
+            "models": list(agent.models),
+            "ready": ready,
+            "account": account,
+        }
+        # No dollars for a plan: they would be the use at API prices.
+        if account != "plan" and agent.usd_per_experiment:
+            found[agent.name]["usd_range"] = {
+                model: list(low_high)
+                for model, low_high in agent.usd_per_experiment.items()
+            }
     uv = shutil.which("uv")
     uv_version = program_version(uv) if uv else None
     oldest_uv = ".".join(map(str, MIN_UV))
@@ -2131,23 +2133,14 @@ def check_setup(
         f"sessions under {root}",
         f"Make {root} writable, or set AUTOFIT_SESSION_ROOT to a folder that is.",
     )
-    ok = all(c["ok"] for c in checks)
-    missing = [c["fix"] for c in checks if not c["ok"]]
+    ok = all(c["ok"] for c in checks if not c.get("optional"))
+    missing = [c["fix"] for c in checks if not c["ok"] and not c.get("optional")]
     text = "Autofit is ready." if ok else "Autofit is not ready: " + " ".join(missing)
     out = {
         "ok": ok,
         "checks": checks,
         "text": text,
-        # No dollars for a plan: they would be the use at API prices.
-        "claude": {"account": account}
-        if account == "plan"
-        else {
-            "account": account,
-            "usd_range": {
-                model: list(low_high)
-                for model, low_high in _CLAUDE_USD_PER_EXPERIMENT.items()
-            },
-        },
+        "agents": found,
     }
     if asked is not None and not on_endpoint:
         # A refused token's answer says nothing about the account; an endpoint
@@ -2682,12 +2675,6 @@ _ENDED = {
     "turn_limit": "the agent reached its turn limit",
     "agent_finished": "the agent finished",
 }
-# A rough range of what one experiment costs in the agent's Claude use, in USD;
-# Fable costs twice as much per token as Opus.
-_CLAUDE_USD_PER_EXPERIMENT = {
-    "claude-opus-5-5": (0.03, 0.10),
-    "claude-fable-5-2": (0.06, 0.20),
-}
 
 
 def _setup(meta: dict, progress: AutofitProgress) -> dict:
@@ -2861,7 +2848,9 @@ def _next_step(s: dict) -> str:
                 "them, with no new experiment."
             )
         if s["stop_reason"] in LIMIT_STOPS:
-            cause = (s["last_error"] or "Claude's limit was reached").rstrip(".")
+            cause = (s["last_error"] or "the agent's usage limit was reached").rstrip(
+                "."
+            )
             left = s["budget"]["left"]
             more = (
                 f"`continue` runs the {_count(left, 'experiment')} left of the budget"

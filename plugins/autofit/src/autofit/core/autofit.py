@@ -274,10 +274,12 @@ class Autofit(BaseEstimator):
             fits it on its out-of-fold predictions and `predict` and
             `predict_proba` apply it. None (default): no step.
         use_ensemble: If True and an ensemble was found, predict with it.
-        model: The model the agent runs on: `"claude-opus-5-5"` (default) or
-            `"claude-fable-5-2"` (also `"opus"`, `"fable"`). The agent is
-            Claude Code headless, on the user's Claude Code login or
-            `ANTHROPIC_API_KEY`.
+        model: The model the agent runs on, which also picks the agent:
+            `"claude-opus-5-5"` (default) or `"claude-fable-5-2"` (also
+            `"opus"`, `"fable"`) run Claude Code headless, on the user's Claude
+            Code login or `ANTHROPIC_API_KEY`; `"gpt-6.3-astra"` or
+            `"gpt-6.2-astra"` (also `"codex"`) run Codex headless, on the user's
+            Codex sign-in.
         max_turns: Maximum agent turns, a safety limit (default: 20 per
             experiment).
         working_dir: Directory for the agent's workspace. If None, a temporary
@@ -306,7 +308,7 @@ class Autofit(BaseEstimator):
         report_path: Where to write the report's page as well (an `.html`
             path); it always goes to `report.html` in the session directory
             too.
-        report_model: The Claude model that writes the report's text. The
+        report_model: The model that writes the report's text. The
             default `"agent"` uses the agent's model for this fit. None
             uses template text without calling a model.
         report_labels: What the report names that the data does not carry:

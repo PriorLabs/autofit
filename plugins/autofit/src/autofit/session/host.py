@@ -58,7 +58,7 @@ from typing import IO, TYPE_CHECKING, Any
 
 import cloudpickle
 
-from autofit import hooks, settings, steering
+from autofit import agents, hooks, settings, steering
 from autofit.records import (
     FINAL_MODEL_FILE,
     experiment_dir_name,
@@ -122,9 +122,9 @@ _STOP_TEXT = {
     "error": "the fit stopped on an error",
 }
 # A limit of the user's accounts pauses the fit (`control.limit`); it ends it only
-# when the agent's Claude Code quit at Claude's limit. `continue` then resumes
-# with what the budget had left, once the limit resets, as after an error.
-LIMIT_STOPS = ("claude_limit",)
+# when the agent quit at its account's limit. `continue` then resumes with what
+# the budget had left, once the limit resets, as after an error.
+LIMIT_STOPS = ("agent_limit",)
 RESUMABLE_STOPS = ("error", *LIMIT_STOPS)
 # Experiments a `continue` without a count adds to a session that finished.
 MORE_ITERATIONS = 5
@@ -312,17 +312,11 @@ def _script_mtimes(session: Path) -> dict[Path, int]:
     return mtimes
 
 
-def _claude_account() -> str | None:
-    """Who pays for the agent's Claude use (`prerequisites.claude_account`)."""
-    from autofit.prerequisites import (
-        claude_account,
-        claude_auth,
-        resolve_claude_executable,
-    )
-
+def _agent_account(model: str | None) -> str | None:
+    """Who pays for the use of the agent that runs `model` (`Agent.account`)."""
     try:
-        return claude_account(claude_auth(resolve_claude_executable()))
-    except RuntimeError:  # no Claude Code: the agent's start says so
+        return agents.for_model(model).account()
+    except ValueError:  # an unknown model: the start says so
         return None
 
 
@@ -454,10 +448,10 @@ class Host:
         # experiments before it, so an earlier round's refusal stops nothing.
         self._tokens_checked = 0
         # What the TabPFN account had left at the last check (`usage.TokensLeft`
-        # as a dict), and who pays for the agent's Claude use
-        # (`prerequisites.claude_account`), asked as each round starts.
+        # as a dict), and who pays for the agent's use (`Agent.account`), asked
+        # as each round starts.
         self.tabpfn_left: dict | None = None
-        self.claude_account: str | None = None
+        self.agent_account: str | None = None
         # The TabPFN the session runs on, settled as it starts and kept for every
         # round (`autofit.settings.pin`): the endpoint's settings, or "api".
         self.tabpfn: dict | str | None = None
@@ -632,11 +626,14 @@ class Host:
         fit = budget_fit(per, left, experiments)
         return fit if fit and fit["tokens_left"] is not None else None
 
-    def _ask_accounts(self) -> None:
-        """Who pays for the agent's Claude use, and the TabPFN tokens left."""
+    def _ask_accounts(self, model: str | None) -> None:
+        """Who pays for the agent's use on `model`, and the TabPFN tokens left."""
         from autofit.core.usage import tokens_left
 
-        self.claude_account = _claude_account()
+        account = _agent_account(model)
+        with self.lock:
+            self.agent_account = account
+            self.save_meta()
         if self._endpoint is None:  # an endpoint counts no TabPFN tokens
             self._keep_tabpfn_left(tokens_left())
 
@@ -648,7 +645,7 @@ class Host:
                 self.save_meta()
 
     def _pause_at_limit(self, kind: str, reason: str) -> None:
-        """Pauses the session at a limit of the user's accounts (`claude`, `tabpfn`).
+        """Pauses the session at a limit of the user's accounts (`agent`, `tabpfn`).
 
         Nothing more runs or is spent until the user resumes, once the limit has
         reset (an experiment refused again pauses it again), or stops, which
@@ -914,7 +911,8 @@ class Host:
                 running=running,
                 pending=pending,
                 paused=paused,
-                claude_account=self.claude_account,
+                agent_account=self.agent_account,
+                agent_vendor=agents.vendor(self.config.get("model")),
                 labels=self._report_labels(),
                 report=report if report and Path(report).exists() else None,
             )
@@ -1055,7 +1053,7 @@ class Host:
                 "round_started": self.round_started,
                 "max_cost_usd": self.max_cost_usd,
                 "llm_cost_usd": self.agent_cost,
-                "claude_account": self.claude_account,
+                "agent_account": self.agent_account,
                 "tabpfn_left": self.tabpfn_left,
                 "tabpfn": self.tabpfn,
                 "llm_tokens": self.agent_tokens,
@@ -1094,7 +1092,7 @@ class Host:
         self.context = meta.get("context")
         self.round = int(meta.get("round") or 1)
         self.max_cost_usd = meta.get("max_cost_usd")
-        self.claude_account = meta.get("claude_account")
+        self.agent_account = meta.get("agent_account")
         self.tabpfn_left = meta.get("tabpfn_left")
         # A session from before endpoints ran on the API; a record that is there
         # is kept as it is, so one not valid is refused (`_endpoint`), never
@@ -1491,7 +1489,7 @@ class Host:
             raise CommandError(
                 f"timeout must be at least 60 seconds per fold, not {timeout!r}"
             )
-        self._check_agent(config)
+        self._check_agent(config, cmd.get("max_cost_usd"))
         audience = cmd.get("audience")
         if audience is not None and audience not in AUDIENCES:
             raise CommandError(
@@ -1504,17 +1502,26 @@ class Host:
             raise CommandError(f"max_cost_usd must be above 0, not {cost!r}")
 
     @staticmethod
-    def _check_agent(config: dict) -> None:
-        """Claude Code is there, and the agent's model and effort exist."""
+    def _check_agent(config: dict, max_cost_usd: object = None) -> None:
+        """The agent's model and effort exist, and its program is there.
+
+        A spending cap needs an agent that reports its spend as it goes.
+        """
         from autofit.core.agent import effort_level, model_id
-        from autofit.prerequisites import resolve_claude_executable
 
         try:
-            model_id(config.get("model"))
+            model = model_id(config.get("model"))
             effort_level(config.get("effort"))
-            resolve_claude_executable()
+            agent = agents.for_model(model)
+            agent.executable()
         except (ValueError, RuntimeError) as e:
             raise CommandError(str(e)) from None
+        if max_cost_usd is not None and not agent.live_cost:
+            raise CommandError(
+                f"{agent.program} reports its spend only as each turn ends, and one "
+                "turn can run the whole round, so a spending cap (max_cost_usd) "
+                "cannot hold: leave it out, or run the agent on a Claude model"
+            )
 
     def _prepare_fit(self) -> dict:
         """The new session's TabPFN, checked before the lock (`_check_tabpfn`)."""
@@ -1696,10 +1703,10 @@ class Host:
         from concurrent.futures import ThreadPoolExecutor
 
         # Asked while the TabPFN API answers, which holds up the start anyway.
-        with ThreadPoolExecutor(1, thread_name_prefix="claude-auth") as pool:
-            account = pool.submit(_claude_account)
+        with ThreadPoolExecutor(1, thread_name_prefix="agent-auth") as pool:
+            account = pool.submit(_agent_account, config.get("model"))
             tabpfn = self._tabpfn_budget(int(config.get("max_iterations") or 20))
-        self.claude_account = account.result()
+        self.agent_account = account.result()
         self.round = 1
         self.phase = "setup"
         self._baseline_unchecked = True
@@ -1716,7 +1723,7 @@ class Host:
             work_dir=str(self.work_dir),
             live=self.live_path,
             tabpfn=tabpfn,
-            claude_account=self.claude_account,
+            agent_account=self.agent_account,
         )
         af = Autofit(
             **{**config, "report_model": None},
@@ -1742,7 +1749,7 @@ class Host:
         # Refused now, not as a fit error later: this host may have been started
         # from somewhere without the token (the CLI in a shell; TabPFN is checked
         # in `_prepare_continue`), and a refused round must not count in `round`.
-        self._check_agent({**self.config, **_agent_choice(cmd)})
+        self._check_agent({**self.config, **_agent_choice(cmd)}, self.max_cost_usd)
         iterations = cmd.get("iterations")
         if iterations is not None and (
             not isinstance(iterations, int) or iterations < 1
@@ -1795,7 +1802,10 @@ class Host:
         self._new_round()
         # Both may have changed since the last round; nothing below waits for them.
         threading.Thread(
-            target=self._ask_accounts, name="accounts", daemon=True
+            target=self._ask_accounts,
+            args=(agent["model"],),
+            name="accounts",
+            daemon=True,
         ).start()
         extra = [str(n).strip() for n in cmd.get("notes") or [] if str(n).strip()]
         for text in extra:
@@ -1895,8 +1905,8 @@ class Host:
         if model == "agent":
             model = af.model
         session_dir = getattr(af, "session_dir_", None)
-        # Claude's usage limit would refuse the call: the template text stands.
-        if not model or not session_dir or self.stop_reason in ("stop", "claude_limit"):
+        # The agent's usage limit would refuse the call: the template text stands.
+        if not model or not session_dir or self.stop_reason in ("stop", "agent_limit"):
             self.text_done.set()
             return
         try:
@@ -2371,15 +2381,15 @@ class Host:
         elif etype == "agent.turn_limit":
             with self.lock:
                 self.stop_reason = self.stop_reason or "turn_limit"
-        elif etype == "agent.claude_limit" and event.get("ended"):
-            # The agent's Claude Code quit at the limit: the fit builds the model.
+        elif etype == "agent.limit" and event.get("ended"):
+            # The agent quit at its account's limit: the fit builds the model.
             with self.lock:
                 if self.stop_reason is None:
-                    self.stop_reason = "claude_limit"
+                    self.stop_reason = "agent_limit"
                     self.last_error = one_line(str(event.get("message") or ""))
-        elif etype == "agent.claude_limit":
+        elif etype == "agent.limit":
             # Before the event returns: the agent loop waits out the pause.
-            self._pause_at_limit("claude", str(event.get("message") or ""))
+            self._pause_at_limit("agent", str(event.get("message") or ""))
         elif etype == "agent.started":
             # Each agent run (a round, a restart) counts its spend from zero.
             self._usage_base = (self.agent_cost, self.agent_tokens)

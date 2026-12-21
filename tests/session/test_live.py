@@ -110,7 +110,7 @@ def test__render_live__fitting__refreshes_and_shows_what_runs(tmp_path: Path) ->
         running=[{"experiment": "004_logs", "description": "Logs of charges", "ts": 1}],
         pending=[],
         paused=False,
-        claude_account="api_key",
+        agent_account="api_key",
         labels={"data": "churn.csv"},
     )
 
@@ -136,7 +136,7 @@ def test__render_live__waiting__decision_in_chat(tmp_path: Path) -> None:
         running=[],
         pending=[{"experiment": "004_logs", "description": "Logs of charges"}],
         paused=False,
-        claude_account=None,
+        agent_account=None,
     )
 
     assert "Waits for your decision" in page and "approve or skip" in page
@@ -164,7 +164,7 @@ def test__render_live__diffs_for_logged_running_and_waiting_scripts(
         running=[{"experiment": "004_logs"}],
         pending=[{"experiment": "005_days"}],
         paused=False,
-        claude_account=None,
+        agent_account=None,
     )
 
     assert page.count("View diff") == 3
@@ -191,7 +191,7 @@ def test__render_live__unreadable_script__other_diffs_still_render(
         running=[],
         pending=[],
         paused=False,
-        claude_account=None,
+        agent_account=None,
     )
 
     assert "The session has ended" in page and "Adds a &lt;ratio&gt;" in page
@@ -209,7 +209,7 @@ def test__render_live__claude_plan__spend_at_api_prices(tmp_path: Path) -> None:
             running=[],
             pending=[],
             paused=False,
-            claude_account="plan",
+            agent_account="plan",
         )
 
     running, done = page("fitting"), page("fitted")
@@ -229,7 +229,7 @@ def test__render_live__done__no_refresh_and_links_the_report(tmp_path: Path) -> 
         running=[],
         pending=[],
         paused=False,
-        claude_account=None,
+        agent_account=None,
         report="/somewhere/autofit-report-ab12cd.html",
     )
 

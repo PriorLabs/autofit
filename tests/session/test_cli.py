@@ -430,7 +430,9 @@ def test__main__doctor_json_not_ready__exit_0_and_every_check(
 
     out = json.loads(capsys.readouterr().out)
     assert code == 0 and out["ok"] is False
-    assert all(set(c) == {"name", "ok", "detail", "fix"} for c in out["checks"])
+    assert all(
+        set(c) - {"optional"} == {"name", "ok", "detail", "fix"} for c in out["checks"]
+    )
     token = next(c for c in out["checks"] if c["name"] == "tabpfn_token")
     assert token["ok"] is False
     assert ("/af login" in token["fix"]) is by_plugin

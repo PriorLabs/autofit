@@ -706,7 +706,10 @@ def test__pause__agent_loop_over__refused_with_the_phase(harness: HostHarness) -
         ({"n_splits": 1}, "n_splits must be at least 2"),
         ({"n_repeats": 0}, "n_repeats must be at least 1 or auto"),
         ({"single_fold": "yes"}, "single_fold must be true or false"),
-        ({"model": "claude-sonnet-5-5"}, "the agent runs on claude-opus-5-5 or"),
+        (
+            {"model": "claude-sonnet-5-5"},
+            "the agent runs on claude-opus-5-5, claude-fable-5-2",
+        ),
         ({"effort": "extreme"}, "unknown effort level 'extreme'"),
     ],
 )
@@ -1044,10 +1047,53 @@ def test__continue__new_model_and_effort__this_round_and_the_next_use_them(
     assert (config["model"], config["effort"]) == ("claude-fable-5-2", "max")
 
 
+def test__continue__another_agent__its_account_asked_not_the_last_rounds(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit.session import host as host_module
+
+    monkeypatch.setattr(
+        host_module,
+        "_agent_account",
+        lambda model: "api_key" if str(model).startswith("gpt-") else "plan",
+    )
+    _fit(harness, tmp_path)
+    harness.wait_for(lambda e: e["type"] == "report.text")
+    assert harness.host.agent_account == "plan"
+    # The round's agent quits at once: only who pays matters here.
+    monkeypatch.setattr(host_module.Host, "_check_agent", staticmethod(lambda *a: None))
+
+    after = len(harness.events)
+    harness.request({"type": "continue", "iterations": 1, "model": "codex"})
+    harness.wait_for(lambda e: e["type"] in ("fit.result", "fit.error"), after=after)
+
+    assert harness.host.agent_account == "api_key"
+    assert read_meta(harness.host.session_dir)["agent_account"] == "api_key"
+
+
+def test__fit__spending_cap_with_an_agent_that_reports_at_turn_end__refused(
+    harness: HostHarness, tmp_path: Path
+) -> None:
+    csv = churn_csv(tmp_path / "churn.csv")
+
+    reply = harness.request(
+        {
+            "type": "fit",
+            "data": {"csv": str(csv), "target": "churn"},
+            "config": {**CONFIG, "model": "codex"},
+            "max_cost_usd": 5,
+        }
+    )
+
+    assert reply["type"] == "host.error"
+    assert "spending cap (max_cost_usd) cannot hold" in reply["message"]
+    assert harness.host.state == "idle"
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"model": "haiku"}, "the agent runs on claude-opus-5-5 or"),
+        ({"model": "haiku"}, "the agent runs on claude-opus-5-5, claude-fable-5-2"),
         ({"effort": "extreme"}, "unknown effort level 'extreme'"),
     ],
 )
@@ -1306,12 +1352,12 @@ def test__continue__final_model_failed_after_the_budget__rebuilt_without_experim
     assert host.messages[-1]["state"] == "note"
 
 
-def test__continue__claude_limit_after_the_whole_budget__runs_five_more(
+def test__continue__agent_limit_after_the_whole_budget__runs_five_more(
     harness: HostHarness, tmp_path: Path
 ) -> None:
     _fit(harness, tmp_path, max_iterations=6)
     # The fit built the model from the best so far: nothing to rebuild.
-    harness.host.stop_reason = "claude_limit"
+    harness.host.stop_reason = "agent_limit"
 
     reply = harness.request({"type": "continue"})
     harness.wait_for(lambda e: e["type"] == "fit.result" and e["round"] == 2)
@@ -2134,10 +2180,10 @@ def test__ask_accounts__on_an_endpoint__no_tokens_asked(
 
     asked: list[bool] = []
     monkeypatch.setattr(usage, "tokens_left", lambda: asked.append(True))
-    monkeypatch.setattr(host_module, "_claude_account", lambda: None)
+    monkeypatch.setattr(host_module, "_agent_account", lambda model: None)
     harness.host.tabpfn = settings.parse("http://gpu:8080").to_dict()
 
-    harness.host._ask_accounts()
+    harness.host._ask_accounts("claude-opus-5-5")
 
     assert asked == []
 

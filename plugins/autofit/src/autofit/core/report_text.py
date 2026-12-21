@@ -20,7 +20,6 @@ import json
 import logging
 import re
 import secrets
-import subprocess
 import time
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
@@ -284,64 +283,31 @@ def _prompt(facts: dict, problems: list[str] | None = None) -> str:
 
 
 def report_model_id(model: str) -> str:
-    """The Claude model id the report's text asks for.
+    """The model id the report's text asks for, of any agent's.
 
-    Any Claude model, not only the ones the agent may run on; `anthropic/` may
-    lead.
+    Any model of an agent, not only the ones it runs experiments on: `claude-*`
+    (`anthropic/` may lead) or `gpt-*` (`openai/` may lead).
     """
-    name = str(model).strip().removeprefix("anthropic/")
-    if not name.startswith("claude-"):
-        raise ValueError(f"the report text runs on a Claude model, not {model!r}")
-    return name
+    from autofit import agents
+
+    agents.for_model(model)  # ValueError for a model no agent runs
+    return str(model).strip().removeprefix("anthropic/").removeprefix("openai/")
 
 
-def claude_complete(
+def agent_complete(
     system: str, prompt: str, model: str, timeout: float
 ) -> tuple[str, float]:
-    """One answer from Claude Code headless (`claude -p`): its text and its cost.
+    """One answer from the agent of `model`, headless and without tools.
 
-    No tools, no settings, MCP servers or session of the user's; the user's
-    Claude Code login or `ANTHROPIC_API_KEY` pays, as for the agent.
+    No settings, MCP servers or session of the user's; the user's login to the
+    agent (or its API key) pays, as for the experiments.
     """
-    from autofit.core.agent import _build_env
-    from autofit.prerequisites import resolve_claude_executable
+    from autofit import agents
 
-    argv = [
-        resolve_claude_executable(),
-        "-p",
-        "--output-format",
-        "json",
-        "--setting-sources",
-        "",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-        "--model",
-        report_model_id(model),
-        "--tools",
-        "",
-        "--system-prompt",
-        system,
-    ]
-    done = subprocess.run(
-        argv,
-        input=prompt,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=_build_env(),
-        check=False,
+    model = report_model_id(model)
+    return agents.for_model(model).ask(
+        system, prompt, model, timeout, agents.child_env()
     )
-    try:
-        out = json.loads(done.stdout)
-    except json.JSONDecodeError:
-        out = None
-    if done.returncode != 0 or not isinstance(out, dict) or out.get("is_error"):
-        detail = (done.stderr or done.stdout or "").strip().splitlines()
-        raise RuntimeError(
-            f"claude exited {done.returncode}: "
-            + (detail[-1] if detail else "no output")
-        )
-    return str(out.get("result") or ""), float(out.get("total_cost_usd") or 0.0)
 
 
 def with_counts(groups: list[dict], facts: dict) -> list[dict]:
@@ -467,7 +433,7 @@ def write_text(
         return template_text(facts, note="no language model was asked")
     if not facts.get("experiments"):
         return template_text(facts, note="no experiments to write about")
-    complete = complete or claude_complete
+    complete = complete or agent_complete
     end = time.monotonic() + deadline_s
     cost = 0.0
     problems: list[str] | None = None
@@ -479,7 +445,7 @@ def write_text(
             break
         try:
             reply, spent = complete(_SYSTEM, _prompt(facts, problems), model, left)
-        except Exception as e:  # no claude, no login, a timeout: the template
+        except Exception as e:  # no agent, no login, a timeout: the template
             _logger.warning("Report text: %s", e)
             text = template_text(facts, note=f"{model} could not be asked: {e}")
             text["cost_usd"] = cost

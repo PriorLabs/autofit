@@ -508,13 +508,14 @@ def test__add_text__the_saved_page_gets_the_models_text(tmp_path: Path) -> None:
     assert saved["text"]["groups"][0]["tried"] == 2
 
 
-def test__report_model_id__any_claude_model_not_only_the_agents() -> None:
+def test__report_model_id__any_model_of_an_agent_not_only_the_loops() -> None:
     from autofit.core.report_text import report_model_id
 
     assert report_model_id("claude-sonnet-5-5") == "claude-sonnet-5-5"
     assert report_model_id("anthropic/claude-haiku-5-5") == "claude-haiku-5-5"
-    with pytest.raises(ValueError, match="Claude model"):
-        report_model_id("gpt-6")
+    assert report_model_id("openai/gpt-6-luna") == "gpt-6-luna"
+    with pytest.raises(ValueError, match="no agent runs 'gemini-3'"):
+        report_model_id("gemini-3")
 
 
 def test__render_html__sections_and_agent_text_escaped(tmp_path: Path) -> None:

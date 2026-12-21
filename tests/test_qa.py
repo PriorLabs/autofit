@@ -1022,9 +1022,9 @@ def test__watch__returns_the_scenarios_that_need_their_driver(tmp_path: Path) ->
             "ended": fitting | {"phase": "done"},
             "waiting": fitting | {"pending": [{"experiment": "004"}]},
             "limited": fitting
-            | {"paused": True, "control": {"limit": {"kind": "claude"}}},
+            | {"paused": True, "control": {"limit": {"kind": "agent"}}},
             "failed": fitting | {"phase": "idle", "last_error": "upload failed"},
-            # The agent quit at Claude's limit; the retrain still runs.
+            # The agent quit at its account's limit; the retrain still runs.
             "retraining": fitting | {"phase": "retrain", "last_error": "limit hit"},
             "finished": fitting | {"phase": "done"},
             "skipped": fitting | {"phase": "done"},
@@ -1039,7 +1039,7 @@ def test__watch__returns_the_scenarios_that_need_their_driver(tmp_path: Path) ->
     lines = out.stdout.splitlines()[1:]
     assert sorted(line.split("\t", 1)[1] for line in lines) == [
         "agent\t1 pending",
-        "agent\tpaused, limit claude",
+        "agent\tpaused, limit agent",
         "done\tfit done",
         "idle\tfit idle, error: upload failed",
     ]

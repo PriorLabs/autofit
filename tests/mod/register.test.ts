@@ -1709,6 +1709,23 @@ describe('the doctor on its own', () => {
     expect(w.statuses).toEqual([])
   })
 
+  test('an optional agent not signed in: blocks nothing, the release kept', async ($, on) => {
+    const codex = { name: 'codex_login', ok: false, optional: true, detail: 'Codex is not signed in', fix: 'Run `codex login` once.' }
+    const checks = [...CHECKS, codex]
+    const w = world(on, () => FITTING, {
+      firstRun: true,
+      settings: { tui: 'fullscreen' },
+      answer: argv => (argv[1] === 'doctor' ? ok({ ok: true, checks, text: 'Autofit is ready.' }) : undefined),
+    })
+
+    await $.session.start(SESSION)
+    await $.ui.render(footer(true))
+    await w.clock.advance(SCAN_MS)
+
+    expect(w.statuses).toEqual([])
+    expect(w.store.get('doctorChecked')).toBe(w.release())
+  })
+
   test('no token: named every session until fixed, the layout held back until then', async ($, on) => {
     const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Create one.' }, CHECKS[1]]
     const w = world(on, () => FITTING, { answer: argv => (argv[1] === 'doctor' ? ok({ ok: false, checks: noToken, text: 'not ready' }) : undefined) })
@@ -3338,7 +3355,7 @@ describe('sidebar', () => {
   test('the numbers: time per experiment and left, TabPFN tokens left, Claude at API prices on a plan', async ($, on) => {
     const w = world(on, () => ({
       ...FITTING,
-      claude_account: 'plan',
+      agent_account: 'plan',
       pace: { experiments: 2, seconds_each: 150, seconds_left: 5130 },
       tabpfn_left: { left: 2_400_000, period: 'daily', resets: '2026-11-28 00:00:00 UTC' },
     }))
@@ -3355,7 +3372,7 @@ describe('sidebar', () => {
   })
 
   test('the numbers: once the fit ends, the cost is Claude Code’s own figure, at API prices on a plan', async ($, on) => {
-    const w = world(on, () => ({ ...FINISHED, claude_account: 'plan', llm_cost_usd: 0.29 }))
+    const w = world(on, () => ({ ...FINISHED, agent_account: 'plan', llm_cost_usd: 0.29 }))
 
     await $.session.start(SESSION)
     await w.clock.settle()
@@ -4034,7 +4051,7 @@ describe('modeLabel', () => {
   })
 
   test("ended at Claude's limit (its Claude Code quit): to continue after it resets", () => {
-    expect(endText({ ...FINISHED, stop_reason: 'claude_limit' })).toBe(
+    expect(endText({ ...FINISHED, stop_reason: 'agent_limit' })).toBe(
       "ended early at Claude's usage limit; continue once it resets",
     )
   })

@@ -305,6 +305,11 @@ A run uses two paid services:
   model as the agent in that round. This separate call receives the session's
   scores and experiment descriptions, never rows of your data. The sidebar shows the
   spend so far (`cost`).
+- **Or Codex.** Ask Claude to run the agent on Codex (`gpt-6.3-astra` or
+  `gpt-6.2-astra`, `--model codex` on the command line) and the agent is a
+  `codex exec` process instead, on your Codex sign-in: your ChatGPT plan or an
+  OpenAI API key. Codex reports its spend only as each turn ends, so the
+  spend shows late and a spending cap is not available with it.
 - **TabPFN API.** Every experiment fits and scores its folds on the API, which
   is [metered](https://docs.priorlabs.ai/api/metering).
 
@@ -342,6 +347,30 @@ shell timeouts for experiment runs, and Claude Code's background tasks turned
 off. Its shell is not sandboxed: it can reach the network and install packages
 like any command you run yourself. The agent is told to work only in the
 session's folder, but nothing enforces that.
+
+### How the agent runs on Codex
+
+With a Codex model, Autofit runs `codex exec --json` in the session's folder, one
+process per turn, and resumes the same thread for the next turn. Its options:
+
+- `--ignore-user-config` and `--ignore-rules`, and a Codex folder of the run's
+  own (`CODEX_HOME`) that holds only a link to your `auth.json`: none of your
+  own Codex settings, rules, `AGENTS.md`, skills or hooks apply to it. When
+  Codex renews your sign-in during a run, Autofit copies it back to your own
+  folder. If you keep your sign-in in the system keychain instead of
+  `auth.json`, the agent runs on your own Codex folder.
+- `sandbox_mode="workspace-write"` with network access: its commands can write
+  only in the session's folder and Autofit's message inbox, and reach the
+  network, which the TabPFN API needs. `approval_policy="never"`: a command the
+  sandbox refuses fails, and the agent reads why.
+- A plain shell, not a login shell, with your whole environment, including
+  variables named like `*TOKEN*` that Codex drops by default (`TABPFN_TOKEN` is
+  one).
+
+Codex takes no message during a turn, so the messages you send reach it after
+the experiment it is running, printed with that experiment's output, or with its
+next turn. The report summary on Codex runs with its shell turned off, in an
+empty folder, with no Autofit tokens in its environment.
 
 ### What the plugin does in your Claude Code
 

@@ -58,7 +58,7 @@ A run, start to end:
   autofit login                                  # sign in to the TabPFN API
                                                  # (or `autofit configure`: your
                                                  # own TabPFN endpoint instead)
-  autofit doctor                                 # token, Claude Code, its login, uv
+  autofit doctor                                 # token, the agent, its login, uv
   autofit start churn.csv --target churn --context "one row per customer"
   autofit wait                                   # until it needs you or ends
   autofit steer "Tenure is in months; try ratios against it."
@@ -113,8 +113,9 @@ METRICS = (
 
 # The agent's settings, for `start` and `continue`; the host checks them.
 _MODEL_HELP = (
-    "the model the agent runs on: claude-opus-5-5 (opus) or claude-fable-5-2 "
-    "(fable), stronger and twice the price per token"
+    "the model the agent runs on, which also picks the agent: claude-opus-5-5 "
+    "(opus) or claude-fable-5-2 (fable), stronger and twice the price per token, "
+    "run Claude Code; gpt-6.3-astra (codex) or gpt-6.2-astra run Codex"
 )
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 _EFFORT_HELP = "how hard the agent thinks; higher is slower and costs more"
@@ -466,9 +467,10 @@ def _render(command: str, out: dict | list) -> str:
     if command == "status":
         return _render_status(out)
     if command == "doctor":
+        # A failed optional check (an agent besides the default) blocks nothing.
         rows = [
-            f"{'ok ' if c['ok'] else 'NO '} {c['detail']}"
-            + ("" if c["ok"] else f"\n    {c['fix']}")
+            f"{'ok ' if c['ok'] else 'tip' if c.get('optional') else 'NO '} "
+            f"{c['detail']}" + ("" if c["ok"] else f"\n    {c['fix']}")
             for c in out["checks"]
         ]
         if "tabpfn_tokens_left" in out:
@@ -884,7 +886,7 @@ def _parser() -> argparse.ArgumentParser:
     start.add_argument("--model", help=f"{_MODEL_HELP} (default claude-opus-5-5)")
     start.add_argument(
         "--report-model",
-        help="the Claude model that writes the report's text. Defaults to the "
+        help="the model that writes the report's text. Defaults to the "
         "agent's model for each round. Use 'none' for template text.",
     )
     start.add_argument(
@@ -1051,7 +1053,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add("results", "the best experiment, the ensemble and the files")
     doctor = add(
-        "doctor", "check that Autofit can run here: token, Claude Code, its login, uv"
+        "doctor", "check that Autofit can run here: token, the agent, its login, uv"
     )
     doctor.add_argument(
         "--tokens",

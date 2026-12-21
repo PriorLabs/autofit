@@ -12,13 +12,15 @@ import pytest
 # under `core/` and `session/` load.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-# The real Claude Code must never run from a test (it would use the login): a
-# `claude` that refuses comes first on PATH. Session tests put their fake ahead.
+# The real Claude Code and Codex must never run from a test (they would use the
+# login): a `claude` and a `codex` that refuse come first on PATH. Tests that need
+# one put their fake ahead.
 _REFUSE = Path(tempfile.mkdtemp(prefix="autofit-tests-bin-"))
-(_REFUSE / "claude").write_text(
-    '#!/bin/sh\necho "the real claude must not run in tests" >&2\nexit 97\n'
-)
-(_REFUSE / "claude").chmod(0o755)
+for _agent in ("claude", "codex"):
+    (_REFUSE / _agent).write_text(
+        f'#!/bin/sh\necho "the real {_agent} must not run in tests" >&2\nexit 97\n'
+    )
+    (_REFUSE / _agent).chmod(0o755)
 os.environ["PATH"] = f"{_REFUSE}:{os.environ['PATH']}"
 
 # Without keys, a test that would reach the TabPFN API or an LLM provider fails

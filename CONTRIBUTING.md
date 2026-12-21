@@ -35,6 +35,7 @@ writes the plugin API's types to `plugins/autofit/.claude-plugin/types/`
 | Path | Contents |
 | --- | --- |
 | `plugins/autofit/src/autofit/core` | The Autofit loop: agent, evaluation, ensemble, TabPFN API calls |
+| `plugins/autofit/src/autofit/agents` | The programs the agent can run in (Claude Code, Codex), one module each; standard library only |
 | `plugins/autofit/src/autofit/session` | Background host, CLI and MCP server |
 | `plugins/autofit/hooks`, `skills`, `.claude-plugin`, `.mcp.json` | The Claude Code plugin |
 | `tests/` | Python tests, and the plugin's UI tests in `tests/mod` (`run.sh` runs them) |
@@ -67,8 +68,15 @@ uv run --only-group zizmor zizmor .github  # when you change .github/
 CI runs the same checks, with the Python tests on Linux and macOS and on
 Python 3.11 and 3.13. Without `GH_TOKEN`, zizmor skips its online audits (for
 example, that each pinned SHA belongs to its action's repository); CI runs them
-with its read-only token. The tests fake Claude and the TabPFN API, so they need
-no keys.
+with its read-only token. The tests fake Claude Code, Codex and the TabPFN API, so
+they need no keys.
+
+To add another program for the agent to run in, write a module in
+`plugins/autofit/src/autofit/agents` with an `Agent` and a `Session` (see
+`base.py`; `codex.py` is the shorter example) and add it to `AGENTS` in
+`__init__.py`. Add its models to `AgentModel` in `session/mcp_server.py` (a test
+checks the two lists match) and its setup checks to `CHECK_TOPICS` in
+`hooks/register.ts`, and fake it in the tests as `tests/core/codex_stub.py` does.
 
 To try Autofit live, the way a user does, ask Claude Code in this repository for
 `/autofit-qa` (`smoke`, `full`, scenario names, or a test described in your own
