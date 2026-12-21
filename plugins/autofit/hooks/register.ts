@@ -2197,7 +2197,7 @@ export function register(on: On, _options: PluginOptions = {}) {
               ? 'Autofit: the sidebar, or steer the session (pause, approval on, approve, edit, budget, …)'
               : `Autofit: short for /${COMMAND}`,
           argumentHint:
-            '[p pause/resume|a approval on/off|1 approve|2 skip|steer <text>|edit <text>|budget <n>|stop|diff <exp>|recap|sessions|doctor]',
+            '[p pause/resume|a approval on/off|1 approve|2 skip|steer <text>|edit <text>|budget <n>|stop|diff <exp>|export [exp]|recap|sessions|doctor]',
           immediate: true,
         })
       } catch (error) {
