@@ -1366,8 +1366,9 @@ describe('/af', () => {
 
     expect(w.runs).toContainEqual(['autofit', 'export', '-s', 'a1b2c3'])
     expect(w.runs).toContainEqual(['autofit', 'export', '--experiment', '6', '-s', 'a1b2c3'])
-    expect(final.text).toBe('Wrote recipe.py: final model')
-    expect(one.text).toBe('Wrote recipe.py: 6')
+    const here = '\n\nHere: say "open the notebook", and Claude opens it in your browser.'
+    expect(final.text).toBe('Wrote recipe.py: final model' + here)
+    expect(one.text).toBe('Wrote recipe.py: 6' + here)
   })
 
   test('/af log prints the agent log as the CLI writes it', async ($, on) => {
