@@ -261,6 +261,21 @@ def test__export__twice__same_bytes(churn: Path, tmp_path: Path) -> None:
     assert first["command"] in first["text"]
 
 
+def test__export__command__paths_that_work_from_the_current_folder(
+    churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train = _train_csv(churn).resolve()
+    recipe = (tmp_path / "my recipe.py").resolve()
+
+    monkeypatch.chdir(tmp_path)
+    beside_the_recipe = export_recipe(churn, output=recipe)["command"]
+    monkeypatch.chdir(train.parent)
+    beside_the_data = export_recipe(churn, output=recipe)["command"]
+
+    assert beside_the_recipe == f"uv run 'my recipe.py' --train {train} new_rows.csv"
+    assert beside_the_data == f"uv run '{recipe}' --train train.csv new_rows.csv"
+
+
 def test__export__script_changed_since_the_run__refused(
     blend: Path, tmp_path: Path
 ) -> None:

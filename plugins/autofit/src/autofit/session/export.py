@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import html
 import json
+import shlex
 import textwrap
 from importlib import metadata
 from pathlib import Path
@@ -106,8 +107,18 @@ def export_recipe(
     return {
         "recipe": str(path.resolve()),
         "experiments": [m["key"] for m in members],
-        "command": f"uv run {path.name} --train {train_file} new_rows.csv",
+        "command": (
+            f"uv run {_from_here(path)} --train {_from_here(data['csv'])} new_rows.csv"
+        ),
     }
+
+
+def _from_here(path: str | Path) -> str:
+    """A path as a shell word: relative to the current folder when it is inside it."""
+    path, here = Path(path).resolve(), Path.cwd().resolve()
+    return shlex.quote(
+        str(path.relative_to(here) if path.is_relative_to(here) else path)
+    )
 
 
 def _member(directory: Path, weight: float, X: pd.DataFrame, y: pd.Series) -> dict:
