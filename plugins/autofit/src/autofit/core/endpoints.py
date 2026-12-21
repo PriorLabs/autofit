@@ -107,6 +107,9 @@ _QUICK_TIMEOUT_S = 5.0
 # The most the test prediction of `check` may take, well under the 120 s a
 # session's caller waits for its start (`control.REPLY_TIMEOUT_S`).
 _CHECK_TIMEOUT_S = 75.0
+# The most the whole check may take: a test prediction later than this fails,
+# since a session's caller may have given up on its start by then.
+_CHECK_DEADLINE_S = 90.0
 
 
 class EndpointError(RuntimeError):
@@ -763,6 +766,7 @@ def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
     estimator every experiment uses, with `key` in place of the saved one. For
     setup and a session's start; the doctor only asks `reachable`.
     """
+    began = time.monotonic()
     quick = reachable(endpoint, key)
     if not quick.ok:
         return quick
@@ -796,6 +800,14 @@ def check(endpoint: settings.Endpoint, key: str | None = None) -> Check:
             f"{proba.shape} for 2 rows of 2 classes",
         )
     seconds = time.monotonic() - started
+    if (took := time.monotonic() - began) > _CHECK_DEADLINE_S:
+        # Each request has its own limits; together they can still outlast the
+        # caller (a slow S3 upload, a slow connect and a slow answer).
+        return Check(
+            False,
+            f"{where} answered a test prediction, but the check took {took:.0f} s: "
+            f"more than the {_CHECK_DEADLINE_S:.0f} s a session's start waits",
+        )
     return Check(
         True,
         f"{MODEL_NAME} on {where} answered a test prediction in {seconds:.1f} s",

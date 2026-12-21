@@ -617,3 +617,14 @@ def test_check__shorter_limits_than_an_experiments(
     endpoint = settings.parse(url, **({"s3": s3} if s3 else {}))
 
     assert endpoints._check_timeouts(endpoint) == limits
+
+
+def test_check__a_test_prediction_too_late__fails(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Any check takes longer than this.
+    monkeypatch.setattr(endpoints, "_CHECK_DEADLINE_S", -1.0)
+
+    result = endpoints.check(settings.parse(server.url))
+
+    assert not result.ok and "a session's start waits" in result.detail
