@@ -26,6 +26,8 @@ from autofit.core import get_model
 from autofit.core.data import load_data
 from autofit.core.evaluate import _ROWWISE_CHECK_ROWS, transform_steps
 from autofit.core.metrics import display_name
+from autofit.core.report_facts import build_facts
+from autofit.core.report_html import scores_chart
 from autofit.records import FINAL_MODEL_FILE, experiment_dir_name
 from autofit.session import sessions
 from autofit.session.progress import find_session_dir
@@ -39,6 +41,12 @@ _PINNED = ("numpy", "pandas", "scikit-learn", "tabpfn-client")
 # The marimo release the notebook's layout was written for and checked with.
 _MARIMO = "0.26.1"
 _REPOSITORY = "https://github.com/PriorLabs/autofit"
+# `scores_chart` leaves a point's label to its page's stylesheet, which shows it on
+# hover. A notebook has no such stylesheet, so the drawing carries the rules.
+_HOVER = (
+    "<style>.hv .tip{opacity:0;pointer-events:none}"
+    ".hv:hover .tip,.hv:focus .tip{opacity:1}</style>"
+)
 
 
 def export_recipe(
@@ -82,6 +90,9 @@ def export_recipe(
     members = [
         _member(exp / key, weight, X, y) for key, weight in sorted(weights.items())
     ]
+    task = meta["config"]["task"]
+    # A final model of one experiment has no blend score.
+    score = final["score"] if len(members) > 1 else members[0]["score"]
     path = Path(output) if output else Path.cwd() / f"{name}.py"
     train_file = Path(data["csv"]).name
     text = _notebook(
@@ -90,10 +101,10 @@ def export_recipe(
         data=train_file,
         target=data["target"],
         features=list(X.columns),
-        task=meta["config"]["task"],
+        task=task,
         metric=display_name(meta["metric"]),
-        # A final model of one experiment has no blend score.
-        score=final["score"] if len(members) > 1 else members[0]["score"],
+        score=score,
+        chart=_chart(exp, task, members, score if len(members) > 1 else None),
         versions=json.loads((session_dir / sessions.MODEL_VERSIONS).read_text()),
         file=path.name,
     )
@@ -111,6 +122,37 @@ def export_recipe(
             f"uv run {_from_here(path)} --train {_from_here(data['csv'])} new_rows.csv"
         ),
     }
+
+
+def _chart(exp: Path, task: str, members: list[dict], blend_score: float | None) -> str:
+    """The session's experiments by score, as the report draws them.
+
+    A ring marks the recipe's experiments, and a line its score when it blends
+    several.
+    """
+    facts = build_facts(exp, task=task)
+    keys = {m["key"] for m in members}
+    points = [
+        {
+            "number": x["number"],
+            "score": x["score"],
+            "baseline": x["baseline"],
+            "up": bool(x["beats_baseline"]),
+            "member": x["id"] in keys,
+            "label": f"{x['id']}: {x['score_text']}"
+            + (f" · {x['change_text']}" if x["change_text"] else ""),
+        }
+        for x in facts["experiments"]
+    ]
+    svg = scores_chart(
+        points,
+        baseline=(facts.get("baseline") or {}).get("score"),
+        final=blend_score,
+        final_label="this recipe",
+        greater=facts["metric"]["greater_is_better"],
+    )
+    # One element on a line, so the file stays readable as text.
+    return svg.replace(">", ">" + _HOVER, 1).replace("><", ">\n<")
 
 
 def _from_here(path: str | Path) -> str:
@@ -246,6 +288,7 @@ def _text(markdown: str) -> str:
 def _notebook(
     members: list[dict],
     *,
+    chart: str,
     session: str,
     data: str,
     target: str,
@@ -278,6 +321,15 @@ def _notebook(
             "rows and writes `new_rows.predictions.csv`. The API key comes from the "
             "`TABPFN_TOKEN` environment variable."
         ),
+        _text(
+            "## Where it comes from\n\n"
+            f"Every experiment of session `{session}`, in the order it ran, by "
+            f"{metric}; up is better. A ring marks the ones in this recipe, the "
+            "dashed line is plain TabPFN, and the stepped line is the best so far. "
+            "Hover a point for its name and score."
+        ),
+        "@app.cell(hide_code=True)\ndef _():\n"
+        f'    mo.Html(r"""\n{textwrap.indent(chart, "    ")}\n    """)\n',
         _text(
             "## 1. The experiments\n\n"
             "Each function below builds one experiment's pipeline: its feature "

@@ -223,6 +223,9 @@ def test__export__recipe__a_valid_marimo_notebook_with_a_chapter_for_each_experi
     assert "Tenure in years, and how common each plan is." in text
     assert "class TenureYears(BaseEstimator, TransformerMixin):" in text
     assert "evaluate(" not in text
+    # The chart of the session's experiments: a ring on each of the recipe's two.
+    assert text.count("<svg ") == 1 and text.count('r="11"') == 2
+    assert "this recipe 0.9100" in text
 
 
 def test__export__recipe__build_model_imports_from_other_code(
