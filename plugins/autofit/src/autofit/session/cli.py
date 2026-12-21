@@ -91,7 +91,7 @@ SECTIONS = (
     ),
     ("Review each experiment", ("approval", "approve", "edit", "skip", "diff")),
     ("The final model", ("pin", "exclude", "unpin", "single", "continue")),
-    ("Use the model", ("predict", "score")),
+    ("Use the model", ("predict", "score", "export")),
     ("Sessions", ("sessions", "name", "archive")),
     ("Report a problem", ("feedback",)),
 )
@@ -292,6 +292,13 @@ def _run(args: argparse.Namespace) -> dict | list:
             output=args.output,
             tables=_tables(args.table),
             experiment=args.experiment[0] if args.experiment else None,
+            session_root=root,
+        )
+    if args.command == "export":
+        return control.export(
+            args.session,
+            experiment=args.experiment,
+            output=args.output,
             session_root=root,
         )
     if args.command == "score":
@@ -1170,6 +1177,18 @@ def _parser() -> argparse.ArgumentParser:
         scored,
         "a new version of a lookup table the session started with; give every one, "
         "or none to keep the ones the model was fit with",
+    )
+    exported = add(
+        "export", "write the model as a recipe: one notebook that fits and predicts"
+    )
+    exported.add_argument(
+        "--experiment",
+        help="export this experiment alone (its number or name), not the final model",
+    )
+    exported.add_argument(
+        "-o",
+        "--output",
+        help="the file to write (default: autofit_recipe_<session>.py, here)",
     )
     based = add("base", "build the next experiments on this one")
     based.add_argument("experiment", help="its number or name (one that ran)")

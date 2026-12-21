@@ -1701,6 +1701,30 @@ def csv_cells(path: str | Path, *, up_to: int | None = None) -> int:
     return rows * columns
 
 
+def export(
+    ref: str | None,
+    *,
+    experiment: str | None = None,
+    output: str | Path | None = None,
+    session_root: str | Path | None = None,
+) -> dict:
+    """Write the session's model as a recipe: one notebook that fits and predicts.
+
+    The final model, or with `experiment` (a number, name or folder) that
+    experiment alone. `output` is the file to write; without it, a file named for
+    the session in the current folder (`export.export_recipe`).
+    """
+    from autofit.session import export as recipes
+
+    info = sessions.find_session(ref, session_root)
+    out = recipes.export_recipe(info.session_dir, experiment, output)
+    text = (
+        f"Wrote {out['recipe']}: {', '.join(out['experiments'])}.\n"
+        f"Predict with it:\n  {out['command']}"
+    )
+    return {"session_id": info.session_id, **out, "text": text}
+
+
 def predict(
     ref: str | None,
     data: str | Path,
