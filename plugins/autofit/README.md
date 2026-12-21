@@ -384,7 +384,9 @@ Both keep running after you close Claude Code, writing `host.log` and
 `autofit stop`); it finishes with the best model so far.
 
 Signing in saves the token to `~/.autofit/login_token`, readable by you only;
-`TABPFN_TOKEN`, when set, is used before it.
+`TABPFN_TOKEN`, when set, is used before it, unless the TabPFN API refuses it.
+`/af login --force` (`autofit login --force` in a terminal) signs in again while
+the sign-in is still valid, for another account.
 
 To uninstall, run `/plugin uninstall autofit@priorlabs`. Autofit's own files stay
 in `~/.autofit` (sessions, feedback zips, the saved token and the `autofit`

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -137,6 +138,35 @@ def test__tokens_left__signed_in_anew__asks_with_the_new_token(
     assert tokens_left() is not None
     assert models._token_in_use == used
     assert handed == ([used] if used != "tok-old" else [])
+
+
+def test__tokens_left__tabpfn_token_refused__asks_again_with_the_sign_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The MCP server never fits: its questions about the account must switch to
+    # the sign-in themselves, or the budget and the quotes are lost.
+    monkeypatch.setattr(usage, "_authorize_newest", models._authorize_newest)
+    handed: list[str] = []
+    monkeypatch.setattr(models.tabpfn_client, "set_access_token", handed.append)
+    monkeypatch.setattr(models, "_token_in_use", None)
+    monkeypatch.setenv("TABPFN_TOKEN", "tok-env")
+    (tmp_path / "login").write_text("tok-saved\n")
+    monkeypatch.setenv("AUTOFIT_LOGIN_TOKEN_FILE", str(tmp_path / "login"))
+    asked: list[str] = []
+
+    def get_api_usage(access_token: object = None) -> object:
+        asked.append(models._token_in_use)
+        if models._token_in_use == "tok-env":
+            raise RuntimeError("Fail to call get_api_usage: [HTTP 401] Invalid token.")
+        return _usage()
+
+    monkeypatch.setattr(ServiceClient, "get_api_usage", get_api_usage)
+
+    assert tokens_left() is not None
+    assert asked == ["tok-env", "tok-saved"] and handed == ["tok-env", "tok-saved"]
+    # Asked again: the sign-in at once.
+    assert tokens_left() is not None
+    assert asked[2:] == ["tok-saved"]
 
 
 def test__experiment_tokens__each_fold_size_quoted_once__summed(

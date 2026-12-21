@@ -19,6 +19,7 @@ import {
   SETUP_SCRIPT,
   SIGNED_IN,
   SIGNED_IN_SHOWN_MS,
+  SIGNED_IN_VARIABLE_FIRST,
   IDLE_POLL_MS,
   SCAN_MS,
   WAKE_AFTER_MS,
@@ -1386,7 +1387,7 @@ describe('/af', () => {
   })
 
   test('/af doctor: no token and the classic layout, each with its fix', async ($, on) => {
-    const checks = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Create a token.' }, CHECKS[1]]
+    const checks = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', cause: 'no_token', fix: 'Create a token.' }, CHECKS[1]]
     const w = world(on, () => FITTING, { answer: argv => (argv[1] === 'doctor' ? ok({ ok: false, checks, text: 'not ready' }) : undefined) })
 
     await $.session.start(SESSION)
@@ -1710,7 +1711,7 @@ describe('the doctor on its own', () => {
   })
 
   test('no token: named every session until fixed, the layout held back until then', async ($, on) => {
-    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Create one.' }, CHECKS[1]]
+    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', cause: 'no_token', fix: 'Create one.' }, CHECKS[1]]
     const w = world(on, () => FITTING, { answer: argv => (argv[1] === 'doctor' ? ok({ ok: false, checks: noToken, text: 'not ready' }) : undefined) })
 
     await $.session.start(SESSION)
@@ -1724,7 +1725,7 @@ describe('the doctor on its own', () => {
   })
 
   test('no token at the first session: the layout waits for the session it is fixed in', async ($, on) => {
-    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Create one.' }, CHECKS[1]]
+    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', cause: 'no_token', fix: 'Create one.' }, CHECKS[1]]
     const w = world(on, () => FITTING, {
       firstRun: true,
       answer: argv => (argv[1] === 'doctor' ? ok({ ok: false, checks: noToken, text: 'not ready' }) : undefined),
@@ -1739,7 +1740,7 @@ describe('the doctor on its own', () => {
   })
 
   test('/af login: the code under the prompt, the browser opened; approved, "signed in" for a moment, then the doctor runs again and the line clears', async ($, on) => {
-    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Sign in.' }, CHECKS[1]]
+    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', cause: 'no_token', fix: 'Sign in.' }, CHECKS[1]]
     let signedIn = false
     let approve: (a: Answer) => void = () => {}
     const w = world(on, () => FITTING, {
@@ -1786,7 +1787,7 @@ describe('the doctor on its own', () => {
   })
 
   test('/af login, denied in the browser: the line says so, and how to try again', async ($, on) => {
-    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Sign in.' }, CHECKS[1]]
+    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', cause: 'no_token', fix: 'Sign in.' }, CHECKS[1]]
     const w = world(on, () => FITTING, {
       answer: argv => {
         if (argv[1] === 'doctor') {
@@ -1814,7 +1815,7 @@ describe('the doctor on its own', () => {
   })
 
   test('signed in elsewhere (Claude, a shell): the line under the prompt clears without /af doctor', async ($, on) => {
-    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', fix: 'Sign in.' }, CHECKS[1]]
+    const noToken = [{ ...CHECKS[0], ok: false, detail: 'no TabPFN API token', cause: 'no_token', fix: 'Sign in.' }, CHECKS[1]]
     let signedIn = false
     const w = world(on, () => FITTING, {
       answer: argv => {
@@ -1842,7 +1843,7 @@ describe('the doctor on its own', () => {
   })
 
   test('an expired sign-in: the doctor is not run again for the same token, only for a new one', async ($, on) => {
-    const expired = [{ ...CHECKS[0], ok: false, detail: 'TabPFN sign-in expired', fix: 'Sign in again.' }, CHECKS[1]]
+    const expired = [{ ...CHECKS[0], ok: false, detail: 'TabPFN sign-in expired', cause: 'sign_in_expired', fix: 'Sign in again.' }, CHECKS[1]]
     let stamp = 'login:1'
     const w = world(on, () => FITTING, {
       answer: argv => {
@@ -1872,7 +1873,7 @@ describe('the doctor on its own', () => {
   })
 
   test('expired, /af login denied, then signed in elsewhere: that token still clears the line', async ($, on) => {
-    const expired = [{ ...CHECKS[0], ok: false, detail: 'TabPFN sign-in expired', fix: 'Sign in again.' }, CHECKS[1]]
+    const expired = [{ ...CHECKS[0], ok: false, detail: 'TabPFN sign-in expired', cause: 'sign_in_expired', fix: 'Sign in again.' }, CHECKS[1]]
     let stamp = 'login:1'
     const w = world(on, () => FITTING, {
       answer: argv => {
@@ -1900,6 +1901,123 @@ describe('the doctor on its own', () => {
     expect(w.ran('doctor')).toHaveLength(2)
     expect(w.statuses.at(-1)).toBeUndefined()
   })
+
+  test('a refused TABPFN_TOKEN: the doctor runs again once a sign-in is saved, not before', async ($, on) => {
+    const refused = [{ ...CHECKS[0], ok: false, detail: 'TABPFN_TOKEN refused', cause: 'variable_refused', fix: 'Sign in.' }, CHECKS[1]]
+    let stamp = 'variable:0'
+    const w = world(on, () => FITTING, {
+      answer: argv => {
+        if (argv[1] === 'doctor') {
+          return stamp === 'variable:0' ? ok({ ok: false, checks: refused, text: 'not ready' }) : undefined
+        }
+        if (argv[1] === 'login') {
+          return ok({ signed_in: true, source: 'variable', stamp, text: '' })
+        }
+        return undefined
+      },
+    })
+
+    await $.session.start(SESSION)
+    await $.ui.render(footer(true))
+    await w.clock.advance(SCAN_MS * 5)
+
+    expect(w.statuses.at(-1)).toBe('TABPFN_TOKEN refused: type /af login')
+    expect(w.ran('doctor')).toHaveLength(1)
+
+    // A sign-in saved: the doctor finds Autofit uses it.
+    stamp = 'variable:2'
+    await w.clock.advance(SCAN_MS * 2)
+
+    expect(w.ran('doctor')).toHaveLength(2)
+    expect(w.statuses.at(-1)).toBeUndefined()
+  })
+
+  test('/af login --force: signs in again; anything else after login is refused', async ($, on) => {
+    const w = world(on, () => FITTING, {
+      answer: argv => (argv[1] === 'login' && argv[2] === '--start' ? ok({ already: false, text: 'To sign in, open the link.', user_code: 'BCDF-GHJK', verification_uri: 'https://platform.example/device', expires_in: 600, browser_opened: true }) : undefined),
+    })
+
+    await $.session.start(SESSION)
+    await $.command.run(typed('login --force'))
+
+    expect(w.ran('login').find(r => r[2] === '--start')).toEqual(['autofit', 'login', '--start', '--force', '--json'])
+    const { text } = await $.command.run(typed('login now'))
+    expect(text).toContain('Takes --force or nothing, not "now"')
+    expect(text).toContain('/af login [--force]')
+  })
+
+  test('/af login --force while a valid TABPFN_TOKEN comes first: once approved, the line says the sign-in is not used', async ($, on) => {
+    let approve: (a: Answer) => void = () => {}
+    const w = world(on, () => FITTING, {
+      answer: argv => {
+        if (argv[1] === 'login' && argv[2] === '--start') {
+          return ok({ already: false, browser_opened: true, user_code: 'BCDF-GHJK', verification_uri: 'https://platform.example/device', expires_in: 600, text: 'To sign in, open the link.' })
+        }
+        if (argv[1] === 'login' && argv[2] === '--finish') {
+          return new Promise<Answer>(resolve => {
+            approve = resolve
+          })
+        }
+        return undefined
+      },
+    })
+
+    await $.session.start(SESSION)
+    await $.command.run(typed('login --force'))
+    approve(ok({ token_file: '/home/u/.autofit/login_token', text: 'Signed in. Autofit uses TABPFN_TOKEN instead.', variable_first: true }))
+    await w.clock.advance(TICK)
+
+    expect(w.statuses.at(-1)).toBe(SIGNED_IN_VARIABLE_FIRST)
+  })
+
+  /** A world where Autofit installs until `finishInstall`, then a sign-in starts and waits. */
+  function installingWorld(on: On) {
+    let installed = false
+    let finishInstall: () => void = () => {}
+    const w = world(on, () => FITTING, {
+      setup: check => {
+        if (check || installed) {
+          return installed ? READY : NOT_READY
+        }
+        return new Promise<Answer>(resolve => {
+          finishInstall = () => {
+            installed = true
+            resolve(READY)
+          }
+        })
+      },
+      answer: argv => {
+        if (argv[1] === 'login' && argv[2] === '--start') {
+          return installed
+            ? ok({ already: false, browser_opened: true, user_code: 'BCDF-GHJK', verification_uri: 'https://platform.example/device', expires_in: 600, text: 'To sign in, open the link.' })
+            : INSTALLING
+        }
+        if (argv[1] === 'login' && argv[2] === '--finish') {
+          return new Promise<Answer>(() => {})
+        }
+        return undefined
+      },
+    })
+    return { w, finishInstall: () => finishInstall() }
+  }
+
+  for (const order of [['login --force'], ['login', 'login --force']]) {
+    test(`${order.map(c => `/af ${c}`).join(', then ')} while Autofit installs: the queued sign-in has --force`, async ($, on) => {
+      const { w, finishInstall } = installingWorld(on)
+
+      await $.session.start(SESSION)
+      await $.ui.render(footer(true))
+      await w.clock.advance(TICK)
+      for (const command of order) {
+        expect((await $.command.run(typed(command))).text).toBe(LOGIN_AFTER_INSTALL)
+      }
+      finishInstall()
+      await w.clock.advance(TICK)
+
+      const starts = w.ran('login').filter(r => r[2] === '--start')
+      expect(starts.at(-1)).toEqual(['autofit', 'login', '--start', '--force', '--json'])
+    })
+  }
 
   test('/af login when already signed in: says so, starts nothing', async ($, on) => {
     const w = world(on, () => FITTING, {
@@ -2248,17 +2366,25 @@ describe('/af doctor layout', () => {
   })
 
   test('the notice: what stops Autofit first, no sidebar every time, tips only when due, nothing after /af doctor', () => {
-    const tokenCheck = { name: 'tabpfn_token', ok: false, detail: 'no TabPFN API token', fix: 'Create one.' }
+    const tokenCheck = { name: 'tabpfn_token', ok: false, detail: 'no TabPFN API token', cause: 'no_token', fix: 'Create one.' }
     const noToken = [tokenCheck]
     expect(doctorNotice(CHECKS, at({}), true)).toBeNull()
     expect(doctorNotice(noToken, at({ isFullscreen: false, tui: undefined }), true)).toBe(
       'not signed in to TabPFN: type /af login',
     )
-    const expired = [{ ...tokenCheck, detail: 'TabPFN sign-in expired' }]
+    const expired = [{ ...tokenCheck, detail: 'TabPFN sign-in expired', cause: 'sign_in_expired' }]
     expect(doctorNotice(expired, null, false)).toBe('TabPFN sign-in expired: type /af login')
-    // A refused TABPFN_TOKEN is not fixed by a sign-in; nor is a token with another blocker.
-    const refused = [{ ...tokenCheck, detail: 'TabPFN API token not valid' }]
-    expect(doctorNotice(refused, null, false)).toBe('cannot run yet (TabPFN token): type /af doctor')
+    // A refused TABPFN_TOKEN with no valid sign-in: a sign-in takes its place.
+    const refused = [{ ...tokenCheck, detail: 'TABPFN_TOKEN refused', cause: 'variable_refused' }]
+    expect(doctorNotice(refused, null, false)).toBe('TABPFN_TOKEN refused: type /af login')
+    // With a valid sign-in Autofit runs: the variable to remove is a tip, named when due.
+    const fallback = [{ ...tokenCheck, ok: true, detail: 'TABPFN_TOKEN refused: Autofit uses your sign-in', fix: null, cause: undefined, tip: 'Remove it.' }]
+    expect(doctorNotice(fallback, null, true)).toBe('a setting to check (TabPFN token): type /af doctor')
+    expect(doctorNotice(fallback, null, false)).toBeNull()
+    expect(doctorNotice(fallback, at({ tui: undefined, columns: 100 }), true)).toBe(
+      'settings to check (TabPFN token, layout, window width): type /af doctor',
+    )
+    // Nor is a token with another blocker fixed by a sign-in alone.
     const alsoLogin = [...noToken, { name: 'claude_login', ok: false, detail: 'Claude Code not logged in', fix: 'Log in.' }]
     expect(doctorNotice(alsoLogin, null, false)).toBe('cannot run yet (TabPFN token, Claude Code login): type /af doctor')
     expect(doctorNotice(CHECKS, at({ tui: undefined, columns: 100 }), true)).toBe(
@@ -2275,6 +2401,10 @@ describe('/af doctor layout', () => {
   test('the end line: ready, ready with tips, or something to fix', () => {
     const fine = [{ name: 'tabpfn_token', ok: true, detail: 'TabPFN API token set', fix: null }]
     expect(doctorText(fine, at({})).endsWith('Autofit is ready, and set up as we recommend.')).toBe(true)
+    const fallback = [{ name: 'tabpfn_token', ok: true, detail: 'TABPFN_TOKEN refused: Autofit uses your sign-in', fix: null, tip: 'Remove TABPFN_TOKEN.' }, ...CHECKS.slice(1)]
+    const shown = doctorText(fallback, at({}))
+    expect(shown).toContain('  tip TABPFN_TOKEN refused: Autofit uses your sign-in\n      Remove TABPFN_TOKEN.')
+    expect(shown.endsWith('Autofit is ready; the tip rows are suggestions.')).toBe(true)
     expect(doctorText(fine, at({ tui: undefined })).endsWith('Autofit is ready; the tip rows are suggestions.')).toBe(true)
     const notRun = setupOf({ exitCode: 1, stdout: '{"error": "boom"}', stderr: '' }).checks
     expect(doctorText(notRun, at({})).endsWith('Fix the NO rows; tip rows are suggestions.')).toBe(true)
