@@ -465,8 +465,6 @@ class Host:
         # before this round: an earlier round's failures pause nothing.
         self._endpoint_checked = 0
         self._endpoint_round_start = 0
-        # A restored session whose session.json cannot be read (`restore`).
-        self._meta_unreadable = False
         self._last_mtimes: tuple = ()
         self.live_path: str | None = None  # the live page, once written
         self._live_key: tuple | None = None  # what the live page last showed
@@ -1080,11 +1078,15 @@ class Host:
         )
 
     def restore(self) -> None:
-        """Rebuild the session from its directory (a host started with --resume)."""
+        """Rebuild the session from its directory (a host started with --resume).
+
+        Raises:
+            SettingsError: If its `session.json` cannot be read: rebuilt from
+                nothing, the session would be saved as one that never ran, and
+                run on the TabPFN API next time.
+        """
         d = self.session_dir
-        meta = sessions.read_meta(d)
-        # Where it ran is not known: refused (`_endpoint`), never the API.
-        self._meta_unreadable = sessions.meta_unreadable(d)
+        meta = sessions.read_meta_strict(d)
         self.session_id = str(meta.get("session_id") or self.session_id)
         self.created = float(meta.get("created") or self.created)
         self.source = meta.get("data") or {}
@@ -1568,14 +1570,8 @@ class Host:
         """The endpoint the session runs on; None for the TabPFN API.
 
         Raises:
-            SettingsError: If the session's record of it is not valid, or its
-                `session.json` cannot be read.
+            SettingsError: If the session's record of it is not valid.
         """
-        if self._meta_unreadable:
-            raise settings.SettingsError(
-                f"{self.session_dir / sessions.META} cannot be read, so where the "
-                "session's TabPFN runs is not known"
-            )
         if self.tabpfn is None and not self.source:
             return None  # no fit yet: nothing runs
         return settings.session_endpoint({"tabpfn": self.tabpfn})
@@ -2799,7 +2795,12 @@ def main(argv: list[str] | None = None) -> int:
 
     host = Host(session_dir, session_id)
     if args.resume:
-        host.restore()
+        try:
+            host.restore()
+        except settings.SettingsError as e:
+            # Before `save_meta`: the file is left as it is, to be repaired.
+            print(f"cannot resume {session_dir}: {e}", file=sys.stderr)
+            return 1
     hooks.reset()
     hooks.set_listener(host.on_hook)
     host.listen()

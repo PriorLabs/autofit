@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import shlex
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -828,11 +829,23 @@ def configure_tabpfn(
     endpoint = configure.parse(url, platform, aws_profile, sagemaker_s3)
     out = configure.use_endpoint(endpoint, save=not check_only)
     if out.get("field") == "key" and endpoint.url:
+        command = shlex.join(
+            [
+                "autofit",
+                "configure",
+                "--tabpfn-url",
+                endpoint.url,
+                "--platform",
+                endpoint.platform,
+                "--tabpfn-key-stdin",
+            ]
+        )
+        variables = [settings.KEY_VARIABLE, settings.URL_VARIABLE]
+        if endpoint.platform == settings.AZURE:
+            variables.append(f"{settings.PLATFORM_VARIABLE}=azure")
         out["key_how"] = (
-            f"In a terminal: `autofit configure --tabpfn-url {endpoint.url} "
-            f"--platform {endpoint.platform} --tabpfn-key-stdin` with the key on "
-            f"standard input, or set {settings.KEY_VARIABLE} together with "
-            f"{settings.URL_VARIABLE}."
+            f"In a terminal: `{command}` with the key on standard input, or set "
+            f"{', '.join(variables[:-1])} and {variables[-1]}."
         )
         # The key card is the plugin's (Claude Code's terminal).
         if os.environ.get("AUTOFIT_VIA_PLUGIN") == "1":

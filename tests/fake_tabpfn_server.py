@@ -35,7 +35,7 @@ class Answer:
     """One queued answer to a predict: a status, a JSON body and headers."""
 
     status: int
-    body: dict | list
+    body: dict | list | None
     headers: dict[str, str] = field(default_factory=dict)
 
 

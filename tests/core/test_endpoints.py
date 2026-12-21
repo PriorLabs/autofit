@@ -541,10 +541,15 @@ def test_sagemaker__aws_sign_in_expired__aws_at_fault(
     assert e.value.field == "aws"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [{}, [1, 2], None, {"prediction": None}],
+    ids=["no-prediction", "list", "null", "null-prediction"],
+)
 def test_container__an_answer_that_is_no_prediction__an_endpoint_error(
-    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, body: object
 ) -> None:
-    server.answers = [Answer(200, {})]
+    server.answers = [Answer(200, body)]
     _use(settings.parse(server.url), monkeypatch)
     model = models.get_model("tabpfn").fit(X, y)
 
@@ -552,11 +557,45 @@ def test_container__an_answer_that_is_no_prediction__an_endpoint_error(
         model.predict_proba(X.head(2))
 
 
-def test_reachable__nothing_at_the_path__address_at_fault(server: FakeServer) -> None:
-    result = endpoints.reachable(settings.parse(f"{server.url}/wrong/predict"))
+def test_reachable__azure_nothing_at_its_url__address_at_fault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    url = "https://x.eastus.inference.ml.azure.com/score"
+    monkeypatch.setattr(
+        endpoints.httpx, "get", lambda *_, **__: httpx.Response(404, json={})
+    )
+
+    result = endpoints.reachable(settings.parse(url, platform="azure"))
 
     assert not result.ok and result.field == "address"
     assert "HTTP 404" in result.detail
+
+
+def test_reachable__container_no_health_at_its_path__left_to_the_prediction(
+    server: FakeServer,
+) -> None:
+    # A gateway may pass on the scoring path alone: its health is not there.
+    result = endpoints.reachable(settings.parse(f"{server.url}/gateway/predict"))
+
+    assert result.ok
+
+
+def test_check__the_check_limits_sent_to_the_model(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[dict] = []
+    get_model = models.get_model
+
+    def recorded(name: str, **kwargs: object) -> object:
+        given.append(kwargs)
+        return get_model(name, **kwargs)
+
+    monkeypatch.setattr(models, "get_model", recorded)
+
+    assert endpoints.check(settings.parse(server.url)).ok
+    assert given == [{"timeout_s": endpoints._CHECK_TIMEOUT_S}]
 
 
 @pytest.mark.parametrize(

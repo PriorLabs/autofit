@@ -367,3 +367,12 @@ def test_feedback__endpoint_keys_are_taken_out() -> None:
     settings.save_key("https://a.example", "azure-key-0123456789")
 
     assert "azure-key-0123456789" in feedback._secrets([])
+
+
+def test_show__a_keys_file_not_readable__said(server: FakeServer) -> None:
+    configure.use_endpoint(settings.parse(server.url), check=False)
+    settings.key_file().write_text("{not json")
+
+    shown = configure.show()
+
+    assert shown["key_set"] is None and "cannot be read" in shown["text"]

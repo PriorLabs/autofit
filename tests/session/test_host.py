@@ -2181,17 +2181,20 @@ def test__pause_at_endpoint_failures__continued__only_this_rounds_failures_count
     host.fit_finished.set()  # no fit runs, so closing the host does not wait
 
 
-def test__endpoint__session_json_not_readable__fails_not_the_api(
-    harness: HostHarness,
+@pytest.mark.parametrize("text", ["{not json", "[1, 2]"])
+def test__main__resume_session_json_not_readable__refused_and_left_as_it_is(
+    tmp_path: Path, text: str
 ) -> None:
-    from autofit import settings
-    from autofit.session.host import Host
+    from autofit.session import host
 
-    host = harness.host
-    (host.session_dir / sessions.META).write_text("{not json")
+    session = tmp_path / "s1"
+    session.mkdir()
+    (session / "train.pkl").write_bytes(b"")  # a session that has run
+    (session / sessions.META).write_text(text)
 
-    restored = Host(host.session_dir, host.session_id)
-    restored.restore()
+    code = host.main(["--session-dir", str(session), "--resume"])
 
-    with pytest.raises(settings.SettingsError, match="cannot be read"):
-        restored._endpoint
+    # Not rebuilt from nothing and saved as a session that never ran (which the
+    # next resume would run on the TabPFN API).
+    assert code == 1
+    assert (session / sessions.META).read_text() == text

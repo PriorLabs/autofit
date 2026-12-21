@@ -2807,3 +2807,21 @@ def test__check_tabpfn_endpoint__key_refused__how_to_give_it_where_it_runs(
     [(_, ok, _, fix)] = rows
     assert not ok and "autofit configure" in fix
     assert ("/af configure key" in fix) is plugin
+
+
+def test__command__session_json_not_readable__said_no_host_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit import settings
+
+    session = tmp_path / "s1"
+    session.mkdir()
+    (session / sessions.META).write_text("[1, 2]")
+
+    def spawn(*_: object, **__: object) -> None:
+        raise AssertionError("a host was started")
+
+    monkeypatch.setattr(control, "_spawn", spawn)
+
+    with pytest.raises(settings.SettingsError, match="cannot be read"):
+        control._command(sessions.info(session), {"type": "status"})

@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import functools
 import json
 import os
 from collections.abc import Callable, Iterator
@@ -291,27 +290,34 @@ def origin(url: str) -> str:
     return f"{parts.scheme}://{(parts.hostname or '').lower()}:{port}"
 
 
+def _same_origin(a: str, b: str) -> bool:
+    """Whether `a` and `b` are HTTP(S) URLs of one origin; False for one not valid."""
+    try:
+        return all(urlsplit(u).scheme in ("http", "https") for u in (a, b)) and origin(
+            a
+        ) == origin(b)
+    except ValueError:  # a port that is not a number
+        return False
+
+
 def tabpfn_key(url: str) -> str | None:
     """The key to send to `url`, and to no other origin.
 
     The key a `using` block checks, for its endpoint's origin; else
     `AUTOFIT_TABPFN_KEY`, for the origin of `AUTOFIT_TABPFN_URL` (any origin
-    when that is not set); else the key saved for `url`'s origin.
+    when that is not set, none when it is not an HTTP(S) URL); else the key
+    saved for `url`'s origin.
     """
     if (override := _override.get()) is not None and override[1] is not None:
         endpoint = override[0].endpoint
-        if (
-            endpoint is not None
-            and endpoint.url
-            and origin(endpoint.url) == origin(url)
-        ):
+        if endpoint is not None and endpoint.url and _same_origin(endpoint.url, url):
             return override[1] or None  # "": none, not the saved one
     variable = os.environ.get(KEY_VARIABLE, "").strip()
     if variable:
+        # With the URL variable set, the key is that endpoint's alone: not sent
+        # to another origin, nor anywhere when it names the API or SageMaker.
         named = os.environ.get(URL_VARIABLE, "").strip()
-        if not named.startswith(("http://", "https://")) or origin(named) == origin(
-            url
-        ):
+        if not named or _same_origin(named, url):
             return variable
     return _read(key_file()).get(origin(url))
 
@@ -351,8 +357,17 @@ def using(endpoint: Endpoint | None, key: str | None = None) -> Iterator[None]:
 
 
 def run_in_context(fn: Callable[..., T]) -> Callable[..., T]:
-    """`fn`, to run in a worker thread with the caller's `using` (its context)."""
-    return functools.partial(contextvars.copy_context().run, fn)
+    """`fn`, to run in worker threads with the caller's `using` (its context).
+
+    Each call runs in its own copy, so one wrapper can serve a whole pool
+    (`executor.map`).
+    """
+    context = contextvars.copy_context()
+
+    def run(*args: object, **kwargs: object) -> T:
+        return context.copy().run(fn, *args, **kwargs)
+
+    return run
 
 
 def session_endpoint(meta: dict) -> Endpoint | None:

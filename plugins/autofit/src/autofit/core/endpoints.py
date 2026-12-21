@@ -386,18 +386,37 @@ class _EndpointMixin(_RetryMixin):
 
         try:
             return _call_with_retry(held, _retryable)
-        except (KeyError, json.JSONDecodeError) as e:
-            # The client reads the answer's JSON and its `prediction`: an answer
-            # that is neither is the endpoint's, and counts toward the pause.
-            where = endpoint.label.removeprefix("your ")
-            raise EndpointError(
-                f"{where} answered something that is not a prediction "
-                f"({type(e).__name__}: {e})"
-            ) from e
         except Exception as e:
             if isinstance(e, EndpointError) or not _is_endpoint_error(e):
                 raise
             raise _endpoint_error(e, endpoint) from e
+
+    def _invoke(self, X_test: ArrayLike, *args, **kwargs) -> dict:
+        """The client's prediction request, its answer checked to be one.
+
+        An answer that is not a JSON object with a `prediction` is the
+        endpoint's fault, and counts toward the pause.
+        """
+        try:
+            answer = super()._invoke(X_test, *args, **kwargs)
+        except json.JSONDecodeError as e:
+            raise self._no_prediction(f"not JSON: {e}") from e
+        except AttributeError as e:
+            # The client reads the answer's `model_id` with `.get`.
+            if e.name != "get" or isinstance(e.obj, dict):
+                raise
+            raise self._no_prediction(f"a JSON {type(e.obj).__name__}") from e
+        if not isinstance(answer, dict):
+            raise self._no_prediction(f"a JSON {type(answer).__name__}")
+        if answer.get("prediction") is None:
+            raise self._no_prediction("no `prediction` in it")
+        return answer
+
+    def _no_prediction(self, why: str) -> EndpointError:
+        where = self._endpoint().label.removeprefix("your ")
+        return EndpointError(
+            f"{where} answered something that is not a prediction ({why})"
+        )
 
     def _build_tabpfn_config(self) -> dict:
         """The client's config, with the categorical columns and `presets`."""
@@ -674,9 +693,11 @@ def reachable(endpoint: settings.Endpoint, key: str | None = None) -> Check:
         return Check(False, f"{where} {said} (HTTP {response.status_code})", "key")
     if response.status_code >= 500:
         return Check(False, f"{where} answered HTTP {response.status_code}")
-    if response.status_code in (404, 410):
-        # Nothing there: a wrong path, or a deployment that is gone. An Azure
-        # scoring URL that is there answers a GET with 405.
+    if response.status_code in (404, 410) and endpoint.platform == settings.AZURE:
+        # Nothing at the URL the user gave: a wrong path, or a deployment that
+        # is gone. An Azure scoring URL that is there answers a GET with 405. A
+        # container's `/health` is a path Autofit derives, which a gateway may
+        # not pass on: its test prediction says.
         return Check(
             False,
             f"{where}: nothing at {target} (HTTP {response.status_code})",

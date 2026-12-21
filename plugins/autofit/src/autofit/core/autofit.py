@@ -917,10 +917,8 @@ class Autofit(BaseEstimator):
         # the table's size allows: each waits on the API.
         keys = [best_exp_key, *members]
         with ThreadPoolExecutor(max_workers=fit_workers(X_for_model.size)) as executor:
-            jobs = [
-                executor.submit(settings.run_in_context(_retrain_one), k) for k in keys
-            ]
-            fitted = dict(zip(keys, (job.result() for job in jobs)))
+            retrain = settings.run_in_context(_retrain_one)
+            fitted = dict(zip(keys, executor.map(retrain, keys)))
         self.best_pipeline_ = fitted[best_exp_key]
         self.fitted_pipelines_ = fitted
         # The best experiment can sit outside the selected ensemble.

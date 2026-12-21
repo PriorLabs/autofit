@@ -995,9 +995,9 @@ def predict_workers(n_cells: int, n_members: int) -> int:
     from autofit.core.endpoints import concurrency
 
     floor = 4 if n_cells <= 50_000_000 else 2 if n_cells <= 100_000_000 else 1
-    workers = max(fit_workers(n_cells), floor)
-    workers = min(workers, concurrency() or workers)
-    return max(1, min(n_members, workers))
+    # `fit_workers` is already capped at the endpoint's concurrency; the floor too.
+    floor = min(floor, concurrency() or floor)
+    return max(1, min(n_members, max(fit_workers(n_cells), floor)))
 
 
 def _server_job_timeout(timeout: float, n_folds: int) -> float:

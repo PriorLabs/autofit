@@ -74,8 +74,17 @@ def show() -> dict:
     if c.endpoint is not None:
         out["endpoint"] = c.endpoint.to_dict()
         if c.endpoint.url:
-            out["key_set"] = settings.tabpfn_key(c.endpoint.url) is not None
+            try:
+                out["key_set"] = settings.tabpfn_key(c.endpoint.url) is not None
+            except settings.SettingsError as e:
+                out["key_set"] = None
+                out["error"] = str(e)
     out["text"] = f"Autofit uses {out['tabpfn']}."
+    if "error" in out:
+        out["text"] += (
+            f" Its key cannot be read ({out['error']}). Give it again here: "
+            "saving replaces the file."
+        )
     return out
 
 

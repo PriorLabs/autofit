@@ -285,3 +285,32 @@ def test_pin__json_without_a_key() -> None:
 
     assert "KA" not in json.dumps(env)
     assert os.environ.get(settings.PIN_VARIABLE, "") == ""
+
+
+@pytest.mark.parametrize(
+    "named",
+    ["api", "sagemaker://us-east-1/x", "HTTPS://b.example/score", "http://b:bad"],
+)
+def test_key__the_variable_with_another_url__not_sent_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    monkeypatch.setenv("AUTOFIT_TABPFN_URL", named)
+    monkeypatch.setenv("AUTOFIT_TABPFN_KEY", "KV")
+
+    assert settings.tabpfn_key("https://c.example/score") is None
+
+
+def test_key__the_variable_with_its_url_in_capitals__for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTOFIT_TABPFN_URL", "HTTPS://B.example/score")
+    monkeypatch.setenv("AUTOFIT_TABPFN_KEY", "KB")
+
+    assert settings.tabpfn_key("https://b.example/other") == "KB"
+
+
+def test_run_in_context__one_wrapper_for_a_whole_pool() -> None:
+    endpoint = settings.parse("http://gpu:8080")
+    with settings.using(endpoint), ThreadPoolExecutor(4) as pool:
+        seen = settings.run_in_context(lambda _: settings.endpoint())
+        assert list(pool.map(seen, range(8))) == [endpoint] * 8

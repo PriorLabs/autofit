@@ -290,6 +290,9 @@ def _command(
             if current.running and current.socket:
                 link = _connect(current)
             else:
+                # A host refuses a session.json it cannot read (`Host.restore`):
+                # said here, not retried.
+                sessions.read_meta_strict(current.session_dir)
                 link = _spawn(Path(current.session_dir), resume=True)
         except _Retry as e:
             last = e
@@ -1937,12 +1940,7 @@ def _use(
     from autofit import settings
 
     d = info.session_dir
-    if sessions.meta_unreadable(d):
-        raise settings.SettingsError(
-            f"{Path(d) / sessions.META} cannot be read, so where the session's TabPFN "
-            "runs is not known"
-        )
-    session_tabpfn = settings.session_endpoint(sessions.read_meta(d))
+    session_tabpfn = settings.session_endpoint(sessions.read_meta_strict(d))
     given = run
 
     def run() -> dict:
