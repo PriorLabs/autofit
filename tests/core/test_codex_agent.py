@@ -537,3 +537,34 @@ def test__claude_session_next__events_it_skips__the_result_behind_them_returned(
         session.queue.put(event)
 
     assert isinstance(session.next(1.0), TurnEnd)
+
+
+def test__run_agent_loop__codex_message_and_its_command__one_response_toward_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Five items, three responses: each message with the command after it, and
+    # the last message.
+    turn = [
+        said("First idea.", item="m1"),
+        *command(item="c1"),
+        said("Second idea.", item="m2"),
+        *command(item="c2"),
+        said("done", item="m3"),
+    ]
+
+    r = run(tmp_path, monkeypatch, [[*turn, completed()]], max_turns=4)
+
+    assert not r.of("agent.turn_limit")
+    assert [e["text"] for e in r.of("agent.said")] == [
+        "First idea.",
+        "Second idea.",
+        "done",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("model", "vendor"),
+    [("codex", "Codex"), ("GPT-6.3-Astra", "Codex"), ("opus", "Claude")],
+)
+def test__vendor__a_name_model_id_takes__its_agent(model: str, vendor: str) -> None:
+    assert agents.vendor(model) == vendor

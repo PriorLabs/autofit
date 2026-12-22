@@ -241,6 +241,10 @@ class CodexSession(Session):
         self.proc: subprocess.Popen | None = None
         self.queue: Queue = Queue()
         self.pending: list[Event] = []  # reported before the next from the queue
+        # Codex reports a message and each tool call as items of their own. A
+        # message and the call after it count as one response, as in Claude Code,
+        # so the loop's turn cap counts the same on both.
+        self.message: str | None = None  # the last item, when it was a message
         self.stderr: StderrDrain | None = None
         self.interrupted_at: float | None = None
         self.ended = False  # the running turn's end was reported
@@ -282,6 +286,7 @@ class CodexSession(Session):
         # A queue per turn: the last turn's reader may still put its end in.
         self.queue = Queue()
         self.pending.clear()
+        self.message = None
         # Its own process group, so the turn's commands end with it.
         self.proc = subprocess.Popen(
             argv,
@@ -377,7 +382,7 @@ class CodexSession(Session):
             self.error = str(event.get("error"))
         elif etype == "item.started" and itype == "command_execution":
             return Said(
-                id=str(item.get("id")),
+                id=self._response(item),
                 blocks=[
                     {
                         "type": "tool_use",
@@ -399,8 +404,9 @@ class CodexSession(Session):
                 ]
             )
         elif etype == "item.completed" and itype == "agent_message":
+            self.message = str(item.get("id"))
             return Said(
-                id=str(item.get("id")),
+                id=self.message,
                 blocks=[{"type": "text", "text": str(item.get("text") or "")}],
             )
         elif etype == "item.completed" and itype in (
@@ -425,7 +431,7 @@ class CodexSession(Session):
                 )
             )
             return Said(
-                id=str(item.get("id")),
+                id=self._response(item),
                 blocks=[
                     {
                         "type": "tool_use",
@@ -436,6 +442,11 @@ class CodexSession(Session):
                 ],
             )
         return None
+
+    def _response(self, item: dict) -> str:
+        """A tool call's response: the message just before it, else its own."""
+        found, self.message = self.message, None
+        return found or str(item.get("id"))
 
     def exited(self) -> bool:
         """Whether the thread was closed."""

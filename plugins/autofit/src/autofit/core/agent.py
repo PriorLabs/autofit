@@ -470,7 +470,8 @@ def run_agent_loop(
                         sys.stdout.write(text)
                         sys.stdout.flush()
                         said.append(text)
-                        last_assistant_text = text
+                        if text.strip():
+                            last_assistant_text = text
                     elif block.get("type") == "tool_use":
                         reason = _joined(said)
                         said.clear()

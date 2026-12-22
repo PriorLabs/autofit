@@ -479,6 +479,10 @@ def _agent_line(account: str | None, model: str | None) -> str | None:
     except ValueError:
         return None
     use = f"The agent's {agent.vendor} use"
+    try:
+        model = agents.model_id(model)
+    except ValueError:  # a model no longer offered: no range
+        pass
     low_high = agent.usd_per_experiment.get(str(model))
     # Without a typical range yet (a new agent): what it is priced by.
     usd = (

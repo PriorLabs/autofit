@@ -57,6 +57,20 @@ def _resume_at_turn_end(work: Path, seconds: float) -> Callable[[dict], None]:
     return on_event
 
 
+def test__run_agent_loop__blank_text_after_the_answer__the_answer_returned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn = [
+        assistant(text("done"), msg_id="m1"),
+        assistant(text(""), msg_id="m2"),
+        result(),
+    ]
+
+    r = run(tmp_path, monkeypatch, [turn])
+
+    assert r.text == "done"
+
+
 def test__run_agent_loop__clean_run__reason_spend_and_isolated_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

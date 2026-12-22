@@ -197,6 +197,32 @@ def test__render__doctor__a_passing_check_with_a_tip_shows_it() -> None:
     )
 
 
+def test__render__doctor__only_an_optional_agent_failed__ready_with_a_tip() -> None:
+    from autofit.session.cli import _render
+
+    out = {
+        "ok": True,
+        "text": "Autofit is ready.",
+        "checks": [
+            {"name": "uv", "ok": True, "detail": "uv 0.11", "fix": None},
+            {
+                "name": "codex_login",
+                "ok": False,
+                "detail": "Codex is not signed in",
+                "fix": "Run `codex login`.",
+                "optional": True,
+            },
+        ],
+    }
+
+    assert _render("doctor", out).endswith(
+        "tip Codex is not signed in\n"
+        "    Run `codex login`.\n"
+        "\n"
+        "Autofit is ready. The tip rows are suggestions."
+    )
+
+
 @pytest.mark.parametrize(("unlabeled", "said"), [(3, True), (0, False)])
 def test__render__score__rows_without_a_target_said_when_there_are_any(
     unlabeled: int, said: bool

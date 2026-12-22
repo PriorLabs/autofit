@@ -62,9 +62,17 @@ def by_name(name: str) -> Agent | None:
 
 
 def for_model(model: str | None) -> Agent:
-    """The agent whose model `model` is (any of its models); None is the default."""
+    """The agent whose model `model` is (any of its models); None is the default.
+
+    Takes what `model_id` takes (`codex`, `opus`), and any model of an agent's,
+    offered or not.
+    """
     if model is None:
         return DEFAULT_AGENT
+    try:
+        model = model_id(model)
+    except ValueError:
+        pass
     for agent in AGENTS:
         if agent.owns(model):
             return agent

@@ -480,7 +480,10 @@ def _render(command: str, out: dict | list) -> str:
             rows.append(f"{mark} {c['detail']}" + (f"\n    {under}" if under else ""))
         if "tabpfn_tokens_left" in out:
             rows.append(_tokens_left_line(out["tabpfn_tokens_left"]))
-        tips = any(c["ok"] and c.get("tip") for c in out["checks"])
+        tips = any(
+            (c["ok"] and c.get("tip")) or (not c["ok"] and c.get("optional"))
+            for c in out["checks"]
+        )
         end = (
             "Fix the NO rows."
             if not out["ok"]
