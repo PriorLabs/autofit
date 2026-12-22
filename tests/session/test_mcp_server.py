@@ -33,7 +33,21 @@ def test__mcp_server__start_steer_wait_results(tmp_path: Path) -> None:
 
     async def run() -> tuple:
         async with Client(params) as client:
-            tools = {t.name for t in (await client.list_tools()).tools}
+            listed_tools = (await client.list_tools()).tools
+            tools = {t.name for t in listed_tools}
+            read_only = {
+                t.name
+                for t in listed_tools
+                if t.annotations and t.annotations.read_only_hint
+            }
+            assert read_only == {
+                "session_status",
+                "session_recap",
+                "session_results",
+                "experiment_diff",
+                "quote_tabpfn_tokens",
+                "list_sessions",
+            }
 
             async def call(tool: str, **arguments: object) -> dict:
                 result = await client.call_tool(tool, arguments)
@@ -194,9 +208,10 @@ def test__mcp_server__agent_choices__the_agents_models_and_efforts() -> None:
     import typing
 
     from autofit.core import agent
-    from autofit.session import cli
+    from autofit.session import cli, control
 
     assert typing.get_args(mcp_server.AgentModel) == agent.MODELS
+    assert set(control._CLAUDE_USD_PER_EXPERIMENT) == set(agent.MODELS)
     assert typing.get_args(mcp_server.Effort) == agent.EFFORTS
     assert tuple(cli._EFFORTS) == agent.EFFORTS
     tools = {t.name: t for t in asyncio.run(mcp_server.server.list_tools())}

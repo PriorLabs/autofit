@@ -82,7 +82,7 @@ jobs:
         with:
           persist-credentials: false
       # The version README.md says Autofit is tested with.
-      - run: npm install --global @anthropic-ai/claude-code@2.1.328 # zizmor: ignore[adhoc-packages] exact version, and this job has no secrets
+      - run: npm install --global @anthropic-ai/claude-code@2.1.354 # zizmor: ignore[adhoc-packages] exact version, and this job has no secrets
       - run: claude plugin validate .
       - run: claude plugin validate plugins/autofit
       - run: sh tests/mod/run.sh

@@ -851,14 +851,18 @@ these and needs no summary.
 
 ### The agent's model and effort
 
-Do not ask about them: Autofit's agent runs on Opus 5.5 at high effort. Change
+Do not ask about them: Autofit's agent runs on Opus 5.6 at high effort. Change
 them only when the user asks, and then add them to the setup list:
 
-- Model: `claude-opus-5-5` (the default) or `claude-fable-5-2`, stronger and
-  twice the price per token. No other models: the agent needs a strong one to
+- Model: `claude-opus-5-6` (the default) or `claude-fable-5-2`, stronger and
+  twice the price per token. No weaker models: the agent needs a strong one to
   write experiments worth scoring. Fable may not be available on every Claude
   account: when they ask for it, say so in one line. If a session on Fable ends
   with an error about the model, tell them and offer to continue on Opus.
+  `claude-opus-5-5`, the earlier Opus, is there for sessions started on it, which
+  continue on it, and for organizations that cannot use Opus 5.6: it needs data
+  retention, which Opus 5.5 does not. If a session on Opus 5.6 ends with an error
+  about the model or data retention, offer to continue on `claude-opus-5-5`.
 - Effort: `low`, `medium`, `high` (the default), `xhigh` or `max`. Higher
   thinks longer on each step: slower, and costs more.
 

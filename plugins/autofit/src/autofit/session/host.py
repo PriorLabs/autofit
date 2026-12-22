@@ -1505,16 +1505,27 @@ class Host:
 
     @staticmethod
     def _check_agent(config: dict) -> None:
-        """Claude Code is there, and the agent's model and effort exist."""
-        from autofit.core.agent import effort_level, model_id
-        from autofit.prerequisites import resolve_claude_executable
+        """Claude Code can run the agent's model, and the model and effort exist."""
+        from autofit.core.agent import DEFAULT_MODEL, effort_level, model_id
+        from autofit.prerequisites import (
+            MIN_CLAUDE_CODE,
+            UPDATE_CLAUDE_CODE,
+            program_version,
+            resolve_claude_executable,
+        )
 
         try:
-            model_id(config.get("model"))
+            model = model_id(config.get("model"))
             effort_level(config.get("effort"))
-            resolve_claude_executable()
+            exe = resolve_claude_executable()
         except (ValueError, RuntimeError) as e:
             raise CommandError(str(e)) from None
+        # Only the default model needs that version: a session on an earlier one
+        # goes on with an older Claude Code. A version it cannot read passes.
+        version = program_version(exe) if model == DEFAULT_MODEL else None
+        if version is not None and version < MIN_CLAUDE_CODE:
+            found = ".".join(map(str, version))
+            raise CommandError(f"Claude Code {found} is too old. {UPDATE_CLAUDE_CODE}")
 
     def _prepare_fit(self) -> dict:
         """The new session's TabPFN, checked before the lock (`_check_tabpfn`)."""

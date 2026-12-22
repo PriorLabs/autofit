@@ -12,7 +12,8 @@ How the loop talks to the agent:
   the agent as context. A message sent on stdin would wait until the agent's
   whole turn, the entire run, ends.
 - A stop: a stream-json `interrupt` control request.
-- The reason for an experiment: the agent's text before each tool call.
+- The reason for an experiment: what the agent says before each tool call, in
+  text or in a progress update (`_said`).
 - Spend: estimated from each response's token usage while the run goes on,
   replaced by Claude Code's own `total_cost_usd` at the end of each turn.
 
@@ -44,8 +45,10 @@ from autofit.core.worker import RUNNER_NAME
 from autofit.prerequisites import resolve_claude_executable
 
 # The models the agent may run on, the default first. Weaker models are left out:
-# the loop needs a strong agent to write experiments worth scoring.
-MODELS = ("claude-opus-5-5", "claude-fable-5-2")
+# the loop needs a strong agent to write experiments worth scoring. Opus 5.5 is for
+# sessions saved with it, and for organizations that cannot use Opus 5.6; it comes
+# after 5.6, which `opus` means (`model_id`).
+MODELS = ("claude-opus-5-6", "claude-fable-5-2", "claude-opus-5-5")
 DEFAULT_MODEL = MODELS[0]
 # How hard the agent thinks (Claude Code's `--effort`); every model takes each.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -77,17 +80,26 @@ _PAUSE_POLL_S = 0.5
 # figure replaces the estimate at the end of every turn. One entry per model in
 # MODELS.
 _PRICES = {
-    "claude-opus-5-5": {
+    "claude-opus-5-6": {
         "input": 4.0,
         "output": 20.0,
         "cache_read": 0.2,
         "cache_write": 5.0,
+        "cache_write_1h": 8.0,
     },
     "claude-fable-5-2": {
         "input": 8.0,
         "output": 40.0,
         "cache_read": 0.2,
         "cache_write": 10.0,
+        "cache_write_1h": 16.0,
+    },
+    "claude-opus-5-5": {
+        "input": 4.0,
+        "output": 20.0,
+        "cache_read": 0.2,
+        "cache_write": 5.0,
+        "cache_write_1h": 8.0,
     },
 }
 
@@ -264,10 +276,9 @@ def loop_prompts(working_dir: str, max_iterations: int) -> tuple[str, str]:
         f"IMPORTANT: NEVER poll for completion. Do not use `wc -l`, `tail -f`, "
         f"`ps aux | grep`, or any while/until + sleep loop on experiments.jsonl. "
         f"After launching an experiment script, do NOT generate any further text "
-        f"until it finishes — wait for the command to return, then read the latest "
-        f"line of experiments.jsonl once. Do not background, monitor, or plan ahead "
-        f"while a run is in flight. If the experiment errored or timed out, pick a "
-        f"different change and move on — do not re-run the same experiment name.\n"
+        f"until it finishes — wait for the command to return, then review "
+        f"the result (step 4 below). Do not background, monitor, or plan ahead "
+        f"while a run is in flight.\n"
         f"IMPORTANT: Do NOT dump full datasets into context. Never `cat` a "
         f".csv/.parquet or call `.to_string()`/`.to_markdown()`/`print(df)`; "
         f"inspect schema with `.shape`/`.dtypes`/`.describe()` and cap row peeks "
@@ -279,7 +290,6 @@ def loop_prompts(working_dir: str, max_iterations: int) -> tuple[str, str]:
         f"Run up to {max_iterations} more experiments to improve the score.\n"
         f"The session and baseline are already set up — see the system prompt for "
         f"details.\n"
-        f"After each experiment, review the experiments JSONL before proceeding.\n"
         f"Try one change at a time: feature engineering, model variants, "
         f"hyperparameters.\n"
         f"Do not stop to summarize mid-run — summarize only once the budget is "
@@ -300,7 +310,7 @@ def model_id(model: str | None) -> str:
     name = re.sub(r"[\s.]+", "-", str(model).strip().lower())
     name = name.removeprefix("anthropic/").removeprefix("claude-")
     for full in MODELS:
-        short = full.removeprefix("claude-")  # opus-5-5
+        short = full.removeprefix("claude-")  # opus-5-6
         if name in (short, short.split("-")[0]):
             return full
     raise ValueError(
@@ -419,12 +429,22 @@ def _settings(inbox: Path, nonce: str) -> dict:
 
 
 def _usage_cost(model: str, usage: dict) -> float:
+    """What one response cost, in USD.
+
+    Cache writes are priced by how long they last: Claude Code writes for an hour
+    or for 5 minutes, and `cache_creation` says how many tokens of each. Without
+    that split they count as 5-minute ones.
+    """
     price = _PRICES[model]
+    written = usage.get("cache_creation_input_tokens") or 0
+    split = usage.get("cache_creation") or {}
+    hour = min(split.get("ephemeral_1h_input_tokens") or 0, written)
     return (
         usage.get("input_tokens", 0) * price["input"]
         + usage.get("output_tokens", 0) * price["output"]
         + usage.get("cache_read_input_tokens", 0) * price["cache_read"]
-        + usage.get("cache_creation_input_tokens", 0) * price["cache_write"]
+        + (written - hour) * price["cache_write"]
+        + hour * price["cache_write_1h"]
     ) / 1e6
 
 
@@ -440,6 +460,22 @@ def _usage_tokens(usage: dict) -> int:
     )
 
 
+def _said(block: dict) -> str:
+    """What a block of the agent's message says to the user, or "".
+
+    Short remarks between tool calls come as `text`. Longer ones come as progress
+    updates: `thinking` blocks with text. The model's own reasoning is a `thinking`
+    block too, but Claude Code leaves its text empty by default.
+    """
+    kind = block.get("type")
+    return str(block.get(kind) or "") if kind in ("text", "thinking") else ""
+
+
+def _joined(said: list[str]) -> str:
+    """These texts and updates as one message, a paragraph each."""
+    return "\n\n".join(s for text in said if (s := text.strip()))
+
+
 def _blocks(content: object) -> list[dict]:
     """A Claude message's content as conversation_log blocks."""
     if isinstance(content, str):
@@ -447,8 +483,8 @@ def _blocks(content: object) -> list[dict]:
     blocks: list[dict] = []
     for block in content if isinstance(content, list) else []:
         btype = block.get("type")
-        if btype == "text":
-            blocks.append({"type": "text", "text": block.get("text", "")})
+        if btype == "text" or _said(block):
+            blocks.append({"type": "text", "text": _said(block)})
         elif btype == "tool_use":
             blocks.append(
                 {
@@ -608,7 +644,7 @@ def run_agent_loop(
     ]
     turn_index = 0
     last_assistant_text = ""
-    said: list[str] = []
+    said: list[str] = []  # its text and updates since the last tool call
     responses: set[str] = set()  # message ids: one model response, several events
     usage_seen: dict[str, tuple[float, int]] = {}  # each response's counted usage
     aborted = False
@@ -713,14 +749,13 @@ def run_agent_loop(
                 tokens_total += tokens - before[1]
                 usage_seen[message_id] = (cost, tokens)
                 for block in content if isinstance(content, list) else []:
-                    if block.get("type") == "text":
-                        text = block.get("text", "")
+                    if text := _said(block):
                         sys.stdout.write(text)
                         sys.stdout.flush()
                         said.append(text)
                         last_assistant_text = text
                     elif block.get("type") == "tool_use":
-                        reason = "".join(said).strip()
+                        reason = _joined(said)
                         said.clear()
                         if reason:
                             hooks.emit(
@@ -800,7 +835,7 @@ def run_agent_loop(
                 working = False
                 # What the agent said after its last tool call: a question for the
                 # user, a recap, or why it stopped. It reaches the user too.
-                ending = "".join(said).strip()
+                ending = _joined(said)
                 said.clear()
                 # A failed turn first: its text is no question and no answer.
                 limited = False

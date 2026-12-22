@@ -76,6 +76,11 @@ def text(value: str) -> dict:
     return {"type": "text", "text": value}
 
 
+def update(value: str) -> dict:
+    """A progress update; the model's own reasoning is one with no text."""
+    return {"type": "thinking", "thinking": value, "signature": "SIG"}
+
+
 def bash(command: str = "python run.py") -> dict:
     return {
         "type": "tool_use",

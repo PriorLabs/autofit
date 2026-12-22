@@ -92,7 +92,7 @@ yours.
   Code, uv and Autofit inside it.
 - [Claude Code](https://claude.com/claude-code), logged in. The sidebar and the
   approval card use Claude Code's plugin UI, which is in early access and can
-  change between releases; Autofit is tested with Claude Code 2.1.328.
+  change between releases; Autofit is tested with Claude Code 2.1.354.
 - [uv](https://docs.astral.sh/uv/) 0.11 or newer. Run `uv self update` if yours is
   older, or update it the way you installed it (for example `brew upgrade uv`).
 - A free Prior Labs account for the TabPFN API, at
@@ -102,8 +102,10 @@ yours.
 
 ### Before you install
 
-1. **Use Claude Code 2.1.328 or newer in a terminal.** Run `claude update` if
-   yours is older. Claude Code in VS Code does not run plugins.
+1. **Use Claude Code 2.1.354 or newer in a terminal.** Run `claude update` if
+   yours is older; if it stops at an older version, switch to the latest release
+   channel first (in `/config`, or Homebrew's `claude-code@latest`). Claude Code
+   in VS Code does not run plugins.
 2. **Turn on auto mode** (shift+tab until the footer says "auto mode on").
    Without it, Claude Code asks you to approve each step of the setup.
 
@@ -112,7 +114,7 @@ yours.
 Paste this into Claude Code:
 
 ```text
-Set up the Autofit plugin from github.com/PriorLabs/autofit for me. First check that uv is 0.11 or newer and Claude Code is 2.1.328 or newer; if one is missing or older, tell me how to install or update it and stop. Then run `claude plugin marketplace add PriorLabs/autofit` and `claude plugin install autofit@priorlabs` in the shell. When both succeed, tell me to type /reload-plugins, then /af login to sign in to TabPFN (Autofit first installs itself in about a minute, and the sign-in starts once it is done), then /af doctor.
+Set up the Autofit plugin from github.com/PriorLabs/autofit for me. First check that uv is 0.11 or newer and Claude Code is 2.1.354 or newer; if one is missing or older, tell me how to install or update it and stop. Then run `claude plugin marketplace add PriorLabs/autofit` and `claude plugin install autofit@priorlabs` in the shell. When both succeed, tell me to type /reload-plugins, then /af login to sign in to TabPFN (Autofit first installs itself in about a minute, and the sign-in starts once it is done), then /af doctor.
 ```
 
 Then type the three commands Claude names; the steps below explain each one.
@@ -298,13 +300,14 @@ A run uses two paid services:
 
 - **Claude.** Autofit's agent is a separate Claude Code process on your login,
   or billed to `ANTHROPIC_API_KEY` when it is set. It runs on
-  `claude-opus-5-5` at high effort by default, for up to 20 experiments. Ask
+  `claude-opus-5-6` at high effort by default, for up to 20 experiments. Ask
   Claude for `claude-fable-5-2` (twice the price per token, and not available
   on every Claude account) or an effort from `low` to `max`, at the start or
-  for a later round. By default, the report summary uses the same Claude
-  model as the agent in that round. This separate call receives the session's
-  scores and experiment descriptions, never rows of your data. The sidebar shows the
-  spend so far (`cost`).
+  for a later round. If your organization has zero data retention, both may be
+  unavailable to you: ask for `claude-opus-5-5`. By default, the report summary
+  uses the same Claude model as the agent in that round. This separate call
+  receives the session's scores and experiment descriptions, never rows of your
+  data. The sidebar shows the spend so far (`cost`).
 - **TabPFN API.** Every experiment fits and scores its folds on the API, which
   is [metered](https://docs.priorlabs.ai/api/metering).
 

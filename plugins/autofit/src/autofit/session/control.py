@@ -2015,6 +2015,7 @@ def check_setup(
     from autofit.prerequisites import (
         MIN_CLAUDE_CODE,
         MIN_UV,
+        UPDATE_CLAUDE_CODE,
         claude_account,
         claude_auth,
         program_version,
@@ -2070,7 +2071,6 @@ def check_setup(
     else:
         check("claude", True, f"Claude Code at {exe}")
         version = program_version(exe)
-        oldest = ".".join(map(str, MIN_CLAUDE_CODE))
         # A version it cannot read passes: the check is for the known-old ones.
         check(
             "claude_version",
@@ -2078,9 +2078,7 @@ def check_setup(
             f"Claude Code {'.'.join(map(str, version))}"
             if version
             else "Claude Code version unknown",
-            f"Update Claude Code to {oldest} or newer (`claude update`) and restart "
-            "it: older versions may lack auto mode, without which installing "
-            "Autofit asks you to approve each step, and the Autofit sidebar.",
+            UPDATE_CLAUDE_CODE,
         )
         auth = claude_auth(exe)
         account = claude_account(auth)
@@ -2736,8 +2734,9 @@ _ENDED = {
 # A rough range of what one experiment costs in the agent's Claude use, in USD;
 # Fable costs twice as much per token as Opus.
 _CLAUDE_USD_PER_EXPERIMENT = {
-    "claude-opus-5-5": (0.03, 0.10),
+    "claude-opus-5-6": (0.03, 0.10),
     "claude-fable-5-2": (0.06, 0.20),
+    "claude-opus-5-5": (0.03, 0.10),
 }
 
 

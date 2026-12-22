@@ -22,6 +22,7 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 from pydantic import ConfigDict, Field
 
 from autofit.prerequisites import via_plugin
@@ -62,11 +63,12 @@ _EXPECTED = (control.ControlError, LookupError, ValueError, OSError)
 
 # The agent's models and effort levels: autofit.core.agent's MODELS and EFFORTS,
 # written out for the tools' schemas (a test keeps them the same).
-AgentModel = Literal["claude-opus-5-5", "claude-fable-5-2"]
+AgentModel = Literal["claude-opus-5-6", "claude-fable-5-2", "claude-opus-5-5"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 _MODEL_HELP = (
-    "The model the agent runs on: claude-opus-5-5, or claude-fable-5-2, "
-    "stronger and twice the price per token."
+    "The model the agent runs on: claude-opus-5-6, or claude-fable-5-2, "
+    "stronger and twice the price per token. claude-opus-5-5 is the earlier Opus, "
+    "for an organization that cannot use Opus 5.6."
 )
 _EFFORT_HELP = (
     "How hard the agent thinks: low, medium, high, xhigh or max. Higher "
@@ -75,16 +77,20 @@ _EFFORT_HELP = (
 
 
 def _tool(
-    fn: Callable[..., Any] | None = None, *, agent_text: bool = False
+    fn: Callable[..., Any] | None = None,
+    *,
+    agent_text: bool = False,
+    read_only: bool = False,
 ) -> Callable[..., Any]:
     """Register `fn` as a tool whose expected failures carry their message.
 
     Its result reaches the client as compact JSON: indentation would be a fifth of
     every result, read again on each call. `agent_text`: its result carries text
-    the agent wrote, marked as data.
+    the agent wrote, marked as data. `read_only`: it changes nothing, so a client
+    may run its calls in parallel.
     """
     if fn is None:
-        return functools.partial(_tool, agent_text=agent_text)
+        return functools.partial(_tool, agent_text=agent_text, read_only=read_only)
 
     @functools.wraps(fn)
     def run(*args: Any, **kwargs: Any) -> Any:
@@ -96,7 +102,8 @@ def _tool(
             out = {"agent_text_note": AGENT_TEXT_NOTE, **out}
         return control.compact_json(out)
 
-    registered = server.tool()(run)
+    annotations = ToolAnnotations(read_only_hint=True) if read_only else None
+    registered = server.tool(annotations=annotations)(run)
     _forbid_unknown_arguments(fn.__name__)
     return registered
 
@@ -230,7 +237,7 @@ def start_session(
     ] = None,
     agent_model: Annotated[
         AgentModel | None,
-        Field(description=f"{_MODEL_HELP} null: claude-opus-5-5."),
+        Field(description=f"{_MODEL_HELP} null: claude-opus-5-6."),
     ] = None,
     max_cost_usd: Annotated[
         float | None,
@@ -387,7 +394,7 @@ def start_session(
     )
 
 
-@_tool(agent_text=True)
+@_tool(agent_text=True, read_only=True)
 def session_status(
     session_id: Session = None,
     all_experiments: Annotated[
@@ -414,7 +421,7 @@ def session_status(
     )
 
 
-@_tool(agent_text=True)
+@_tool(agent_text=True, read_only=True)
 def session_recap(session_id: Session = None) -> dict:
     """A session in brief, for a new conversation about it.
 
@@ -435,19 +442,23 @@ def wait_for_session(
         int,
         Field(
             description="Also return on a new best score and after this many more "
-            "finished experiments (0: only for a decision, a pause or the end)."
+            "finished experiments (0: only for a decision, an answer, a pause or "
+            "the end)."
         ),
     ] = control.WAIT_EVERY,
 ) -> dict:
-    """Wait until there is news: a decision, a pause, the end, a new best, progress.
+    """Wait until there is news: a decision, an answer, a new best, the end.
 
-    `woke` says why it returned (`pending`, `paused`, `finished`, `new_best`,
-    `progress`, `predicted`, `timeout`) and `since` lists the experiments that
-    finished while it waited. `pending` lists an experiment that waits for the
-    user (decide_experiment); `finished` says the fit ended; `predicted` says a
-    background prediction ended (`use` has its file or error). Call again while it is
-    still working. It returns session_status without what stays the same while
-    the session runs (`setup`, `dataset`, `data`, `session_dir`, `created`).
+    `woke` says why it returned (`pending`, `paused`, `answer`, `finished`,
+    `new_best`, `progress`, `predicted`, `timeout`) and `since` lists the
+    experiments that finished while it waited. `answers` holds the agent's answers
+    to the user's messages, and `user_experiments` the experiments they asked for
+    that have run, each returned once. `pending` lists an experiment that waits
+    for the user (decide_experiment); `finished` says the fit ended; `predicted`
+    says a background prediction ended (`use` has its file or error). Call again
+    while it is still working. It returns session_status without what stays the
+    same while the session runs (`setup`, `dataset`, `data`, `session_dir`,
+    `created`).
     """
     return control.trim_status(
         control.wait(
@@ -525,7 +536,7 @@ def continue_session(
     )
 
 
-@_tool(agent_text=True)
+@_tool(agent_text=True, read_only=True)
 def session_results(session_id: Session = None) -> dict:
     """What a session produced: best experiment vs. baseline, the ensemble, files.
 
@@ -547,7 +558,7 @@ def build_on_experiment(session_id: Session, experiment: Experiment) -> dict:
     return control.base(session_id, experiment, session_root=_root)
 
 
-@_tool(agent_text=True)
+@_tool(agent_text=True, read_only=True)
 def experiment_diff(session_id: Session, experiment: Experiment) -> dict:
     """What an experiment changed in its train.py, as a unified diff.
 
@@ -853,7 +864,7 @@ def configure_tabpfn(
     return out
 
 
-@_tool
+@_tool(read_only=True)
 def quote_tabpfn_tokens(
     data_path: Annotated[
         str, Field(description="Absolute path of the CSV the session will start on.")
@@ -924,7 +935,7 @@ def export_feedback(
     return feedback.collect(session_id, message=message, session_root=_root)
 
 
-@_tool
+@_tool(read_only=True)
 def list_sessions(
     data_path: Annotated[
         str | None,

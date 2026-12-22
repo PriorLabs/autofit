@@ -45,9 +45,15 @@ NO_TOKEN = (
 # Where TABPFN_TOKEN is usually set, for a message that asks to remove it.
 _WHERE_SET = "a shell profile such as ~/.zshrc or ~/.bash_profile, typically"
 
-# The oldest Claude Code Autofit is tested with (README): older ones may lack
-# auto mode, which spares the user a prompt per install step, and the sidebar.
-MIN_CLAUDE_CODE = (2, 1, 328)
+# The oldest Claude Code Autofit is tested with (README), and the oldest that
+# supports the agent's default model, Claude Opus 5.6.
+MIN_CLAUDE_CODE = (2, 1, 354)
+UPDATE_CLAUDE_CODE = (
+    f"Update Claude Code to {'.'.join(map(str, MIN_CLAUDE_CODE))} or newer (`claude "
+    "update`) and restart it: older versions do not support Claude Opus 5.6, the "
+    "agent's default model. If the update stops at an older version, switch to the "
+    "latest release channel first (in /config, or Homebrew's `claude-code@latest`)."
+)
 
 # The oldest uv that installs Autofit: pyproject.toml's `required-version`, which
 # hooks/session_start.sh checks too.
@@ -278,7 +284,7 @@ def token_accepted(token: str) -> bool | None:
 def program_version(exe: str) -> tuple[int, ...] | None:
     """`exe --version` as numbers.
 
-    `2.1.330 (Claude Code)` → (2, 1, 330); `uv 0.13.5 (46776a95d …)` → (0, 13, 5).
+    `2.1.354 (Claude Code)` → (2, 1, 354); `uv 0.13.5 (46776a95d …)` → (0, 13, 5).
 
     None when it does not answer or answers something else.
     """
