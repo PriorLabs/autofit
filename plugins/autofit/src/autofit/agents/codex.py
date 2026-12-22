@@ -11,9 +11,10 @@ Its settings for the agent, all on the command line:
 - the user's own Codex config, rules, AGENTS.md, skills and hooks are kept out
   (`--ignore-user-config`, `--ignore-rules`, and a Codex folder of the run's own
   that holds only a link to their sign-in, `private_home`);
-- commands run in Codex's sandbox: they write only in the working directory and
-  the loop's inbox, and reach the network, which the TabPFN API needs;
-- no approvals: a command the sandbox refuses fails, and the agent reads why;
+- no sandbox (`danger-full-access`), as Claude Code runs it: Codex's sandbox
+  depends on the machine (bubblewrap, Landlock or user namespaces on Linux; not
+  inside another sandbox), and when it fails every command fails with it;
+- no approvals: Codex never stops to ask;
 - commands run in a plain shell, not a login shell, so a shell profile cannot put
   another Python before Autofit's, and get the environment whole, tokens included
   (Codex drops variables named like `*TOKEN*` by default; `TABPFN_TOKEN` is one).
@@ -104,14 +105,12 @@ def flags(
     effort: str | None,
     sandbox: str,
     instructions: str,
-    writable: tuple[Path, ...] = (),
     *,
     shell: bool = True,
 ) -> list[str]:
     """The options of `codex exec` (and `codex exec resume`) for the agent.
 
-    The sandbox lets commands write in the working dir and in `writable` only;
-    without `shell` it runs no commands at all.
+    Without `shell` it runs no commands at all.
     """
     out = [
         "--json",
@@ -131,11 +130,6 @@ def flags(
         "-c",
         f"developer_instructions={toml_string(instructions)}",
     ]
-    if sandbox == "workspace-write":
-        out += ["-c", "sandbox_workspace_write.network_access=true"]
-        if writable:
-            roots = ", ".join(toml_string(str(p)) for p in writable)
-            out += ["-c", f"sandbox_workspace_write.writable_roots=[{roots}]"]
     if not shell:
         out += ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"]
     if effort:
@@ -481,8 +475,7 @@ class Codex(Agent):
         f"timeout of {BASH_TIMEOUT_SECONDS * 1000} ms when your shell tool takes one, "
         f"and wait for it. Every other command should finish within "
         f"{COMMAND_TIMEOUT_SECONDS // 60} minutes. Commands get no input on stdin.\n"
-        f"IMPORTANT: Write files only inside your working directory; commands run "
-        f"in a sandbox that refuses writes elsewhere.\n"
+        f"IMPORTANT: Write files only inside your working directory.\n"
     )
 
     def owns(self, model: str) -> bool:
@@ -534,13 +527,12 @@ class Codex(Agent):
         nonce: str,
         run_dir: Path,
     ) -> Session:
-        """A Codex thread in the sandbox, on a Codex folder of the run's own."""
+        """A Codex thread on a Codex folder of the run's own."""
         return CodexSession(
             self,
             resolve_executable(),
             model,
-            # `run.py` takes the steers from the inbox by renaming them.
-            flags(model, effort, "workspace-write", system_prompt, (inbox,)),
+            flags(model, effort, "danger-full-access", system_prompt),
             working_dir,
             env,
             private_home(run_dir, env),

@@ -44,7 +44,7 @@ def _option(argv: list[str], key: str) -> str:
     return found[0]
 
 
-def test__run_agent_loop__codex__runs_sandboxed_without_the_users_config(
+def test__run_agent_loop__codex__runs_without_the_users_config_or_a_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     turn = [said("Tenure in buckets may separate churners."), *command(), said("done")]
@@ -56,8 +56,9 @@ def test__run_agent_loop__codex__runs_sandboxed_without_the_users_config(
     assert argv[:2] == ["exec", "--json"] and argv[-1] == "-"
     assert "--ignore-user-config" in argv and "--ignore-rules" in argv
     assert argv[argv.index("-m") + 1] == "gpt-6.3-astra"
-    assert _option(argv, "sandbox_mode") == '"workspace-write"'
-    assert _option(argv, "sandbox_workspace_write.network_access") == "true"
+    # Codex's sandbox depends on the machine; Claude Code runs without one too.
+    assert _option(argv, "sandbox_mode") == '"danger-full-access"'
+    assert not any(a.startswith("sandbox_workspace_write.") for a in argv)
     assert _option(argv, "approval_policy") == '"never"'
     # A login shell's profile could put another Python first on PATH; Codex drops
     # variables named like tokens (TABPFN_TOKEN) unless told not to.
@@ -70,11 +71,6 @@ def test__run_agent_loop__codex__runs_sandboxed_without_the_users_config(
     env = call["env"]
     assert env["AUTOFIT_STEER_CODE"] == nonce
     assert Path(env["AUTOFIT_STEER_INBOX"]).name == "inbox"
-    # The inbox is outside the working dir: `run.py` may rename its steers there.
-    roots = tomllib.loads(
-        "x = " + _option(argv, "sandbox_workspace_write.writable_roots")
-    )["x"]
-    assert roots == [env["AUTOFIT_STEER_INBOX"]]
     assert env["TMPDIR"] == str((r.work / "tmp").resolve())
     assert r.text == "done"
     assert [e["text"] for e in r.of("agent.said")] == [

@@ -359,10 +359,10 @@ process per turn, and resumes the same thread for the next turn. Its options:
   Codex renews your sign-in during a run, Autofit copies it back to your own
   folder. If you keep your sign-in in the system keychain instead of
   `auth.json`, the agent runs on your own Codex folder.
-- `sandbox_mode="workspace-write"` with network access: its commands can write
-  only in the session's folder and Autofit's message inbox, and reach the
-  network, which the TabPFN API needs. `approval_policy="never"`: a command the
-  sandbox refuses fails, and the agent reads why.
+- `sandbox_mode="danger-full-access"` and `approval_policy="never"`: like the
+  agent's Claude Code, it runs commands without asking you and without a
+  sandbox. Its commands can reach the network and write outside the session's
+  folder; it is told not to, but nothing enforces that.
 - A plain shell, not a login shell, with your whole environment, including
   variables named like `*TOKEN*` that Codex drops by default (`TABPFN_TOKEN` is
   one).
