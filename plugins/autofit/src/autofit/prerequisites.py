@@ -275,7 +275,7 @@ def token_accepted(token: str) -> bool | None:
 def program_version(exe: str) -> tuple[int, ...] | None:
     """`exe --version` as numbers.
 
-    `2.1.330 (Claude Code)` → (2, 1, 330); `uv 0.13.5 (46776a95d …)` → (0, 13, 5).
+    `2.1.354 (Claude Code)` → (2, 1, 354); `uv 0.13.5 (46776a95d …)` → (0, 13, 5).
 
     None when it does not answer or answers something else.
     """

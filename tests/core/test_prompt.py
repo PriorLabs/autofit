@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 import autofit.core.prompt as prompt_module
+from autofit.core.agent import loop_prompts
 from autofit.core.models import MAX_FEATURES_PER_ESTIMATOR
 from autofit.core.prompt import _PROGRAM_MD_TEMPLATE
 
@@ -201,6 +202,11 @@ def test__setup_working_directory__run_step__runs_via_relative_shim_path(
     assert program_md.count(str(tmp_path)) == 1
     assert session_dir not in program_md
     assert 'data_path="train.csv"' in (tmp_path / "train.py").read_text()
+    # Which file to read after a run is said once, in the step the rest refers to.
+    system, first = loop_prompts(str(tmp_path), 5)
+    assert system.count("leaderboard.md") == 1 and "leaderboard.md" not in first
+    assert f"4. Review results with `cat {session_rel}/leaderboard.md`" in system
+    assert system.count("(step 4") == 2
 
 
 def test__auto_categorical_columns__int_code_columns__detected() -> None:

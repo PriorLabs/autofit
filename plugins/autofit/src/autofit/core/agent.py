@@ -13,7 +13,8 @@ How the loop talks to the agent:
   hands over after its next tool call, or else `run.py` after its next experiment.
 - A steer while the agent is idle: a turn of its own.
 - A stop: the agent's interrupt.
-- The reason for an experiment: the agent's text before each tool call.
+- The reason for an experiment: what the agent says before each tool call, in
+  text or in a progress update.
 - Spend: estimated from each response's usage while a turn runs where the agent
   gives it, replaced by the agent's own total at the end of each turn.
 """
@@ -173,10 +174,9 @@ def loop_prompts(
         f"IMPORTANT: NEVER poll for completion. Do not use `wc -l`, `tail -f`, "
         f"`ps aux | grep`, or any while/until + sleep loop on experiments.jsonl. "
         f"After launching an experiment script, do NOT generate any further text "
-        f"until it finishes — wait for the command to return, then read the latest "
-        f"line of experiments.jsonl once. Do not background, monitor, or plan ahead "
-        f"while a run is in flight. If the experiment errored or timed out, pick a "
-        f"different change and move on — do not re-run the same experiment name.\n"
+        f"until it finishes — wait for the command to return, then review "
+        f"the result (step 4 below). Do not background, monitor, or plan ahead "
+        f"while a run is in flight.\n"
         f"IMPORTANT: Do NOT dump full datasets into context. Never `cat` a "
         f".csv/.parquet or call `.to_string()`/`.to_markdown()`/`print(df)`; "
         f"inspect schema with `.shape`/`.dtypes`/`.describe()` and cap row peeks "
@@ -188,7 +188,6 @@ def loop_prompts(
         f"Run up to {max_iterations} more experiments to improve the score.\n"
         f"The session and baseline are already set up — see the system prompt for "
         f"details.\n"
-        f"After each experiment, review the experiments JSONL before proceeding.\n"
         f"Try one change at a time: feature engineering, model variants, "
         f"hyperparameters.\n"
         f"Do not stop to summarize mid-run — summarize only once the budget is "
@@ -196,6 +195,11 @@ def loop_prompts(
         f"Use `python` (not `uv run`) for all commands.\n"
     )
     return system_prompt, user_prompt
+
+
+def _joined(said: list[str]) -> str:
+    """What the agent said, its texts and updates, as one message, a paragraph each."""
+    return "\n\n".join(s for text in said if (s := text.strip()))
 
 
 # Of what the agent says as a turn ends (an answer, a question, a recap), kept from
@@ -366,7 +370,7 @@ def run_agent_loop(
     ]
     turn_index = 0
     last_assistant_text = ""
-    said: list[str] = []
+    said: list[str] = []  # its text and updates since the last tool call
     responses: set[str] = set()  # one model response, reported in parts
     usage_seen: dict[str, tuple[float, int]] = {}  # each response's counted usage
     aborted = False
@@ -468,7 +472,7 @@ def run_agent_loop(
                         said.append(text)
                         last_assistant_text = text
                     elif block.get("type") == "tool_use":
-                        reason = "".join(said).strip()
+                        reason = _joined(said)
                         said.clear()
                         if reason:
                             hooks.emit(
@@ -540,7 +544,7 @@ def run_agent_loop(
             working = False
             # What the agent said after its last tool call: a question for the
             # user, a recap, or why it stopped. It reaches the user too.
-            ending = "".join(said).strip()
+            ending = _joined(said)
             said.clear()
             # A failed turn first: its text is no question and no answer.
             limited = False

@@ -23,6 +23,7 @@ from .claude_stub import (
     run,
     text,
     tool_result,
+    update,
     work_dir,
     write_session,
 )
@@ -80,7 +81,7 @@ def test__run_agent_loop__clean_run__reason_spend_and_isolated_settings(
     argv = r.seen["argv"]
     assert argv[argv.index("--setting-sources") + 1] == ""
     assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
-    assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-6"
     assert argv[argv.index("--effort") + 1] == "high"
     env = r.seen["env"]
     assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
@@ -93,6 +94,58 @@ def test__run_agent_loop__clean_run__reason_spend_and_isolated_settings(
         "tool",
         "assistant",
     ]
+
+
+def test__run_agent_loop__reason_in_a_progress_update__reaches_the_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Claude Code sends longer text between tool calls as `thinking` blocks, and
+    # the model's own reasoning as empty ones.
+    turn = [
+        assistant(update(""), msg_id="m1"),
+        assistant(text("Buckets helped."), msg_id="m1"),
+        assistant(update("Next I try charges per month."), msg_id="m1"),
+        assistant(bash(), msg_id="m1"),
+        tool_result(),
+        assistant(update(""), msg_id="m2"),
+        assistant(bash(), msg_id="m2"),
+        tool_result(),
+        assistant(text("done"), msg_id="m3"),
+        result(),
+    ]
+
+    r = run(tmp_path, monkeypatch, [turn])
+
+    assert [e["text"] for e in r.of("agent.said")] == [
+        "Buckets helped.\n\nNext I try charges per month.",
+        "done",
+    ]
+    assert r.text == "done"
+    log = json.loads((r.work / "conversation_log.json").read_text())
+    logged = [b.get("text") for t in log for b in t["content"] if b["type"] == "text"]
+    assert logged[1:] == ["Buckets helped.", "Next I try charges per month.", "done"]
+
+
+QUESTION = "Question for the user: the metric scores class 1 with P(class 2)."
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        [update("I checked the folds."), text(QUESTION)],
+        [text("I checked the folds."), update(QUESTION)],
+    ],
+)
+def test__run_agent_loop__question_with_an_update__asked(
+    ending: list[dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_session(work_dir(tmp_path), records=1, max_iterations=3)
+
+    r = run(tmp_path, monkeypatch, [[assistant(*ending), result()], [result()]])
+
+    said = r.of("agent.said")[0]
+    assert said["text"] == f"I checked the folds.\n\n{QUESTION}"
+    assert said["question"] is True
 
 
 def test__run_agent_loop__error_result__raises_after_saving_the_log(
@@ -220,7 +273,6 @@ def test__run_agent_loop__stopped_while_paused__ends_without_another_turn(
     assert r.of("agent.stopping")
 
 
-QUESTION = "Question for the user: the metric scores class 1 with P(class 2)."
 ANSWER = {"type": "steer", "text": "restart with roc_auc", "user": True}
 
 
@@ -569,10 +621,11 @@ def test__run_agent_loop__blocks_of_one_response__count_as_one_turn(
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        (None, "claude-opus-5-5"),
-        ("claude-opus-5-5", "claude-opus-5-5"),
-        ("anthropic/claude-opus-5-5", "claude-opus-5-5"),
-        ("opus", "claude-opus-5-5"),
+        (None, "claude-opus-5-6"),
+        ("claude-opus-5-6", "claude-opus-5-6"),
+        ("anthropic/claude-opus-5-6", "claude-opus-5-6"),
+        ("opus", "claude-opus-5-6"),
+        ("Opus 5.5", "claude-opus-5-5"),
         ("claude-fable-5-2", "claude-fable-5-2"),
         ("fable", "claude-fable-5-2"),
         ("Fable 5.2", "claude-fable-5-2"),
@@ -591,7 +644,7 @@ def test__model_id__names_of_the_allowed_models__their_ids(
     ["claude-sonnet-5-5", "haiku", "claude-opus-4-1", "opus-5-4", "openai/gpt-6-sol"],
 )
 def test__model_id__any_other_model__refused_naming_the_allowed(name: str) -> None:
-    with pytest.raises(ValueError, match="claude-opus-5-5, claude-fable-5-2"):
+    with pytest.raises(ValueError, match="claude-opus-5-6, claude-fable-5-2"):
         model_id(name)
 
 
@@ -703,5 +756,21 @@ def test__cost__each_allowed_model__priced() -> None:
     for each in agents.AGENTS:
         assert set(each.prices) == set(each.models)
     assert agents.by_name("claude").cost("claude-fable-5-2", usage) == 48.0
+    assert agents.by_name("claude").cost("claude-opus-5-6", usage) == 24.0
     assert agents.by_name("claude").cost("claude-opus-5-5", usage) == 24.0
     assert agents.by_name("codex").cost("gpt-6.3-astra", usage) == 48.0
+
+
+def test__usage_cost__cache_writes__priced_by_how_long_they_last() -> None:
+    from autofit.agents.claude import usage_cost
+
+    claude = agents.by_name("claude")
+    usage = {"cache_creation_input_tokens": 3_000_000}
+    split = {
+        "ephemeral_1h_input_tokens": 1_000_000,
+        "ephemeral_5m_input_tokens": 2_000_000,
+    }
+    assert claude.cost("claude-opus-5-6", usage_cost(usage)) == 15.0
+    usage["cache_creation"] = split
+    assert claude.cost("claude-opus-5-6", usage_cost(usage)) == 18.0
+    assert claude.cost("claude-fable-5-2", usage_cost(usage)) == 36.0

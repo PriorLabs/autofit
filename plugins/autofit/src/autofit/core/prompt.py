@@ -132,8 +132,10 @@ whose output schema depends on the data it sees will break at prediction time.
 
 - **NEVER** use `pd.get_dummies()` — it creates columns from observed values, so
   train and test get different column sets.
-- Instead, use a **fitted encoder** (`OrdinalEncoder`) that learns
-  the categories during `fit()` and applies the same mapping in `transform()`.
+- Leave categoricals to TabPFN, which encodes them itself. Only when a step of
+  yours needs them as codes, use a **fitted encoder** (`OrdinalEncoder`) that
+  learns the categories during `fit()` and applies the same mapping in
+  `transform()`.
 - When pivoting or unstacking, learn the set of values in `fit()` and reindex
   to that set in `transform()`.
 - `transform()` must survive missing and unseen values in EVERY column, even
@@ -164,7 +166,10 @@ whose output schema depends on the data it sees will break at prediction time.
 - Try one change at a time for clear attribution
 - Use descriptive `experiment_name` values, unique within the session — reusing the name of an experiment that already succeeded is rejected
 - Write a clear `description` explaining what changed and why
-- If an experiment errors, read the traceback and fix it before moving on
+- If an experiment fails, read its error. When the script has a bug, fix it in a
+  new experiment with a new name, since the failed run already used one of the
+  budget. When it ran out of time or memory, or the idea cannot work, try a
+  different change
 - When summarizing results, show both `score` and `score_ensemble`
 - Your messages reach the user: give scores and differences as numbers, and do not call them large, small, real or noise
 - Every experiment of the budget runs: there is no early stop. Do not write a closing summary, or say you stopped, before the harness tells you the budget is used; out of ideas, try a different kind of change
@@ -1055,9 +1060,7 @@ def setup_working_directory(
         f"`evaluate()` enforces its own per-fold cap so a single stuck fold "
         f'still errors out cleanly with a `status="error"` record.\n'
         f"   - **Do NOT poll** for completion. Wait for the bash call to "
-        f"return, then read the last line of experiments.jsonl once. If "
-        f"train.py timed out or errored, move on with a **different "
-        f"experiment name** — re-running the same name wastes budget."
+        f"return, then review the result (step 4)."
     )
 
     program_md = _PROGRAM_MD_TEMPLATE.format(

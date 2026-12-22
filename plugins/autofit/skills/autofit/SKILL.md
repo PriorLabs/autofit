@@ -856,14 +856,18 @@ these and needs no summary.
 
 ### The agent's model and effort
 
-Do not ask about them: Autofit's agent runs in Claude Code on Opus 5.5 at high
+Do not ask about them: Autofit's agent runs in Claude Code on Opus 5.6 at high
 effort. Change them only when the user asks, and then add them to the setup list:
 
-- Model: `claude-opus-5-5` (the default) or `claude-fable-5-2`, stronger and
-  twice the price per token. No other models: the agent needs a strong one to
+- Model: `claude-opus-5-6` (the default) or `claude-fable-5-2`, stronger and
+  twice the price per token. No weaker models: the agent needs a strong one to
   write experiments worth scoring. Fable may not be available on every Claude
   account: when they ask for it, say so in one line. If a session on Fable ends
   with an error about the model, tell them and offer to continue on Opus.
+  Any other Claude model `agent_model` takes is an earlier default: use it only
+  when the user asks for it. A continued session keeps the model it was saved
+  with; if Autofit no longer offers that one, it continues on the default. The
+  result's `agent_model` says which: when it changed, tell the user.
 - Agent: the model picks the program the agent runs in. Only when the user asks
   for Codex (or a GPT model), pass `gpt-6.3-astra` (or `gpt-6.2-astra`): the
   agent then runs in Codex, signed in with their ChatGPT plan or OpenAI API key,

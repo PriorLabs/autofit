@@ -188,6 +188,10 @@ class Agent:
         """Its program on PATH; RuntimeError with how to install it otherwise."""
         raise NotImplementedError
 
+    def ready(self, model: str) -> None:
+        """RuntimeError when it cannot run `model` here: by default, no program."""
+        self.executable()
+
     def account(self) -> str | None:
         """Who pays for its use: `api_key`, `cloud`, `plan`, or None when unknown."""
         raise NotImplementedError
@@ -223,7 +227,7 @@ class Agent:
         raise NotImplementedError
 
     def cost(self, model: str, usage: dict) -> float:
-        """USD for `usage` (`input`, `output`, `cache_read`, `cache_write` tokens)."""
+        """USD for `usage`: its tokens by each key of `prices` (`input`, …)."""
         price = self.prices.get(model)
         if price is None:
             return 0.0

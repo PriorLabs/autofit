@@ -73,7 +73,7 @@ def test__fit__csv__model_report_and_session_json(
     meta = read_meta(harness.host.session_dir)
     assert meta["state"] == "fitted" and meta["target"] == "churn"
     assert meta["live"] == str(live)
-    assert meta["config"]["model"] == "claude-opus-5-5"
+    assert meta["config"]["model"] == "claude-opus-5-6"
     assert written["model"] == meta["config"]["model"]
     assert meta["config"]["effort"] == "high"
     assert meta["config"]["task"] == "classification"
@@ -708,7 +708,7 @@ def test__pause__agent_loop_over__refused_with_the_phase(harness: HostHarness) -
         ({"single_fold": "yes"}, "single_fold must be true or false"),
         (
             {"model": "claude-sonnet-5-5"},
-            "the agent runs on claude-opus-5-5, claude-fable-5-2",
+            "the agent runs on claude-opus-5-6, claude-fable-5-2",
         ),
         ({"effort": "extreme"}, "unknown effort level 'extreme'"),
     ],
@@ -942,7 +942,7 @@ def test__write_report_text__its_cost_counts_and_survives_a_new_round(
     )
 
     host._write_report_text(
-        types.SimpleNamespace(session_dir_=str(tmp_path), model="claude-opus-5-5")
+        types.SimpleNamespace(session_dir_=str(tmp_path), model="claude-opus-5-6")
     )
     host.on_hook({"type": "agent.usage", "stats": {"cost": 0.1, "tokens": {}}})
 
@@ -1041,7 +1041,7 @@ def test__continue__new_model_and_effort__this_round_and_the_next_use_them(
 
     assert (reply["model"], reply["effort"]) == ("claude-fable-5-2", "max")
     starts = _agent_starts(tmp_path)
-    assert starts[0] == ("claude-opus-5-5", "high")
+    assert starts[0] == ("claude-opus-5-6", "high")
     assert starts[-2:] == [("claude-fable-5-2", "max")] * 2
     config = read_meta(harness.host.session_dir)["config"]
     assert (config["model"], config["effort"]) == ("claude-fable-5-2", "max")
@@ -1090,10 +1090,38 @@ def test__fit__spending_cap_with_an_agent_that_reports_at_turn_end__refused(
     assert harness.host.state == "idle"
 
 
+@pytest.mark.parametrize("offered", [True, False])
+def test__continue__saved_model_not_the_default__kept_while_offered(
+    harness: HostHarness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offered: bool,
+) -> None:
+    from autofit import agents
+
+    claude = agents.by_name("claude")
+    saved = claude.models[-1]
+    assert saved != agents.DEFAULT_MODEL
+    _fit(harness, tmp_path, model=saved, effort="low")
+    if not offered:  # a later Autofit dropped it
+        monkeypatch.setattr(claude, "models", claude.models[:-1])
+        named = harness.request({"type": "continue", "iterations": 1, "model": saved})
+        assert named["type"] == "host.error"  # asked for by name: not replaced
+
+    reply = harness.request({"type": "continue", "iterations": 1})
+    harness.wait_for(lambda e: e["type"] == "fit.result" and e["round"] == 2)
+
+    expected = saved if offered else agents.DEFAULT_MODEL
+    assert reply["model"] == expected
+    starts = _agent_starts(tmp_path)
+    assert (starts[0], starts[-1]) == ((saved, "low"), (expected, "low"))
+    assert read_meta(harness.host.session_dir)["config"]["model"] == expected
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"model": "haiku"}, "the agent runs on claude-opus-5-5, claude-fable-5-2"),
+        ({"model": "haiku"}, "the agent runs on claude-opus-5-6, claude-fable-5-2"),
         ({"effort": "extreme"}, "unknown effort level 'extreme'"),
     ],
 )
@@ -1106,7 +1134,26 @@ def test__continue__unknown_model_or_effort__refused_and_the_session_kept(
 
     assert reply["type"] == "host.error" and message in reply["message"]
     assert harness.host.state == "fitted"
-    assert harness.host.config["model"] == "claude-opus-5-5"
+    assert harness.host.config["model"] == "claude-opus-5-6"
+
+
+def test__claude_code_too_old_for_the_default_model__refused_before_anything_runs(
+    harness: HostHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit.session.host import CommandError, Host
+
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.353 (Claude Code)")
+    with pytest.raises(CommandError, match="Claude Code 2.1.353 is too old"):
+        Host._check_agent({})
+
+    # A session on another model starts and goes on; a move to the default does not.
+    _fit(harness, tmp_path, model="claude-opus-5-5")
+    moved = harness.request({"type": "continue", "iterations": 1, "model": "opus"})
+    assert moved["type"] == "host.error" and "is too old" in moved["message"]
+    assert harness.host.state == "fitted"
+    reply = harness.request({"type": "continue", "iterations": 1})
+    harness.wait_for(lambda e: e["type"] == "fit.result" and e["round"] == 2)
+    assert reply["model"] == "claude-opus-5-5"
 
 
 def test__continue__the_round_starts__phase_moves_with_the_state(

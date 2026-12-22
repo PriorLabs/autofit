@@ -43,9 +43,15 @@ from autofit.agents.base import (
     normalized,
 )
 
-# The oldest Claude Code Autofit is tested with (README): older ones may lack
-# auto mode, which spares the user a prompt per install step, and the sidebar.
-MIN_CLAUDE_CODE = (2, 1, 328)
+# The oldest Claude Code Autofit is tested with (README), and the oldest that
+# supports the agent's default model.
+MIN_CLAUDE_CODE = (2, 1, 354)
+UPDATE_CLAUDE_CODE = (
+    f"Update Claude Code to {'.'.join(map(str, MIN_CLAUDE_CODE))} or newer (`claude "
+    "update`) and restart it: older versions do not support the agent's default "
+    "model. If the update stops at an older version, switch to the latest release "
+    "channel first (in /config, or Homebrew's `claude-code@latest`)."
+)
 
 # The agent's tools: read, run, edit, write and search files.
 TOOLS = ("Bash", "Read", "Edit", "Write", "Grep", "Glob")
@@ -163,15 +169,48 @@ def usage_tokens(usage: dict) -> int:
     )
 
 
+def said(block: dict) -> str:
+    """What a block of the agent's message says to the user, or "".
+
+    Short remarks between tool calls come as `text`. Longer ones come as progress
+    updates: `thinking` blocks with text. The model's own reasoning is a `thinking`
+    block too, but Claude Code leaves its text empty by default.
+    """
+    kind = block.get("type")
+    return str(block.get(kind) or "") if kind in ("text", "thinking") else ""
+
+
+def usage_cost(usage: dict) -> dict:
+    """A Claude response's usage as the tokens `Agent.cost` prices.
+
+    Cache writes are priced by how long they last: Claude Code writes for an hour
+    or for 5 minutes, and `cache_creation` says how many tokens of each. Without
+    that split they count as 5-minute ones.
+    """
+    written = usage.get("cache_creation_input_tokens") or 0
+    split = usage.get("cache_creation") or {}
+    hour = min(split.get("ephemeral_1h_input_tokens") or 0, written)
+    return {
+        "input": usage.get("input_tokens") or 0,
+        "output": usage.get("output_tokens") or 0,
+        "cache_read": usage.get("cache_read_input_tokens") or 0,
+        "cache_write": written - hour,
+        "cache_write_1h": hour,
+    }
+
+
 def blocks(content: object) -> list[dict]:
-    """A Claude message's content as conversation_log blocks."""
+    """A Claude message's content as conversation_log blocks.
+
+    A progress update (`said`) is a text block, as the user reads it.
+    """
     if isinstance(content, str):
         return [{"type": "text", "text": content}]
     out: list[dict] = []
     for block in content if isinstance(content, list) else []:
         btype = block.get("type")
-        if btype == "text":
-            out.append({"type": "text", "text": block.get("text", "")})
+        if btype == "text" or said(block):
+            out.append({"type": "text", "text": said(block)})
         elif btype == "tool_use":
             out.append(
                 {
@@ -273,15 +312,7 @@ class ClaudeSession(Session):
                 # each with the response's id and usage.
                 id=str(message.get("id") or f"unnamed-{next(self.unnamed)}"),
                 blocks=blocks(message.get("content") or []),
-                cost=self.agent.cost(
-                    self.model,
-                    {
-                        "input": usage.get("input_tokens", 0),
-                        "output": usage.get("output_tokens", 0),
-                        "cache_read": usage.get("cache_read_input_tokens", 0),
-                        "cache_write": usage.get("cache_creation_input_tokens", 0),
-                    },
-                ),
+                cost=self.agent.cost(self.model, usage_cost(usage)),
                 tokens=usage_tokens(usage),
             )
         if etype == "user":
@@ -338,25 +369,38 @@ class Claude(Agent):
     program = "Claude Code"
     vendor = "Claude"
     plan = "Claude"
-    models = ("claude-opus-5-5", "claude-fable-5-2")
+    # The default first. `opus` and `fable` mean the first of their name
+    # (`model_id`), so a newer one goes before an older one. A saved session keeps
+    # its model while it is here, and continues on the default once it is not.
+    models = ("claude-opus-5-6", "claude-fable-5-2", "claude-opus-5-5")
     prices = {
-        "claude-opus-5-5": {
+        "claude-opus-5-6": {
             "input": 4.0,
             "output": 20.0,
             "cache_read": 0.2,
             "cache_write": 5.0,
+            "cache_write_1h": 8.0,
         },
         "claude-fable-5-2": {
             "input": 8.0,
             "output": 40.0,
             "cache_read": 0.2,
             "cache_write": 10.0,
+            "cache_write_1h": 16.0,
+        },
+        "claude-opus-5-5": {
+            "input": 4.0,
+            "output": 20.0,
+            "cache_read": 0.2,
+            "cache_write": 5.0,
+            "cache_write_1h": 8.0,
         },
     }
     # Fable costs twice as much per token as Opus.
     usd_per_experiment = {
-        "claude-opus-5-5": (0.03, 0.10),
+        "claude-opus-5-6": (0.03, 0.10),
         "claude-fable-5-2": (0.06, 0.20),
+        "claude-opus-5-5": (0.03, 0.10),
     }
     mid_turn_steers = True
     live_cost = True
@@ -374,7 +418,7 @@ class Claude(Agent):
         """Takes the id or a looser name: `opus`, `Fable 5.2`, with `claude-` or not."""
         name = normalized(name).removeprefix("anthropic/").removeprefix("claude-")
         for full in self.models:
-            short = full.removeprefix("claude-")  # opus-5-5
+            short = full.removeprefix("claude-")  # opus-5-6
             if name in (short, short.split("-")[0]):
                 return full
         return None
@@ -382,6 +426,20 @@ class Claude(Agent):
     def executable(self) -> str:
         """`claude` on PATH."""
         return resolve_executable()
+
+    def ready(self, model: str) -> None:
+        """`claude` on PATH, and for the default model, recent enough for it.
+
+        A session on an earlier model goes on with an older Claude Code. A version
+        it cannot read passes.
+        """
+        from autofit.prerequisites import program_version
+
+        exe = resolve_executable()
+        version = program_version(exe) if model == self.models[0] else None
+        if version is not None and version < MIN_CLAUDE_CODE:
+            found = ".".join(map(str, version))
+            raise RuntimeError(f"Claude Code {found} is too old. {UPDATE_CLAUDE_CODE}")
 
     def account(self) -> str | None:
         """Who pays, from `claude auth status`."""
@@ -400,7 +458,6 @@ class Claude(Agent):
             return [Check("claude", False, "Claude Code not found", str(e))], None
         rows = [Check("claude", True, f"Claude Code at {exe}")]
         version = program_version(exe)
-        oldest = ".".join(map(str, MIN_CLAUDE_CODE))
         # A version it cannot read passes: the check is for the known-old ones.
         rows.append(
             Check(
@@ -409,10 +466,7 @@ class Claude(Agent):
                 f"Claude Code {'.'.join(map(str, version))}"
                 if version
                 else "Claude Code version unknown",
-                f"Update Claude Code to {oldest} or newer (`claude update`) and "
-                "restart it: older versions may lack auto mode, without which "
-                "installing Autofit asks you to approve each step, and the Autofit "
-                "sidebar.",
+                UPDATE_CLAUDE_CODE,
             )
         )
         found = auth(exe)

@@ -113,9 +113,10 @@ METRICS = (
 
 # The agent's settings, for `start` and `continue`; the host checks them.
 _MODEL_HELP = (
-    "the model the agent runs on, which also picks the agent: claude-opus-5-5 "
+    "the model the agent runs on, which also picks the agent: claude-opus-5-6 "
     "(opus) or claude-fable-5-2 (fable), stronger and twice the price per token, "
-    "run Claude Code; gpt-6.3-astra (codex) or gpt-6.2-astra run Codex"
+    "or an earlier default, claude-opus-5-5, run Claude Code; gpt-6.3-astra "
+    "(codex) or gpt-6.2-astra run Codex"
 )
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 _EFFORT_HELP = "how hard the agent thinks; higher is slower and costs more"
@@ -895,7 +896,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="N",
         help="experiments in all, the baseline and setup runs included (default 20)",
     )
-    start.add_argument("--model", help=f"{_MODEL_HELP} (default claude-opus-5-5)")
+    start.add_argument("--model", help=f"{_MODEL_HELP} (default claude-opus-5-6)")
     start.add_argument(
         "--report-model",
         help="the model that writes the report's text. Defaults to the "
