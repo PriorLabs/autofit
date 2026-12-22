@@ -5,12 +5,21 @@
 # Each plugin folder gets an install of its own under <data>/installs, named by a
 # checksum of the folder's path. Checkouts loaded with `--plugin-dir` all share
 # one data folder (`autofit-inline`), and each must run its own code; an update
-# of the installed plugin moves its folder, so it gets a new install too.
+# of the installed plugin moves its folder, so it gets a new install too. Codex can
+# also change the plugin in place: its launcher sets `AUTOFIT_INSTALL_KEY` to
+# `content_key`, and each content gets its own install, so nothing that still runs
+# from the last one loses its files.
 #
 # Sets `install` (its folder), `venv` (its Python environment), `stamp` (what it
 # was installed from) and `bin` (`autofit` and `autofit-python` alone, for PATH).
 
-install="$data/installs/$(printf '%s' "$root" | cksum | cut -d ' ' -f 1)"
+# `host_program` names the program the plugin runs in, for the messages.
+
+case "${AUTOFIT_PLUGIN_HOST:-}" in
+codex) host_program=Codex ;;
+*) host_program="Claude Code" ;;
+esac
+install="$data/installs/$(printf '%s' "$root${AUTOFIT_INSTALL_KEY:-}" | cksum | cut -d ' ' -f 1)"
 venv="$install/venv"
 stamp="$install/installed"
 bin="$install/bin"
@@ -19,11 +28,19 @@ bin="$install/bin"
 # already stands for the plugin folder's path).
 source_line() { cksum <"$root/uv.lock"; }
 
+# A checksum of all that an install is built from.
+content_key() {
+    (cd "$root" && find uv.lock pyproject.toml .python-version src -type f \
+        ! -path '*/__pycache__/*' -exec cksum {} + 2>/dev/null | LC_ALL=C sort | cksum | cut -d ' ' -f 1)
+}
+
 # Whether the install is missing or not the one the folder makes now. A checkout
-# changes in place: a source file newer than the install counts as a change too.
+# changes in place: a source file newer than the install counts as a change too,
+# unless the content already names the install.
 outdated() {
     [ ! -x "$venv/bin/autofit" ] || [ "$(cat "$stamp" 2>/dev/null)" != "$(source_line)" ] ||
-        [ -n "$(find "$root/src" -newer "$stamp" -print -quit 2>/dev/null)" ]
+        { [ -z "${AUTOFIT_INSTALL_KEY:-}" ] &&
+            [ -n "$(find "$root/src" -newer "$stamp" -print -quit 2>/dev/null)" ]; }
 }
 
 # The marker of a setup still installing, in the install folder `$1` (this one by
@@ -54,7 +71,7 @@ error_json() { printf '{"error": "%s", "installing": %s}' "$(printf '%s' "$1" | 
 # (session_start.sh) is named with its fix: the log's line, which holds no
 # double quotes or backslashes.
 wrapper() {
-    pending="Autofit is not installed for $root yet: it installs when Claude Code starts or the plugin loads, in about a minute"
+    pending="Autofit is not installed for $root yet: it installs when $host_program starts or the plugin loads, in about a minute"
     failed="Installing Autofit for $root failed: see $install/setup.log"
     printf '#!/bin/sh\nprogram=%s\ninstall=%s\n' "$(quoted "$venv/bin/$2")" "$(quoted "$install")"
     printf 'if [ -x "$program" ]; then exec "$program" "$@"; fi\n'

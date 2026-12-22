@@ -477,7 +477,7 @@ def test__main__doctor_json_not_ready__exit_0_and_every_check(
     # The plugin marks its runs (hooks/autofit.sh); `autofit` in a shell is not.
     monkeypatch.delenv("TABPFN_TOKEN")
     if by_plugin:
-        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+        monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "claude")
 
     code = main(["doctor", "--json", "--session-root", str(root)])
 

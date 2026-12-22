@@ -1,0 +1,73 @@
+{
+  "mcpServers": {
+    "autofit": {
+      "command": "sh",
+      "args": [
+        "./hooks/codex_mcp_server.sh"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "TABPFN_TOKEN",
+        "TABPFN_CLIENT_API_URL",
+        "AUTOFIT_AGENT",
+        "AUTOFIT_SESSION_ROOT",
+        "AUTOFIT_CONFIG_FILE",
+        "AUTOFIT_LOGIN_TOKEN_FILE",
+        "AUTOFIT_TABPFN_URL",
+        "AUTOFIT_TABPFN_PLATFORM",
+        "AUTOFIT_TABPFN_KEY",
+        "AUTOFIT_TABPFN_S3",
+        "AUTOFIT_TABPFN_CONCURRENCY",
+        "AUTOFIT_AWS_PROFILE",
+        "AUTOFIT_SERVER_CV",
+        "AUTOFIT_FOLD_WORKERS",
+        "AUTOFIT_BASH_TIMEOUT_SECONDS",
+        "CODEX_HOME",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CONFIG_DIR",
+        "AWS_PROFILE",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_CONFIG_FILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "UV_CACHE_DIR",
+        "UV_NATIVE_TLS",
+        "SSH_CONNECTION",
+        "SSH_TTY",
+        "DISPLAY",
+        "WAYLAND_DISPLAY"
+      ],
+      "startup_timeout_sec": 300,
+      "tool_timeout_sec": 660
+    },
+    "tabpfn-docs": {
+      "type": "http",
+      "url": "https://docs.priorlabs.ai/mcp"
+    }
+  }
+}

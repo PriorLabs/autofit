@@ -891,7 +891,7 @@ def _use_section(facts: dict) -> str:
     )
     return (
         '<section><div class="row"><div class="side" style="display:flex;flex-direction:column;gap:8px">'
-        f'<h2>Use the model</h2><div class="muted" style="font-size:15px">Ask Claude, or run it '
+        f'<h2>Use the model</h2><div class="muted" style="font-size:15px">Ask your coding agent, or run it '
         f'yourself. {e(what)}</div></div><div class="grow" style="display:flex;flex-direction:column;gap:12px">'
         f'<pre class="code mono">{code}</pre>{where}</div></div></section>'
     )

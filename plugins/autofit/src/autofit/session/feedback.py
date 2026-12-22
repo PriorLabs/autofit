@@ -37,6 +37,7 @@ import zipfile
 from collections.abc import Iterable
 from pathlib import Path
 
+from autofit import caller
 from autofit.prerequisites import login_token_file, private_dir
 from autofit.session import sessions
 from autofit.settings import key_file
@@ -403,14 +404,13 @@ def collect(
     `conversation` is the Claude Code conversation id, found exactly; without it,
     the one the Claude Code running this is in now (`_live_conversation`), else
     `$CLAUDE_CODE_SESSION_ID`, else the project's newest. `project` is the
-    conversation's folder (default `$CLAUDE_PROJECT_DIR`, else the current one).
+    conversation's folder (default: the one the user works in).
+    From Codex the zip holds neither: the newest Claude Code conversation of the
+    folder would be an unrelated one.
     `layout` is the layout Claude Code draws in (`fullscreen` or `classic`), as
     the plugin sees it: the settings files may say otherwise, as a session can start
     without some of them (`--setting-sources`).
     """
-    project = Path(
-        project or os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()
-    ).expanduser()
     session = None
     if not no_session:
         try:
@@ -435,32 +435,37 @@ def collect(
                 f"Autofit agent conversation: session {session.session_id} has none "
                 "yet (it is written when the agent's run ends)"
             )
-    transcript, found = find_transcript(
-        conversation
-        or _live_conversation()
-        or os.environ.get("CLAUDE_CODE_SESSION_ID")
-        or None,
-        project,
-        strict=bool(conversation),
-    )
+    host = caller.plugin_host()
+    transcript, settings = None, {}
+    if host and not host.claude_conversation:
+        missing.append(f"{host.program} conversation: not included")
+    else:
+        project = Path(project or caller.project_dir()).expanduser()
+        transcript, found = find_transcript(
+            conversation
+            or _live_conversation()
+            or os.environ.get("CLAUDE_CODE_SESSION_ID")
+            or None,
+            project,
+            strict=bool(conversation),
+        )
+        if not transcript:
+            missing.append(found)
+        files = settings_files(project)
+        settings = {name: _read_settings(path) for name, path in files.items()}
+        if not settings:
+            missing.append("Claude Code settings: no settings files")
     claude_version = None
     if transcript:
         with transcript.open(errors="replace") as lines:
             texts["claude_conversation.jsonl"], claude_version = conversation_messages(
                 lines
             )
-    else:
-        missing.append(found)
-    settings = {
-        name: _read_settings(path) for name, path in settings_files(project).items()
-    }
     summaries = {name: settings_summary(data) for name, data in settings.items()}
     if layout:
         summaries = {"in_effect": {"layout": layout}, **summaries}
     if summaries:
         texts["claude_settings.json"] = json.dumps(summaries, indent=2) + "\n"
-    if not settings:
-        missing.append("Claude Code settings: no settings files")
     secrets = _secrets(list(settings.values()))
 
     versions = sessions.model_versions()
@@ -477,7 +482,9 @@ def collect(
         "",
         "- " + ", ".join(f"{name} {v}" for name, v in versions.items()),
         f"- {platform.platform()}",
-        f"- Claude Code {claude_version or 'version not in the transcript'}",
+        f"- run from {host.program}"
+        if host and not host.claude_conversation
+        else f"- Claude Code {claude_version or 'version not in the transcript'}",
     ]
     if transcript:
         lines += [

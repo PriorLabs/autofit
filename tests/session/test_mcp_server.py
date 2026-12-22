@@ -357,3 +357,105 @@ def test__quote_tabpfn_tokens__arguments__passed_on(
         "cv_repeats": "auto",
         "budget": 10,
     }
+
+
+def test__tools__hints__what_a_client_need_not_ask_about() -> None:
+    # Codex asks before a call that may destroy something or reach out, and takes a
+    # hint that is not given as "it may".
+    tools = {t.name: t.annotations for t in asyncio.run(mcp_server.server.list_tools())}
+
+    assert all(a and a.destructive_hint is False for a in tools.values())
+    quiet = {n for n, a in tools.items() if a.open_world_hint is False}
+    assert {"wait_for_session", "pause_session", "check_setup"} <= quiet
+    # The user approves a sign-in in the browser.
+    assert "sign_in_to_tabpfn" in quiet
+    # These send rows to TabPFN or spend: the client decides.
+    asks = {"start_session", "continue_session", "predict", "score_session"}
+    assert not quiet & (asks | {"decide_experiment"})
+    # Their text reaches the agent, which runs without a sandbox: a sandboxed client
+    # must not pass it on unasked.
+    assert not quiet & {"steer_session", "resume_session", "set_approval"}
+
+
+def test__mcp_server__codex__relative_paths_from_the_folder_each_call_names(
+    tmp_path: Path,
+) -> None:
+    from autofit import caller
+
+    folders = [tmp_path / "one", tmp_path / "two words"]
+    for folder in folders:
+        folder.mkdir()
+    (folders[1] / "table.csv").write_text("a,b\n1,2\n")
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "autofit.session.mcp_server",
+            "--session-root",
+            str(tmp_path / "s"),
+        ],
+        env={
+            **fake_env(tmp_path),
+            "TABPFN_CLIENT_API_URL": os.environ["TABPFN_CLIENT_API_URL"],
+            "AUTOFIT_PLUGIN_HOST": "codex",
+        },
+        cwd=str(tmp_path),
+    )
+
+    async def run() -> tuple:
+        async with Client(params) as client:
+            declared = client.server_capabilities.experimental or {}
+            said = []
+            for folder in [*folders, None]:
+                state = {"sandboxCwd": folder.as_uri()} if folder else None
+                meta = {caller.CODEX_FOLDER_META: state} if state else None
+                result = await client.call_tool(
+                    "list_sessions", {"data_path": "table.csv"}, meta=meta
+                )
+                said.append((result.is_error, result.content[0].text))
+            return declared, said
+
+    declared, said = asyncio.run(run())
+
+    # Codex names the folder only to a server that declares this.
+    assert caller.CODEX_FOLDER_META in declared
+    # Only the second folder has the table, and the server's own is never read.
+    assert said[0][0] and "no such file: table.csv" in said[0][1]
+    assert not said[1][0] and json.loads(said[1][1]) == {"sessions": []}
+    assert said[2][0] and "give the absolute path of table.csv" in said[2][1]
+
+
+def test__sign_in_to_tabpfn__start_then_finish__and_why_it_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from autofit import login
+
+    calls: list[tuple] = []
+    pending = tmp_path / "pending"
+    monkeypatch.setattr(login, "pending_file", lambda: pending)
+    with pytest.raises(ToolError, match="without `finish` first"):
+        mcp_server.sign_in_to_tabpfn(finish=True)
+    pending.touch()
+    monkeypatch.setattr(
+        login, "start", lambda **kw: calls.append(("start", kw)) or {"user_code": "AB"}
+    )
+    monkeypatch.setattr(
+        login, "finish", lambda **kw: calls.append(("finish", kw)) or {"waiting": True}
+    )
+
+    assert json.loads(mcp_server.sign_in_to_tabpfn()) == {"user_code": "AB"}
+    assert json.loads(mcp_server.sign_in_to_tabpfn(finish=True)) == {"waiting": True}
+    assert calls == [
+        ("start", {"open_browser": True, "force": False}),
+        ("finish", {"at_most_s": 60}),
+    ]
+
+    def denied(**_: object) -> dict:
+        raise login.LoginError("the sign-in was denied")
+
+    monkeypatch.setattr(login, "finish", denied)
+    with pytest.raises(ToolError, match="denied"):
+        mcp_server.sign_in_to_tabpfn(finish=True)

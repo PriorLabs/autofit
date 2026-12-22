@@ -1,4 +1,10 @@
-"""Which TabPFN Autofit uses: the Prior Labs TabPFN API, or the user's own endpoint.
+"""Autofit's settings: which TabPFN it uses, and which agent writes experiments.
+
+The agent a session starts on, first match wins (`agent_choice`): the model the
+session names, `AUTOFIT_AGENT`, the settings file (`autofit configure --agent`),
+the program the plugin runs in (Codex starts Codex), else Claude Code.
+
+TabPFN is the Prior Labs TabPFN API, or the user's own endpoint.
 
 An endpoint runs on one of three platforms, each reached through its own
 `tabpfn_client` module (`autofit.core.endpoints`):
@@ -38,6 +44,9 @@ from pathlib import Path
 from typing import TypeVar
 from urllib.parse import urlsplit
 
+from autofit import agents
+from autofit.caller import plugin_host
+
 CONFIG_FILE = "~/.autofit/config.json"
 KEY_FILE_NAME = "tabpfn_keys.json"
 
@@ -49,6 +58,8 @@ S3_VARIABLE = "AUTOFIT_TABPFN_S3"
 CONCURRENCY_VARIABLE = "AUTOFIT_TABPFN_CONCURRENCY"
 # Set by a session for the processes it starts: the endpoint as JSON, or `api`.
 PIN_VARIABLE = "AUTOFIT_TABPFN_PINNED"
+
+AGENT_VARIABLE = "AUTOFIT_AGENT"
 
 API = "api"
 CONTAINER = "container"
@@ -280,6 +291,68 @@ def save(endpoint: Endpoint | None) -> Path:
         settings.pop("tabpfn", None)
     else:
         settings["tabpfn"] = endpoint.to_dict()
+    return _write_private(config_file(), settings)
+
+
+@dataclass(frozen=True)
+class AgentChoice:
+    """The agent new sessions start on, and where that was set.
+
+    `source`: "variable", "file", "host" (the program the plugin runs in) or
+    "default".
+    """
+
+    agent: agents.Agent
+    source: str
+
+
+def agent_choice() -> AgentChoice:
+    """The agent a session that names no model starts on (see the module).
+
+    Raises:
+        SettingsError: If the setting names no agent, or cannot be read.
+    """
+    if named := os.environ.get(AGENT_VARIABLE, "").strip():
+        return AgentChoice(_agent(named, AGENT_VARIABLE), "variable")
+    if "agent" in (kept := _read()):
+        return AgentChoice(_agent(kept["agent"], str(config_file())), "file")
+    if host := plugin_host():
+        return AgentChoice(_agent(host.agent, host.program), "host")
+    return AgentChoice(agents.DEFAULT_AGENT, "default")
+
+
+def _agent(name: object, where: str) -> agents.Agent:
+    found = agents.by_name(str(name))
+    if found is None:
+        names = ", ".join(a.name for a in agents.AGENTS)
+        raise SettingsError(f"{where}: the agent is one of {names}, not {name!r}")
+    return found
+
+
+def describe_agent(c: AgentChoice) -> str:
+    """The default agent and where it was set, for `configure --show`."""
+    match c.source:
+        case "variable":
+            return f"{c.agent.program} (set by {AGENT_VARIABLE})"
+        case "file":
+            return f"{c.agent.program} (set with `autofit configure --agent`)"
+        case _:
+            # Not this process's: a shell's answer would be wrong for Codex.
+            return "the program you start them from: Codex in Codex, else Claude Code"
+
+
+def save_agent(name: str | None) -> Path:
+    """Keep the agent new sessions start on; None goes back to the program's own.
+
+    Raises:
+        SettingsError: If there is no agent of that name, or the settings file
+            cannot be read: replacing it would drop the endpoint it may hold.
+    """
+    settings = _read()
+    if name is None:
+        settings.pop("agent", None)
+    else:
+        settings["agent"] = _agent(name, "--agent").name
     return _write_private(config_file(), settings)
 
 

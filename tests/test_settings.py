@@ -314,3 +314,58 @@ def test_run_in_context__one_wrapper_for_a_whole_pool() -> None:
     with settings.using(endpoint), ThreadPoolExecutor(4) as pool:
         seen = settings.run_in_context(lambda _: settings.endpoint())
         assert list(pool.map(seen, range(8))) == [endpoint] * 8
+
+
+# --- the agent -----------------------------------------------------------------
+
+
+def test_agent_choice__variable_then_file_then_program_then_claude_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def chosen() -> tuple[str, str]:
+        c = settings.agent_choice()
+        return c.agent.name, c.source
+
+    assert chosen() == ("claude", "default")
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+    assert chosen() == ("codex", "host")
+    settings.save_agent("claude")
+    assert chosen() == ("claude", "file")
+    monkeypatch.setenv("AUTOFIT_AGENT", "codex")
+    assert chosen() == ("codex", "variable")
+
+    monkeypatch.delenv("AUTOFIT_AGENT")
+    settings.save_agent(None)
+    assert chosen() == ("codex", "host")
+
+
+def test_agent_choice__no_agent_of_that_name__refused_not_the_default(
+    monkeypatch: pytest.MonkeyPatch, config: Path
+) -> None:
+    with pytest.raises(settings.SettingsError, match="one of claude, codex"):
+        settings.save_agent("gemini")
+    assert not config.exists()
+    monkeypatch.setenv("AUTOFIT_AGENT", "gemini")
+    with pytest.raises(settings.SettingsError, match="AUTOFIT_AGENT.*'gemini'"):
+        settings.agent_choice()
+
+
+def test_save_agent__a_file_not_readable__left_as_it_is(config: Path) -> None:
+    # It may hold the user's endpoint: without it, rows would go to the API.
+    config.write_text('{"tabpfn": {"platform": BROKEN')
+
+    for name in ("codex", None):
+        with pytest.raises(settings.SettingsError, match="cannot be read"):
+            settings.save_agent(name)
+
+    assert config.read_text() == '{"tabpfn": {"platform": BROKEN'
+
+
+def test_save_agent__the_saved_endpoint_kept_and_the_other_way() -> None:
+    endpoint = settings.parse("http://gpu:8080")
+    settings.save(endpoint)
+    settings.save_agent("codex")
+    assert settings.endpoint() == endpoint
+
+    settings.save(None)
+    assert settings.agent_choice().agent.name == "codex"

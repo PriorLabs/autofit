@@ -106,7 +106,7 @@ def test_login__slow_down_adds_five_seconds(token_file: Path) -> None:
     [
         ("access_denied", "denied"),
         ("expired_token", "expired"),
-        ("invalid_grant", "run autofit login again"),
+        ("invalid_grant", "To sign in again: `autofit login`"),
         ("unsupported_grant_type", r"\(400\): unsupported_grant_type"),
     ],
 )
@@ -550,7 +550,7 @@ def test_start__a_valid_sign_in_kept__says_what_tabpfn_token_does(
     # Whatever TABPFN_TOKEN does, a valid sign-in is kept: no new token is made
     # (each counts toward the server's cap).
     if plugin:
-        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+        monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "claude")
     if variable:
         monkeypatch.setenv("TABPFN_TOKEN", f"env-{variable}")
     token_file.parent.mkdir(parents=True)
@@ -567,7 +567,7 @@ def test_start__a_valid_sign_in_kept__says_what_tabpfn_token_does(
     if variable == "refused":
         # The sign-in is fine and in use; the variable is what to remove, and
         # signing in again would change nothing.
-        assert text.endswith(variable_refused_text(plugin, "valid"))
+        assert text.endswith(variable_refused_text("valid"))
         assert "login --force" not in text
     elif variable == "valid":
         assert "Autofit uses TABPFN_TOKEN instead" in text
@@ -626,3 +626,78 @@ def test_write_private__a_folder_the_user_named__keeps_its_mode(
 
     assert stat.S_IMODE(token_file.parent.stat().st_mode) == 0o755
     assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+
+
+def test_finish__at_most_s__still_waiting_and_the_code_kept_for_the_next_call(
+    token_file: Path,
+) -> None:
+    login.start(open_browser=False, client=_api([])[0], now=lambda: 1000.0)
+    clock = [0.0]
+
+    def finish(answers: list) -> dict:
+        return login.finish(
+            client=_api(answers)[0],
+            sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+            clock=lambda: clock[0],
+            now=lambda: 1010.0,
+            at_most_s=10,
+        )
+
+    waiting = finish([(400, {"error": "authorization_pending"})] * 2)
+    assert waiting["waiting"] is True
+    assert login.pending_file().exists() and not token_file.exists()
+
+    done = finish([(200, {"access_token": "tok_new"})])
+    assert "waiting" not in done and tabpfn_token() == "tok_new"
+    assert not login.pending_file().exists()
+
+
+def test_start__in_codex__names_no_slash_command(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+    token_file.parent.mkdir(parents=True)
+    token_file.write_text("tok_old\n")
+    monkeypatch.setattr(prerequisites, "token_accepted", lambda _: True)
+
+    text = login.start(open_browser=False, client=_api([])[0])["text"]
+
+    assert "ask Codex to sign you in again" in text and "/af" not in text
+
+
+def test_finish__waiting_after_slow_down__the_next_call_keeps_the_slower_pace(
+    token_file: Path,
+) -> None:
+    login.start(open_browser=False, client=_api([])[0], now=lambda: 1000.0)
+    waits: list[float] = []
+
+    def finish(answer: tuple, at_most_s: float) -> dict:
+        return login.finish(
+            client=_api([answer])[0],
+            sleep=waits.append,
+            clock=lambda: sum(waits),
+            now=lambda: 1010.0,
+            at_most_s=at_most_s,
+        )
+
+    assert finish((400, {"error": "slow_down"}), 12)["waiting"]
+    # Asked at least once, though the pace is slower than the time given.
+    assert finish((400, {"error": "authorization_pending"}), 1)["waiting"]
+    assert waits == [5, 10]
+
+
+@pytest.mark.parametrize("error", ["invalid_grant", "expired_token"])
+def test_finish__in_codex__says_how_to_sign_in_again_there(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+    login.start(open_browser=False, client=_api([])[0], now=lambda: 1000.0)
+
+    with pytest.raises(login.LoginError, match="ask Codex to sign you in again") as e:
+        login.finish(
+            client=_api([(400, {"error": error})])[0],
+            sleep=lambda _: None,
+            now=lambda: 1010.0,
+        )
+
+    assert "autofit login" not in str(e.value)

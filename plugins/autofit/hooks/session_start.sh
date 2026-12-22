@@ -1,5 +1,6 @@
 #!/bin/sh
-# Autofit's setup at Claude Code session start, run by the plugin.
+# Autofit's setup at Claude Code session start, run by the plugin (and by
+# hooks/codex_mcp_server.sh for Codex).
 #
 # Installs Autofit for this plugin folder (uv, from the folder's own uv.lock; a
 # uv too old for it gets its fix instead) the first time and again whenever the
@@ -69,14 +70,14 @@ done
 if [ -n "$CLAUDE_ENV_FILE" ]; then
     printf 'export PATH=%s:"$PATH"\n' "$(quoted "$bin")" >>"$CLAUDE_ENV_FILE"
     # Claude's `autofit doctor` then names /af login, not `autofit login` in a shell.
-    printf 'export AUTOFIT_VIA_PLUGIN=1\n' >>"$CLAUDE_ENV_FILE"
+    printf 'export AUTOFIT_PLUGIN_HOST=claude\n' >>"$CLAUDE_ENV_FILE"
 fi
 # The plugin folder this install is for, for the cleanup below; written aside and
 # moved in, so another session's cleanup never reads it empty.
 printf '%s\n' "$root" >"$install/root.$$" && mv -f "$install/root.$$" "$install/root"
 
 if ! command -v uv >/dev/null 2>&1; then
-    problems="uv is not installed: install it (https://docs.astral.sh/uv/getting-started/installation/), then restart Claude Code."
+    problems="uv is not installed: install it (https://docs.astral.sh/uv/getting-started/installation/), then restart $host_program."
 else
     # One setup installs at a time: at a launch this hook and the mod's
     # (hooks/setup.sh) can start together. `installing` is made atomically; the
@@ -121,7 +122,7 @@ else
         if outdated; then
             uv_version="$(uv --version 2>/dev/null | sed -n 's/^uv \([0-9][0-9.]*\).*/\1/p')"
             if [ -n "$uv_version" ] && ! uv_new_enough "$uv_version"; then
-                problems="uv $uv_version cannot install Autofit, which needs uv $min_uv or newer: run uv self update (or update uv the way you installed it), then restart Claude Code."
+                problems="uv $uv_version cannot install Autofit, which needs uv $min_uv or newer: run uv self update (or update uv the way you installed it), then restart $host_program."
                 printf '%s\n' "$problems" >"$install/setup.log"
             else
                 UV_PROJECT_ENVIRONMENT="$venv" uv sync --quiet --frozen --no-dev \
@@ -148,13 +149,14 @@ fi
 
 # The installs of folders that are gone (an update moved the plugin, or a checkout
 # was removed) or no longer a plugin folder, without the uv.lock an install comes
-# from (the plugin moved within a checkout), unless something still runs from them
-# or installs them.
+# from (the plugin moved within a checkout), or of this folder with other content
+# (`content_key`), unless something still runs from them or installs them.
 for kept in "$data"/installs/*/root; do
     [ -f "$kept" ] || continue
     folder="$(cat "$kept")"
     gone="$(dirname "$kept")"
-    if [ -n "$folder" ] && [ ! -f "$folder/uv.lock" ] && ! installing "$gone" &&
+    [ -n "$folder" ] && [ "$gone" != "$install" ] || continue
+    if { [ ! -f "$folder/uv.lock" ] || [ "$folder" = "$root" ]; } && ! installing "$gone" &&
         ! runs_from "$gone"; then
         rm -rf "$gone"
     fi

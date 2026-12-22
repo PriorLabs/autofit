@@ -62,3 +62,35 @@ def test__claude_code_version__readme_and_ci__match_prerequisites() -> None:
 
     assert set(re.findall(r"\b2\.\d+\.\d+", readme)) == {claude_code}
     assert re.findall(r"claude-code@([\d.]+)", ci) == [claude_code]
+
+
+def test__readme__codex__installs_updates_and_removes_from_its_marketplace() -> None:
+    marketplace = json.loads(
+        (ROOT / ".agents" / "plugins" / "marketplace.json").read_text()
+    )
+    plugin = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text())
+    repo = plugin["repository"].removeprefix("https://github.com/")
+    plugin_id = f"{plugin['name']}@{marketplace['name']}"
+    readme = (PLUGIN / "README.md").read_text()
+    section = readme.split("### Use it in Codex", 1)[1].split("\n### ", 1)[0]
+
+    install = (
+        f"codex plugin marketplace add {repo}@release\ncodex plugin add {plugin_id}\n"
+    )
+    assert install in section
+    assert install in (ROOT / "README.md").read_text()
+    assert f"codex plugin marketplace upgrade {marketplace['name']}`" in section
+    # Codex takes each commit of that branch: only a release may move it.
+    assert ":refs/heads/release" in (ROOT / "CONTRIBUTING.md").read_text()
+    assert f"codex plugin remove {plugin_id}" in section
+    # Said where Codex users install it, not only further down.
+    assert "runs without a sandbox" in section
+
+
+def test__codex_version__readme_and_ci__the_same() -> None:
+    readme = (PLUGIN / "README.md").read_text()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+
+    assert re.findall(r"tested\s+with Codex ([\d.]+\d)", readme) == re.findall(
+        r"@openai/codex@([\d.]+)", ci
+    )

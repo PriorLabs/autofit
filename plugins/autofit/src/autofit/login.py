@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from autofit.caller import plugin_host
 from autofit.prerequisites import (
     LOGIN_TOKEN_FILE,
     Verdict,
@@ -33,7 +35,6 @@ from autofit.prerequisites import (
     token_well_formed,
     variable_refused_text,
     variable_verdict,
-    via_plugin,
 )
 
 CLIENT_ID = "autofit"
@@ -137,8 +138,13 @@ def finish(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], float] = time.time,
+    at_most_s: float | None = None,
 ) -> dict:
-    """The sign-in's second half: wait for the approval, then save the token."""
+    """The sign-in's second half: wait for the approval, then save the token.
+
+    With `at_most_s`, return `waiting: True` when the next question to the API would
+    come later than that; the code stays valid, so call again.
+    """
     path = pending_file()
     try:
         pending = json.loads(path.read_text())
@@ -154,10 +160,16 @@ def finish(
         ) from e
     try:
         with client or _client(base) as http:
-            token = _poll(http, grant, sleep=sleep, clock=clock)
-    finally:
-        # Whatever the answer, the code is spent: the next sign-in starts anew.
+            token = _poll(http, grant, sleep=sleep, clock=clock, at_most_s=at_most_s)
+    except BaseException:
         path.unlink(missing_ok=True)
+        raise
+    if token is None:
+        # The API may have asked for a slower pace: the next call keeps to it.
+        _write_private(path, json.dumps(pending | {"interval": grant["interval"]}))
+        return {"waiting": True, "text": "Not approved yet."}
+    # The code is spent: the next sign-in starts anew.
+    path.unlink(missing_ok=True)
     return _saved(token)
 
 
@@ -195,13 +207,13 @@ def _already_signed_in() -> dict | None:
     if sign_in_verdict() != "valid":
         return None
     path = login_token_file()
-    plugin = via_plugin()
+    host = plugin_host()
     variable = variable_verdict()
     text = f"Already signed in: the token in {path} is valid. "
     if variable == "refused":
-        text += variable_refused_text(plugin, "valid")
+        text += variable_refused_text("valid")
     else:
-        again = "/af login --force" if plugin else "`autofit login --force`"
+        again = host.sign_in_again if host else "`autofit login --force`"
         note = _variable_note(variable)
         text += (
             f"{note} To sign in again: {again}."
@@ -275,7 +287,7 @@ def _saved(token: str) -> dict:
     text = f"Signed in. The token is saved in {path}."
     variable = variable_verdict()
     if variable == "refused":
-        text += f" {variable_refused_text(via_plugin(), 'valid')}"
+        text += f" {variable_refused_text('valid')}"
     elif note := _variable_note(variable):
         text += f" {note}"
     # The mod says so under the prompt: Autofit does not use the new sign-in.
@@ -315,18 +327,29 @@ def _poll(
     *,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
-) -> str:
+    at_most_s: float | None = None,
+) -> str | None:
+    """The token once the user approved; None when `at_most_s` runs out first.
+
+    It asks at least once. `grant["interval"]` is left at the pace the API asked for.
+    """
     interval = grant.get("interval")
     if not isinstance(interval, int | float) or interval <= 0:
         interval = _DEFAULT_INTERVAL_S
     deadline = clock() + grant["expires_in"]
+    give_up = math.inf if at_most_s is None else clock() + at_most_s
+    asked = False
     poll = {
         "grant_type": _GRANT_TYPE,
         "device_code": grant["device_code"],
         "client_id": CLIENT_ID,
     }
     while clock() < deadline:
+        grant["interval"] = interval
+        if asked and clock() + interval > give_up:
+            return None
         sleep(interval)
+        asked = True
         try:
             resp = http.post("/auth/device/token", data=poll)
             body = resp.json()
@@ -344,9 +367,7 @@ def _poll(
                 return token
             case 200, {"access_token": _}:
                 # Never saved: it would replace a working token with a broken one.
-                raise LoginError(
-                    "the API sent a token that is not valid; run autofit login again"
-                )
+                raise LoginError(f"the API sent a token that is not valid. {_again()}")
             case 429, _:
                 # A rate limit in front of the API: wait longer, as on slow_down.
                 interval = min(interval + _SLOW_DOWN_STEP_S, _MAX_INTERVAL_S)
@@ -359,16 +380,20 @@ def _poll(
             case _, {"error": "expired_token"}:
                 break
             case _, {"error": "invalid_grant"}:
-                raise LoginError(
-                    "the API no longer knows this code; run autofit login again"
-                )
+                raise LoginError(f"the API no longer knows this code. {_again()}")
             case status, {"error": str(error)}:
                 raise LoginError(f"the sign-in failed ({status}): {error}")
             case status, dict():
                 raise LoginError(f"the sign-in failed ({status})")
             case _:
                 pass  # Not an OAuth answer, like a proxy's page: keep waiting.
-    raise LoginError("the code expired before it was approved; run autofit login again")
+    raise LoginError(f"the code expired before it was approved. {_again()}")
+
+
+def _again() -> str:
+    """How to sign in again where this runs, as a sentence."""
+    host = plugin_host()
+    return f"To sign in again: {host.sign_in_again if host else '`autofit login`'}."
 
 
 def _write_private(path: Path, text: str) -> Path:

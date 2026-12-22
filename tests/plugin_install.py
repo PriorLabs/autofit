@@ -9,7 +9,14 @@ from pathlib import Path
 # The repository, and the plugin folder in it as Claude Code loads it.
 ROOT = Path(__file__).parents[1]
 PLUGIN = ROOT / "plugins" / "autofit"
-SCRIPTS = ("install.sh", "autofit.sh", "session_start.sh", "mcp_server.sh", "setup.sh")
+SCRIPTS = (
+    "install.sh",
+    "autofit.sh",
+    "session_start.sh",
+    "mcp_server.sh",
+    "codex_mcp_server.sh",
+    "setup.sh",
+)
 
 
 def checkout(folder: Path) -> Path:

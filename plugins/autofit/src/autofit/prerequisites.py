@@ -18,6 +18,8 @@ import urllib.request
 from pathlib import Path
 from typing import Literal
 
+from autofit.caller import plugin_host
+
 # Where to get a token, for the messages that ask for one.
 TOKEN_URL = "https://platform.priorlabs.ai/account/api-keys"
 
@@ -34,12 +36,14 @@ _TOKEN_SHAPE = re.compile(r"[!-~]+")
 # process started with: a new one takes a restart.
 TOKEN_NOT_VALID = (
     "the TabPFN API token is not valid: sign in again with `autofit login` (in "
-    "Claude Code: /af login), which also takes the place of a TABPFN_TOKEN the "
+    "Claude Code: /af login; in Codex: ask Codex to sign you in), which also "
+    "takes the place of a TABPFN_TOKEN the "
     f"API refuses; or set TABPFN_TOKEN to a valid API key from {TOKEN_URL}"
 )
 NO_TOKEN = (
     "no TabPFN API token: Autofit fits TabPFN through the API and needs a token. "
-    "Sign in with `autofit login` (in Claude Code: /af login), or export "
+    "Sign in with `autofit login` (in Claude Code: /af login; in Codex: ask "
+    "Codex to sign you in), or export "
     f"TABPFN_TOKEN=<an API key from {TOKEN_URL}>"
 )
 
@@ -101,14 +105,6 @@ def saved_login_token() -> str | None:
         return None
 
 
-def via_plugin() -> bool:
-    """Whether the Claude Code plugin started this process, where `/af` is the way.
-
-    Its MCP server, its `autofit` runs and Claude's shell set `AUTOFIT_VIA_PLUGIN`.
-    """
-    return os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
-
-
 # What the TabPFN API says of a token: none there, valid, refused, or it could
 # not tell (no answer, or an error of its own: `token_accepted`).
 Verdict = Literal["none", "valid", "refused", "unknown"]
@@ -152,12 +148,18 @@ def variable_refused(token: str) -> None:
         _refused_variable = token
 
 
-def remove_variable(plugin: bool) -> str:
+def sign_in_how() -> str:
+    """How the user signs in where this runs, to follow "sign in"."""
+    host = plugin_host()
+    return host.sign_in if host else "with `autofit login`"
+
+
+def remove_variable() -> str:
     """How to remove `TABPFN_TOKEN`, which a process reads only when it starts."""
-    if plugin:
+    if host := plugin_host():
         return (
             f"remove TABPFN_TOKEN where it is set ({_WHERE_SET}), then restart "
-            "Claude Code from a new terminal"
+            f"{host.program} from a new terminal"
         )
     return (
         f"remove TABPFN_TOKEN where it is set ({_WHERE_SET}), then open a new "
@@ -165,7 +167,7 @@ def remove_variable(plugin: bool) -> str:
     )
 
 
-def variable_refused_text(plugin: bool, sign_in: Verdict) -> str:
+def variable_refused_text(sign_in: Verdict) -> str:
     """What to do about a refused `TABPFN_TOKEN`, by the sign-in's verdict.
 
     With a sign-in that is valid, or that the API could not tell about, Autofit
@@ -180,42 +182,35 @@ def variable_refused_text(plugin: bool, sign_in: Verdict) -> str:
         )
         return (
             "TABPFN_TOKEN is refused by the TabPFN API, so Autofit uses your "
-            f"sign-in{valid}. To stop this message, {remove_variable(plugin)}."
+            f"sign-in{valid}. To stop this message, {remove_variable()}."
         )
     again = " again" if sign_in == "refused" else ""
     expired = ", and the TabPFN sign-in expired" if again else ""
-    how = (
-        f"Sign in{again} with /af login, or ask Claude to sign you in"
-        if plugin
-        else f"Sign in{again} with `autofit login`"
-    )
+    how = f"Sign in{again} {sign_in_how()}"
     return (
         f"TABPFN_TOKEN is refused by the TabPFN API{expired}. {how}: Autofit then "
         "uses your sign-in in its place, with no restart. When you can, "
-        f"{remove_variable(plugin)}; or set a valid API key from {TOKEN_URL} there."
+        f"{remove_variable()}; or set a valid API key from {TOKEN_URL} there."
     )
 
 
-def token_fix(plugin: bool, expired: bool) -> str:
+def token_fix(expired: bool) -> str:
     """How to get a TabPFN token, by where it runs: none yet, or the sign-in expired.
 
-    In Claude Code (`plugin`) the user signs in with `/af login`, or Claude
-    starts it. A process reads the token again after a 401, so a new sign-in
+    In a plugin the user signs in as its program says (`PluginHost.sign_in`). A
+    process reads the token again after a 401, so a new sign-in
     needs no restart. A refused `TABPFN_TOKEN` has its own words
     (`variable_refused_text`).
     """
     again = "expired or was signed out: sign in again" if expired else ""
-    if plugin:
+    if host := plugin_host():
         if again:
-            return (
-                f"The TabPFN sign-in {again} with /af login, or ask Claude to sign "
-                "you in; no restart needed."
-            )
+            return f"The TabPFN sign-in {again} {host.sign_in}; no restart needed."
         return (
-            "Sign in to TabPFN with /af login, or ask Claude to sign you in; it opens "
+            f"Sign in to TabPFN {host.sign_in}; it opens "
             "the browser and needs no restart. With an API key from "
-            f"{TOKEN_URL}, set TABPFN_TOKEN in the shell you start Claude Code from "
-            "instead."
+            f"{TOKEN_URL}, set TABPFN_TOKEN in the shell you start {host.program} "
+            "from instead."
         )
     lead = f"The TabPFN sign-in {again}: run" if again else "Run"
     return (
