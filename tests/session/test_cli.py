@@ -197,6 +197,32 @@ def test__render__doctor__a_passing_check_with_a_tip_shows_it() -> None:
     )
 
 
+def test__render__doctor__only_an_optional_agent_failed__ready_with_a_tip() -> None:
+    from autofit.session.cli import _render
+
+    out = {
+        "ok": True,
+        "text": "Autofit is ready.",
+        "checks": [
+            {"name": "uv", "ok": True, "detail": "uv 0.11", "fix": None},
+            {
+                "name": "codex_login",
+                "ok": False,
+                "detail": "Codex is not signed in",
+                "fix": "Run `codex login`.",
+                "optional": True,
+            },
+        ],
+    }
+
+    assert _render("doctor", out).endswith(
+        "tip Codex is not signed in\n"
+        "    Run `codex login`.\n"
+        "\n"
+        "Autofit is ready. The tip rows are suggestions."
+    )
+
+
 @pytest.mark.parametrize(("unlabeled", "said"), [(3, True), (0, False)])
 def test__render__score__rows_without_a_target_said_when_there_are_any(
     unlabeled: int, said: bool
@@ -459,8 +485,11 @@ def test__main__doctor_json_not_ready__exit_0_and_every_check(
     assert code == 0 and out["ok"] is False
     shape = {"name", "ok", "detail", "fix"}
     # `tip` on a check that passes but is worth a change, `cause` on a failed
-    # token check: the mod's line under the prompt reads it.
-    assert all(shape <= set(c) <= shape | {"tip", "cause"} for c in out["checks"])
+    # token check: the mod's line under the prompt reads it; `optional` on an
+    # agent besides the default.
+    assert all(
+        shape <= set(c) <= shape | {"tip", "cause", "optional"} for c in out["checks"]
+    )
     token = next(c for c in out["checks"] if c["name"] == "tabpfn_token")
     assert token["ok"] is False and token["cause"] == "no_token"
     assert ("/af login" in token["fix"]) is by_plugin

@@ -63,11 +63,19 @@ _EXPECTED = (control.ControlError, LookupError, ValueError, OSError)
 
 # The agent's models and effort levels: autofit.core.agent's MODELS and EFFORTS,
 # written out for the tools' schemas (a test keeps them the same).
-AgentModel = Literal["claude-opus-5-6", "claude-fable-5-2", "claude-opus-5-5"]
+AgentModel = Literal[
+    "claude-opus-5-6",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 _MODEL_HELP = (
-    "The model the agent runs on: claude-opus-5-6, or claude-fable-5-2, "
-    "stronger and twice the price per token. Any other is an earlier default."
+    "The model the agent runs on, which also picks the agent: claude-opus-5-6, "
+    "or claude-fable-5-2, stronger and twice the price per token, run Claude "
+    "Code, as does claude-opus-5-5, an earlier default; gpt-6.3-astra or "
+    "gpt-6.2-astra run Codex. Only when the user asks for that model or agent."
 )
 _EFFORT_HELP = (
     "How hard the agent thinks: low, medium, high, xhigh or max. Higher "
@@ -254,7 +262,8 @@ def start_session(
     report_model: Annotated[
         str | None,
         Field(
-            description="The Claude model that writes the report's summary. "
+            description="The model that writes the report's summary (a Claude "
+            "or GPT model). "
             "Leave null to use the agent's model for each round. "
             "Use 'none' for template text without a model call."
         ),
@@ -764,16 +773,17 @@ def score_session(
 
 @_tool
 def check_setup() -> dict:
-    """Whether Autofit can run here: TabPFN, Claude Code and its login.
+    """Whether Autofit can run here: TabPFN, and the agent's program and login.
 
     TabPFN is the API's token, or the user's own endpoint (`tabpfn_endpoint`,
     then no token and no `tabpfn_tokens_left`).
 
     Call it before the setup questions of each new session, or when a start fails
     on setup; pass each failed check's `fix`, and a passing check's `tip`, on to
-    the user in plain words. It also says who pays for the agent's Claude use
-    (`claude.account`), what an experiment typically costs on each model, and
-    the TabPFN tokens the account has left (`tabpfn_tokens_left`), for the
+    the user in plain words. It also says per agent (`agents`: Claude Code, and
+    Codex once installed) whether it is ready, who pays for its use (`account`),
+    what an experiment typically costs on each model (`usd_range`, when known),
+    and the TabPFN tokens the account has left (`tabpfn_tokens_left`), for the
     budget question.
     """
     return control.check_setup(_root, tabpfn_tokens=True)

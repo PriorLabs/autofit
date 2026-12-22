@@ -207,11 +207,13 @@ def test__mcp_server__metric_choices__the_loops_metrics() -> None:
 def test__mcp_server__agent_choices__the_agents_models_and_efforts() -> None:
     import typing
 
+    from autofit import agents
     from autofit.core import agent
-    from autofit.session import cli, control
+    from autofit.session import cli
 
     assert typing.get_args(mcp_server.AgentModel) == agent.MODELS
-    assert set(control._CLAUDE_USD_PER_EXPERIMENT) == set(agent.MODELS)
+    claude = agents.by_name("claude")
+    assert set(claude.usd_per_experiment) == set(claude.models)
     assert typing.get_args(mcp_server.Effort) == agent.EFFORTS
     assert tuple(cli._EFFORTS) == agent.EFFORTS
     tools = {t.name: t for t in asyncio.run(mcp_server.server.list_tools())}

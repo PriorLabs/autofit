@@ -1,4 +1,7 @@
-"""What Autofit needs to run: a TabPFN token, Claude Code, and uv to install it.
+"""What Autofit needs to run: a TabPFN token, and uv to install it.
+
+The agent's own program (Claude Code, Codex) is checked by its agent
+(`autofit.agents`).
 
 Standard library only: `autofit doctor` reads these on every Claude Code session
 start and on `/af doctor`, without paying for pandas, scikit-learn and the TabPFN
@@ -7,10 +10,8 @@ client that `autofit.core` loads.
 
 from __future__ import annotations
 
-import json
 import os
 import re
-import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -44,16 +45,6 @@ NO_TOKEN = (
 
 # Where TABPFN_TOKEN is usually set, for a message that asks to remove it.
 _WHERE_SET = "a shell profile such as ~/.zshrc or ~/.bash_profile, typically"
-
-# The oldest Claude Code Autofit is tested with (README), and the oldest that
-# supports the agent's default model.
-MIN_CLAUDE_CODE = (2, 1, 354)
-UPDATE_CLAUDE_CODE = (
-    f"Update Claude Code to {'.'.join(map(str, MIN_CLAUDE_CODE))} or newer (`claude "
-    "update`) and restart it: older versions do not support the agent's default "
-    "model. If the update stops at an older version, switch to the latest release "
-    "channel first (in /config, or Homebrew's `claude-code@latest`)."
-)
 
 # The oldest uv that installs Autofit: pyproject.toml's `required-version`, which
 # hooks/session_start.sh checks too.
@@ -300,47 +291,3 @@ def program_version(exe: str) -> tuple[int, ...] | None:
         return None
     match = re.search(r"\d+(?:\.\d+)+", out)
     return tuple(int(p) for p in match.group().split(".")) if match else None
-
-
-def resolve_claude_executable() -> str:
-    """Locate the `claude` CLI, erroring early with a useful message."""
-    exe = shutil.which("claude")
-    if exe is None:
-        raise RuntimeError(
-            "`claude` (Claude Code) not found on PATH. Install it from "
-            "https://claude.com/claude-code and log in once (or set "
-            "ANTHROPIC_API_KEY)."
-        )
-    return exe
-
-
-def claude_auth(exe: str) -> dict:
-    """`claude auth status --json`; {} when it does not answer."""
-    try:
-        out = subprocess.run(
-            [exe, "auth", "status", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            stdin=subprocess.DEVNULL,
-        )
-        auth = json.loads(out.stdout or "{}")
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
-        return {}
-    return auth if isinstance(auth, dict) else {}
-
-
-def claude_account(auth: dict) -> str | None:
-    """Who pays for the agent's Claude use, from `claude_auth`.
-
-    `api_key` (Anthropic API, billed per token), `cloud` (Bedrock, Vertex or
-    Foundry, billed by the cloud), `plan` (a claude.ai login: Pro, Max, Team,
-    Enterprise, counted toward the plan's usage). None when it cannot tell (not
-    logged in, or an `oauth_token`: a plan's token or a gateway's, which may bill
-    per token).
-    """
-    if not auth.get("loggedIn"):
-        return None
-    if auth.get("apiProvider") not in (None, "firstParty"):
-        return "cloud"
-    return {"api_key": "api_key", "claude.ai": "plan"}.get(auth.get("authMethod"))

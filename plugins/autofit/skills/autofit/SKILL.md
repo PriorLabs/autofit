@@ -26,11 +26,13 @@ last and can be another install's.
 Before the setup questions of each new session, or when a start fails on setup,
 call `check_setup` (`autofit doctor`). It checks the TabPFN API token, Claude
 Code (the agent runs in it) and its login, and the uv version; it also says who
-pays for the agent's Claude use and what the TabPFN account has left, for the
-budget question (see "What a run takes"). Pass each failed check's fix on to the
-user in plain words, and a passing check's `tip` too. When there is no token,
-the sign-in expired, or `TABPFN_TOKEN` is refused with no valid sign-in to use
-in its place, sign the user in right away, before any setup question:
+pays for the agent's use (`agents.claude.account`) and what the TabPFN account
+has left, for the budget question (see "What a run takes"). Checks marked
+`optional` (Codex, when it is installed) never block a start: mention one only
+when the user asked to run the agent on Codex. Pass each failed check's fix on
+to the user in plain words, and a passing check's `tip` too. When there is no
+token, the sign-in expired, or `TABPFN_TOKEN` is refused with no valid sign-in
+to use in its place, sign the user in right away, before any setup question:
 
 1. Run `autofit login --start --json`. It returns at once with
    `verification_uri`, `user_code` and `browser_opened` (or `already: true` when
@@ -680,17 +682,20 @@ Say it at the Budget question, in the question and its options' descriptions
 
   On about 100,000 rows or more, scoring on several folds takes several times as
   long as one fold.
-- The agent's Claude use, by `claude.account`, with `claude.usd_range`
-  of the agent's model (Opus unless they asked for Fable):
+- The agent's use, by `account` of the agent in `check_setup`'s `agents`
+  (`claude` unless they asked for Codex), with its `usd_range` for the agent's
+  model (Opus unless they asked for Fable; Codex has none):
   - `api_key`: the range per experiment, and roughly for each option's budget
     (the baseline has no agent). Offer a spending cap at any level
-    (`max_cost_usd`): a run that reaches it finishes with the best so far. Say
+    (`max_cost_usd`), except with Codex, which reports its spend only as each
+    turn ends (`start_session` refuses a cap there): a run that reaches it
+    finishes with the best so far. Say
     that it checks a running estimate that comes out low, so a run can spend
     more than the cap before it stops.
   - `cloud`: the same, at Anthropic's list prices; their cloud bill may differ.
   - `plan`: no dollars, which would be the use at API prices, not what they pay.
-    It counts toward their Claude plan's usage limits (or their
-    organization's), like their own Claude Code work, and reaching a limit
+    It counts toward their Claude plan's (Codex: ChatGPT plan's) usage limits
+    (or their organization's), like their own work in it, and reaching a limit
     pauses the run until they resume it. No spending cap: the budget is the cap.
   - null: the range, and that on a Claude plan it counts toward the plan's
     usage limits instead.
@@ -851,18 +856,24 @@ these and needs no summary.
 
 ### The agent's model and effort
 
-Do not ask about them: Autofit's agent runs on Opus 5.6 at high effort. Change
-them only when the user asks, and then add them to the setup list:
+Do not ask about them: Autofit's agent runs in Claude Code on Opus 5.6 at high
+effort. Change them only when the user asks, and then add them to the setup list:
 
 - Model: `claude-opus-5-6` (the default) or `claude-fable-5-2`, stronger and
   twice the price per token. No weaker models: the agent needs a strong one to
   write experiments worth scoring. Fable may not be available on every Claude
   account: when they ask for it, say so in one line. If a session on Fable ends
   with an error about the model, tell them and offer to continue on Opus.
-  Any other model `agent_model` takes is an earlier default: use it only when the
-  user asks for it. A continued session keeps the model it was saved with; if
-  Autofit no longer offers that one, it continues on the default. The result's
-  `agent_model` says which: when it changed, tell the user.
+  Any other Claude model `agent_model` takes is an earlier default: use it only
+  when the user asks for it. A continued session keeps the model it was saved
+  with; if Autofit no longer offers that one, it continues on the default. The
+  result's `agent_model` says which: when it changed, tell the user.
+- Agent: the model picks the program the agent runs in. Only when the user asks
+  for Codex (or a GPT model), pass `gpt-6.3-astra` (or `gpt-6.2-astra`): the
+  agent then runs in Codex, signed in with their ChatGPT plan or OpenAI API key,
+  which `check_setup`'s `codex_login` check shows. With Codex, a message from
+  the user reaches the agent after its current experiment, not during it, and
+  its spend shows only once each turn ends.
 - Effort: `low`, `medium`, `high` (the default), `xhigh` or `max`. Higher
   thinks longer on each step: slower, and costs more.
 
@@ -889,12 +900,11 @@ cannot read. Tell the user at once, before anything else, and offer what the
 warning says: stop the session and start again with the file as a lookup table.
 
 Then say in one line where it runs: Autofit's agent runs on their computer, in a
-Claude Code of its own, and every experiment's model is fit and scored through
+Claude Code (or Codex) of its own, and every experiment's model is fit and scored through
 the TabPFN API, which receives the training rows.
 
 Then say in a line what the run uses, from `start_session`'s `text`: the agent's
-Claude use (its cost per experiment, or that it counts toward their Claude
-plan), and, when `tabpfn` is set, the TabPFN tokens an
+use (its cost per experiment, or that it counts toward their plan), and, when `tabpfn` is set, the TabPFN tokens an
 experiment and the budget take against what the account has left. When
 `tabpfn.experiments_that_fit` is below the budget, say so and recommend lowering
 the budget to that many (`set_budget`): otherwise the run pauses once the tokens
@@ -950,13 +960,13 @@ not from memory and not by reading Autofit's source code or its log files:
   `retrain` (building the final model: steering then becomes a note for the next
   round, and the budget can no longer change), `done`;
 - `stop_reason` says why the fit ended (`budget`, `stop`,
-  `cost_limit`, `turn_limit`, `claude_limit`, `error`), `last_error` what failed
+  `cost_limit`, `turn_limit`, `agent_limit`, `error`), `last_error` what failed
   or which limit was reached;
 - `budget` counts the experiments done and left; skipped experiments do not count;
 - `llm_cost_usd` is the agent's LLM spend; TabPFN API use is not counted there.
   While the fit runs it is an estimate that comes out low (it misses most of the
   agent's output until its turn ends): give it as "about" and say so. Once the
-  round ends it is Claude Code's own figure. With `claude_account` `plan` it is
+  round ends it is the agent program's own figure. With `agent_account` `plan` it is
   the use at API prices, not what they pay: never give it to them as a cost;
 - `pace` is the agent's time per experiment this round (`seconds_each`, the
   median over `experiments`) and the time the budget left takes
@@ -1247,8 +1257,8 @@ the final model can contain them. For `expert`, list the flagged experiment firs
 under item 3 when it did not beat the baseline. Then offer, in one line, a new session on data
 without the issue, for an honest baseline; the user decides.
 
-When `stop_reason` is `claude_limit`, the agent's Claude Code quit at Claude's
-usage limit: say first that the run ended early at that limit (`last_error` says
+When `stop_reason` is `agent_limit`, the agent quit at its plan's usage limit
+(`agent` in `session_status` says whose: Claude or Codex): say first that the run ended early at that limit (`last_error` says
 when it resets, when it knows) and that the final model is built from the best
 so far. Offer to run the experiments left of the budget once the limit resets:
 `continue_session` without `iterations` resumes them. The report keeps its

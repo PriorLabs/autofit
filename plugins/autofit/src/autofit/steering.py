@@ -68,6 +68,9 @@ HELD_LOG = "_held.jsonl"
 STOP_FILE = "_stopping"
 # The run's steering code, set by the agent loop for `run.py` (see `_from_user`).
 STEER_CODE_ENV = "AUTOFIT_STEER_CODE"
+# The loop's inbox of steers, set for `run.py` when the agent takes no message
+# during its turn (Codex): `run.py` prints what waits there after each experiment.
+STEER_INBOX_ENV = "AUTOFIT_STEER_INBOX"
 _POLL_S = 0.5
 
 

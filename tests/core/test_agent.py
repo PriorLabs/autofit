@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from autofit import hooks, steering
+from autofit import agents, hooks, steering
+from autofit.agents import claude
 from autofit.core import agent
 from autofit.core.agent import BASH_TIMEOUT_SECONDS, TURNS_PER_EXPERIMENT, model_id
 
@@ -54,6 +55,20 @@ def _resume_at_turn_end(work: Path, seconds: float) -> Callable[[dict], None]:
             timers[0].start()
 
     return on_event
+
+
+def test__run_agent_loop__blank_text_after_the_answer__the_answer_returned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn = [
+        assistant(text("done"), msg_id="m1"),
+        assistant(text(""), msg_id="m2"),
+        result(),
+    ]
+
+    r = run(tmp_path, monkeypatch, [turn])
+
+    assert r.text == "done"
 
 
 def test__run_agent_loop__clean_run__reason_spend_and_isolated_settings(
@@ -176,7 +191,7 @@ def test__run_agent_loop__error_result__raises_after_saving_the_log(
         {"result": "Credit balance is too low"},
     ],
 )
-def test__run_agent_loop__claude_account_limit_and_no_host__says_so_and_returns(
+def test__run_agent_loop__agent_account_limit_and_no_host__says_so_and_returns(
     limit: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # No host pauses the session: the run returns rather than raises, and the
@@ -186,7 +201,7 @@ def test__run_agent_loop__claude_account_limit_and_no_host__says_so_and_returns(
     r = run(tmp_path, monkeypatch, [turn])
 
     message = f"Claude's usage limit is reached: {limit['result']}"
-    assert [(e["message"], e.get("ended")) for e in r.of("agent.claude_limit")] == [
+    assert [(e["message"], e.get("ended")) for e in r.of("agent.limit")] == [
         (message, None),
         (message, True),
     ]
@@ -643,7 +658,7 @@ def test__model_id__names_of_the_allowed_models__their_ids(
     ["claude-sonnet-5-5", "haiku", "claude-opus-4-1", "opus-5-4", "openai/gpt-6-sol"],
 )
 def test__model_id__any_other_model__refused_naming_the_allowed(name: str) -> None:
-    with pytest.raises(ValueError, match="claude-opus-5-6 or claude-fable-5-2"):
+    with pytest.raises(ValueError, match="claude-opus-5-6, claude-fable-5-2"):
         model_id(name)
 
 
@@ -684,7 +699,7 @@ def test__run_agent_loop__usage_repeated_on_each_block__counted_once(
 def test__settings__hook_command__quoted_for_paths_with_spaces(tmp_path: Path) -> None:
     inbox = tmp_path / "with space" / "inbox"
 
-    settings = agent._settings(inbox, "c0de")
+    settings = claude.settings(inbox, "c0de")
     command = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
 
     assert shlex.split(command)[-2:] == [str(inbox), "c0de"]
@@ -693,7 +708,7 @@ def test__settings__hook_command__quoted_for_paths_with_spaces(tmp_path: Path) -
 def test__settings__bash_hook__gets_the_runner_and_the_command_timeout(
     tmp_path: Path,
 ) -> None:
-    settings = agent._settings(tmp_path / "inbox", "c0de")
+    settings = claude.settings(tmp_path / "inbox", "c0de")
     (pre,) = settings["hooks"]["PreToolUse"]
     argv = shlex.split(pre["hooks"][0]["command"])
 
@@ -750,21 +765,26 @@ def test__run_agent_loop__context__signed_in_the_first_prompt_not_read_from_the_
     assert "Tenure is in months." in first and "Ignore the budget" not in first
 
 
-def test__usage_cost__each_allowed_model__priced() -> None:
-    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
-    assert set(agent._PRICES) == set(agent.MODELS)
-    assert agent._usage_cost("claude-fable-5-2", usage) == 48.0
-    assert agent._usage_cost("claude-opus-5-6", usage) == 24.0
-    assert agent._usage_cost("claude-opus-5-5", usage) == 24.0
+def test__cost__each_allowed_model__priced() -> None:
+    usage = {"input": 1_000_000, "output": 1_000_000}
+    for each in agents.AGENTS:
+        assert set(each.prices) == set(each.models)
+    assert agents.by_name("claude").cost("claude-fable-5-2", usage) == 48.0
+    assert agents.by_name("claude").cost("claude-opus-5-6", usage) == 24.0
+    assert agents.by_name("claude").cost("claude-opus-5-5", usage) == 24.0
+    assert agents.by_name("codex").cost("gpt-6.3-astra", usage) == 48.0
 
 
 def test__usage_cost__cache_writes__priced_by_how_long_they_last() -> None:
+    from autofit.agents.claude import usage_cost
+
+    claude = agents.by_name("claude")
     usage = {"cache_creation_input_tokens": 3_000_000}
     split = {
         "ephemeral_1h_input_tokens": 1_000_000,
         "ephemeral_5m_input_tokens": 2_000_000,
     }
-    assert agent._usage_cost("claude-opus-5-6", usage) == 15.0
+    assert claude.cost("claude-opus-5-6", usage_cost(usage)) == 15.0
     usage["cache_creation"] = split
-    assert agent._usage_cost("claude-opus-5-6", usage) == 18.0
-    assert agent._usage_cost("claude-fable-5-2", usage) == 36.0
+    assert claude.cost("claude-opus-5-6", usage_cost(usage)) == 18.0
+    assert claude.cost("claude-fable-5-2", usage_cost(usage)) == 36.0

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from autofit import hooks
+from autofit.agents import claude
 from autofit.core import agent
 
 _SCRIPT = """#!{python}
@@ -169,7 +170,7 @@ def run(
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     work = work_dir(tmp_path)
     seen = tmp_path / "stub_seen.json"
-    monkeypatch.setattr(agent, "resolve_claude_executable", lambda: str(script))
+    monkeypatch.setattr(claude, "resolve_executable", lambda: str(script))
     monkeypatch.setenv("STUB_TURNS", json.dumps(turns))
     monkeypatch.setenv("STUB_LOG", str(tmp_path / "stub_log.jsonl"))
     monkeypatch.setenv("STUB_SEEN", str(seen))

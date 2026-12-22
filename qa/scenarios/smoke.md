@@ -73,7 +73,7 @@ them.
 - **`smoke.pace`**: once the agent's first experiment is logged, `status
   --json` has `pace` (`seconds_each`, and `seconds_left` while it runs) and
   `tabpfn_left`, and the sidebar shows a `time` row and a `TabPFN` row. With
-  `claude_account` `plan`, the sidebar's cost row says "Claude at API prices;
+  `agent_account` `plan`, the sidebar's cost row says "Claude at API prices;
   counts toward your plan". A progress update of Claude's gives the time per
   experiment and for the rest of the budget.
 - **`smoke.af`**: `/af` closes the sidebar, and a second `/af` opens it again.

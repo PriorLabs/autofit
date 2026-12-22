@@ -305,9 +305,17 @@ def test__check_setup__fake_claude_with_and_without_a_token__ready_or_the_fix(
         "claude",
         "claude_version",
         "claude_login",
+        # Codex is there, not signed in: shown, and optional, so still ready.
+        "codex",
+        "codex_login",
         "uv",
         "session_root",
     ]
+    codex_login = next(c for c in ready["checks"] if c["name"] == "codex_login")
+    assert codex_login["optional"] and not codex_login["ok"]
+    assert "`codex login`" in codex_login["fix"]
+    assert ready["agents"]["codex"]["ready"] is False
+    assert ready["agents"]["claude"]["ready"] is True
     version = next(c for c in ready["checks"] if c["name"] == "claude_version")
     assert version["detail"] == "Claude Code 2.1.354"
     assert not old["ok"]
@@ -605,9 +613,9 @@ def test__check_setup__claude_login__who_pays_for_the_agent(
 
     out = control.check_setup(tmp_path / "sessions")
 
-    assert out["claude"]["account"] == account
+    assert out["agents"]["claude"]["account"] == account
     # No dollars to quote on a plan: they would be the use at API prices.
-    usd = out["claude"].get("usd_range")
+    usd = out["agents"]["claude"].get("usd_range")
     assert usd is None if account == "plan" else usd["claude-opus-5-6"] == [0.03, 0.10]
     assert "tabpfn_tokens_left" not in out  # asked only for the budget question
 
@@ -1584,7 +1592,7 @@ def test__status__round_ended_on_an_error_with_budget_left__resumable(
 
 
 @pytest.mark.parametrize(
-    ("stop_reason", "mode"), [("error", "rebuild"), ("claude_limit", "more")]
+    ("stop_reason", "mode"), [("error", "rebuild"), ("agent_limit", "more")]
 )
 def test__status__ended_early_after_the_whole_budget__continue_rebuilds_after_an_error(
     tmp_path: Path, stop_reason: str, mode: str
@@ -2158,7 +2166,7 @@ def test__claude_usage_limit__pauses__resume_goes_on_in_the_same_conversation(
 
     assert paused["woke"] == "paused" and held["state"] == "fitting"
     assert held["control"]["limit"] == {
-        "kind": "claude",
+        "kind": "agent",
         "reason": "Claude's usage limit is reached: You've hit your limit · resets "
         "3pm (UTC)",
     }
@@ -2187,7 +2195,7 @@ def test__claude_code_quits_at_the_limit__model_from_the_best_so_far__resumable(
     )
     ended = _fitted(started["session_id"], root)
 
-    assert ended["stop_reason"] == "claude_limit"
+    assert ended["stop_reason"] == "agent_limit"
     assert ended["model_path"] and Path(ended["model_path"]).is_file()
     assert ended["resumable"] and ended["budget"]["left"] == 1
     assert ended["next"] == (
@@ -2266,7 +2274,7 @@ def test__claude_plan_with_tabpfn_tokens__no_dollars__status_has_what_is_left(
         "your organization's), like your own Claude Code work."
     ) in started["text"]
     assert "Claude use typically costs" not in started["text"]
-    assert ended["claude_account"] == "plan"
+    assert ended["agent_account"] == "plan"
     # Asked at the start and again after experiments: each answer is one
     # experiment's tokens fewer than the one before (`install_fake_usage`).
     left = ended["tabpfn_left"]
@@ -2285,10 +2293,10 @@ def test__claude_plan_with_tabpfn_tokens__no_dollars__status_has_what_is_left(
         (None, "typically costs $0.03 to $0.10 an experiment; on a Claude plan"),
     ],
 )
-def test__claude_line__who_pays__the_dollars_said_their_way(
+def test__agent_line__who_pays__the_dollars_said_their_way(
     account: str | None, line: str
 ) -> None:
-    text = control._claude_line(account, "claude-opus-5-6")
+    text = control._agent_line(account, "claude-opus-5-6")
 
     assert line in text
     assert text.endswith("A limit reached pauses the run until you resume it.")

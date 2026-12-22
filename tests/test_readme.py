@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import re
 
-from autofit.prerequisites import MIN_CLAUDE_CODE, MIN_UV
+from autofit.agents.claude import MIN_CLAUDE_CODE
+from autofit.prerequisites import MIN_UV
 from tests.plugin_install import PLUGIN, ROOT
 
 

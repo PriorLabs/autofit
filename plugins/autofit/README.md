@@ -309,6 +309,11 @@ A run uses two paid services:
   in that round. This separate call receives the session's scores and experiment
   descriptions, never rows of your data. The sidebar shows the spend so far
   (`cost`).
+- **Or Codex.** Ask Claude to run the agent on Codex (`gpt-6.3-astra` or
+  `gpt-6.2-astra`, `--model codex` on the command line) and the agent is a
+  `codex exec` process instead, on your Codex sign-in: your ChatGPT plan or an
+  OpenAI API key. Codex reports its spend only as each turn ends, so the
+  spend shows late and a spending cap is not available with it.
 - **TabPFN API.** Every experiment fits and scores its folds on the API, which
   is [metered](https://docs.priorlabs.ai/api/metering).
 
@@ -317,9 +322,11 @@ or set a cap on the agent's spend (`--max-cost` on the command line).
 
 ## What runs on your machine
 
-Autofit's agent writes and runs Python and shell commands without asking you
-for each one. It works in the session's folder under `~/.autofit/sessions`, but
-it runs with your environment, so it can see the environment variables of the
+Autofit's agent runs without permission prompts and without a sandbox, in
+Claude Code and in Codex alike: it writes and runs Python and shell commands
+without asking you, and nothing stops those commands from reaching the network
+or writing outside the session's folder. It works in the session's folder under
+`~/.autofit/sessions`, but it runs with your environment, so it can see the environment variables of the
 shell you started Claude Code from. Text in your table reaches the agent too,
 so a table you do not trust could try to steer it. Run Autofit on data you
 trust, from a shell without unrelated secrets.
@@ -346,6 +353,30 @@ shell timeouts for experiment runs, and Claude Code's background tasks turned
 off. Its shell is not sandboxed: it can reach the network and install packages
 like any command you run yourself. The agent is told to work only in the
 session's folder, but nothing enforces that.
+
+### How the agent runs on Codex
+
+With a Codex model, Autofit runs `codex exec --json` in the session's folder, one
+process per turn, and resumes the same thread for the next turn. Its options:
+
+- `--ignore-user-config` and `--ignore-rules`, and a Codex folder of the run's
+  own (`CODEX_HOME`) that holds only a link to your `auth.json`: none of your
+  own Codex settings, rules, `AGENTS.md`, skills or hooks apply to it. When
+  Codex renews your sign-in during a run, Autofit copies it back to your own
+  folder. If you keep your sign-in in the system keychain instead of
+  `auth.json`, the agent runs on your own Codex folder.
+- `sandbox_mode="danger-full-access"` and `approval_policy="never"`: like the
+  agent's Claude Code, it runs commands without asking you and without a
+  sandbox. Its commands can reach the network and write outside the session's
+  folder; it is told not to, but nothing enforces that.
+- A plain shell, not a login shell, with your whole environment, including
+  variables named like `*TOKEN*` that Codex drops by default (`TABPFN_TOKEN` is
+  one).
+
+Codex takes no message during a turn, so the messages you send reach it after
+the experiment it is running, printed with that experiment's output, or with its
+next turn. The report summary on Codex runs with its shell turned off, in an
+empty folder, with no Autofit tokens in its environment.
 
 ### What the plugin does in your Claude Code
 

@@ -139,15 +139,17 @@ def render_live(
     running: list[dict],
     pending: list[dict],
     paused: bool,
-    claude_account: str | None,
+    agent_account: str | None,
+    agent_vendor: str = "Claude",
     labels: dict | None = None,
     report: str | None = None,
     now: float | None = None,
 ) -> str:
     """The live page for one moment of a session.
 
-    `claude_account` is who pays for the agent's Claude use
-    (`prerequisites.claude_account`): on a `plan` its spend is the use at API prices.
+    `agent_account` is who pays for the agent's use (`Agent.account`), whose use
+    it is `agent_vendor` says (Claude, Codex): on a `plan` its spend is the use at
+    API prices.
     """
     labels = labels or {}
     now = now or time.time()
@@ -344,14 +346,14 @@ def render_live(
         or '<div class="small muted">No ensemble yet: it needs two scored experiments.</div>'
     )
     # While the fit runs, the agent's spend is an estimate that misses most output
-    # tokens; Claude Code's own figure replaces it when the agent's turn ends.
-    what = "Claude at API prices" if claude_account == "plan" else "Claude"
+    # tokens; the agent's own figure replaces it when its turn ends.
+    what = f"{agent_vendor} at API prices" if agent_account == "plan" else agent_vendor
     if live:
         spend = f"{what}; an estimate, low until the round ends"
-    elif claude_account == "plan":
+    elif agent_account == "plan":
         spend = f"{what}; counts toward your plan"
     else:
-        spend = "Claude, writing experiments"
+        spend = f"{agent_vendor}, writing experiments"
     usd = f"{'~' if live else ''}${progress.usage.llm_cost_usd:.2f}"
     aside = (
         '<div class="aside">'

@@ -113,8 +113,10 @@ export type Status = {
   best: Experiment | null
   ensemble_score: number | null
   llm_cost_usd: number
-  /** Who pays for the agent's Claude use: `api_key`, `cloud`, or `plan`, where `llm_cost_usd` is the use at API prices. */
-  claude_account?: string | null
+  /** Who pays for the agent's use: `api_key`, `cloud`, or `plan`, where `llm_cost_usd` is the use at API prices. */
+  agent_account?: string | null
+  /** Whose use the agent is: `Claude` (Claude Code) or `Codex`. */
+  agent?: string | null
   /** The TabPFN tokens left at the last check, of the tighter budget; `left` null: no limit. */
   tabpfn_left?: {
     left: number | null
@@ -656,9 +658,18 @@ function variableFirst(run: Run): boolean {
 
 /**
  * One check of `autofit doctor --json`; `tip` on one that passes but is worth a
- * change, `cause` on a failed token check (`SIGN_IN_FIXES`).
+ * change, `cause` on a failed token check (`SIGN_IN_FIXES`). An `optional` one
+ * (an agent other than the default) never holds Autofit back.
  */
-type SetupCheck = { name: string; ok: boolean; detail: string; fix: string | null; tip?: string; cause?: string }
+type SetupCheck = {
+  name: string
+  ok: boolean
+  detail: string
+  fix: string | null
+  tip?: string
+  cause?: string
+  optional?: boolean
+}
 /** What `/af doctor` reads off Claude Code. */
 export type Layout = {
   isFullscreen: boolean
@@ -679,6 +690,8 @@ const CHECK_TOPICS: Record<string, string> = {
   claude: 'Claude Code',
   claude_version: 'Claude Code version',
   claude_login: 'Claude Code login',
+  codex: 'Codex',
+  codex_login: 'Codex login',
   uv: 'uv version',
   session_root: 'session folder',
   install: 'Autofit install',
@@ -762,12 +775,12 @@ export function layoutRows(l: Layout): DoctorRow[] {
   return rows
 }
 
-/** `autofit doctor`'s checks as rows of `/af doctor`. */
+/** `autofit doctor`'s checks as rows of `/af doctor`: a failed optional one is a tip. */
 function setupRows(checks: SetupCheck[]): DoctorRow[] {
   return checks.map(c => {
     const fix = c.ok ? c.tip : c.fix
     return {
-      mark: c.ok ? (c.tip ? 'tip' : 'ok') : 'NO',
+      mark: c.ok ? (c.tip ? 'tip' : 'ok') : c.optional ? 'tip' : 'NO',
       topic: CHECK_TOPICS[c.name] ?? c.name,
       detail: c.detail,
       ...(fix ? { fix } : {}),
@@ -831,7 +844,8 @@ export function doctorNotice(checks: SetupCheck[], layout: Layout | null, withTi
   }
   // A setup check's tip (TABPFN_TOKEN refused, the sign-in used instead) waits
   // for `withTips` as the layout's tips do: Autofit runs, so it is a suggestion.
-  const tips = withTips ? setup : []
+  // An optional agent's row (Codex not signed in) is for `/af doctor` only.
+  const tips = withTips ? setupRows(checks.filter(c => !c.optional)) : []
   const settings = topics([...tips, ...(layout ? layoutRows(layout).filter(r => withTips || r.mark === 'NO') : [])])
   if (!settings.length) {
     return null
@@ -1989,7 +2003,7 @@ export function register(on: On, _options: PluginOptions = {}) {
         pin(doctorNotice(d.checks, d.layout, layoutDue))
       }
       // The tips' turn waits while something stops Autofit: its line said that instead.
-      if (d.release !== null && layoutDue && d.checks.every(c => c.ok)) {
+      if (d.release !== null && layoutDue && d.checks.every(c => c.ok || c.optional)) {
         await h.keepDoctorChecked(d.release)
       }
     } finally {
@@ -3087,8 +3101,8 @@ export function endText(s: Status): string {
       return 'stopped at the cost limit'
     case 'turn_limit':
       return "stopped at the agent's turn limit"
-    case 'claude_limit':
-      return "ended early at Claude's usage limit; continue once it resets"
+    case 'agent_limit':
+      return `ended early at ${s.agent ?? 'Claude'}'s usage limit; continue once it resets`
     case 'agent_finished':
       return 'the agent finished'
     default:
@@ -3590,16 +3604,17 @@ function numbers(ui: Ui, s: Status, view: View): RenderElement {
 }
 
 /**
- * What the Claude cost row's figure is. While a fit runs it is an estimate that
- * misses most output tokens, so it runs low; Claude Code's own figure replaces it
- * when the agent's turn ends. On a plan it is the use at API prices, not a bill.
+ * What the agent's cost row's figure is. While a fit runs it is an estimate that
+ * runs low (Codex reports none until its turn ends); the agent's own figure
+ * replaces it when its turn ends. On a plan it is the use at API prices, not a bill.
  */
 function costLabel(s: Status): string {
-  const what = s.claude_account === 'plan' ? 'Claude at API prices' : 'Claude'
+  const agent = s.agent ?? 'Claude'
+  const what = s.agent_account === 'plan' ? `${agent} at API prices` : agent
   if (isFitting(s)) {
     return `  ${what}; an estimate, low until the round ends`
   }
-  return s.claude_account === 'plan' ? `  ${what}; counts toward your plan` : '  Claude, writing the experiments'
+  return s.agent_account === 'plan' ? `  ${what}; counts toward your plan` : `  ${agent}, writing the experiments`
 }
 
 /** A score's change against the baseline, after two spaces; empty without one. */

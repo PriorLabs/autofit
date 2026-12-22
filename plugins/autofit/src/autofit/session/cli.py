@@ -58,7 +58,7 @@ A run, start to end:
   autofit login                                  # sign in to the TabPFN API
                                                  # (or `autofit configure`: your
                                                  # own TabPFN endpoint instead)
-  autofit doctor                                 # token, Claude Code, its login, uv
+  autofit doctor                                 # token, the agent, its login, uv
   autofit start churn.csv --target churn --context "one row per customer"
   autofit wait                                   # until it needs you or ends
   autofit steer "Tenure is in months; try ratios against it."
@@ -113,9 +113,10 @@ METRICS = (
 
 # The agent's settings, for `start` and `continue`; the host checks them.
 _MODEL_HELP = (
-    "the model the agent runs on: claude-opus-5-6 (opus) or claude-fable-5-2 "
-    "(fable), stronger and twice the price per token; or an earlier default, "
-    "claude-opus-5-5"
+    "the model the agent runs on, which also picks the agent: claude-opus-5-6 "
+    "(opus) or claude-fable-5-2 (fable), stronger and twice the price per token, "
+    "or an earlier default, claude-opus-5-5, run Claude Code; gpt-6.3-astra "
+    "(codex) or gpt-6.2-astra run Codex"
 )
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 _EFFORT_HELP = "how hard the agent thinks; higher is slower and costs more"
@@ -469,13 +470,20 @@ def _render(command: str, out: dict | list) -> str:
     if command == "doctor":
         rows = []
         for c in out["checks"]:
-            # A check that passes may still have a tip (`/af doctor` shows it too).
-            mark = "NO " if not c["ok"] else "tip" if c.get("tip") else "ok "
+            # A check that passes may still have a tip (`/af doctor` shows it too);
+            # a failed optional one (an agent besides the default) blocks nothing.
+            if c["ok"]:
+                mark = "tip" if c.get("tip") else "ok "
+            else:
+                mark = "tip" if c.get("optional") else "NO "
             under = c["fix"] if not c["ok"] else c.get("tip")
             rows.append(f"{mark} {c['detail']}" + (f"\n    {under}" if under else ""))
         if "tabpfn_tokens_left" in out:
             rows.append(_tokens_left_line(out["tabpfn_tokens_left"]))
-        tips = any(c["ok"] and c.get("tip") for c in out["checks"])
+        tips = any(
+            (c["ok"] and c.get("tip")) or (not c["ok"] and c.get("optional"))
+            for c in out["checks"]
+        )
         end = (
             "Fix the NO rows."
             if not out["ok"]
@@ -894,7 +902,7 @@ def _parser() -> argparse.ArgumentParser:
     start.add_argument("--model", help=f"{_MODEL_HELP} (default claude-opus-5-6)")
     start.add_argument(
         "--report-model",
-        help="the Claude model that writes the report's text. Defaults to the "
+        help="the model that writes the report's text. Defaults to the "
         "agent's model for each round. Use 'none' for template text.",
     )
     start.add_argument(
@@ -1061,7 +1069,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add("results", "the best experiment, the ensemble and the files")
     doctor = add(
-        "doctor", "check that Autofit can run here: token, Claude Code, its login, uv"
+        "doctor", "check that Autofit can run here: token, the agent, its login, uv"
     )
     doctor.add_argument(
         "--tokens",
