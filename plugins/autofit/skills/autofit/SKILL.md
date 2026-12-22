@@ -29,9 +29,10 @@ Code (the agent runs in it) and its login, and the uv version; it also says who
 pays for the agent's use (`agents.claude.account`) and what the TabPFN account
 has left, for the budget question (see "What a run takes"). Checks marked
 `optional` (Codex, when it is installed) never block a start: mention one only
-when the user asked to run the agent on Codex. Pass each failed check's fix on to the
-user in plain words. When there is no token, or the sign-in expired, sign the
-user in right away, before any setup question:
+when the user asked to run the agent on Codex. Pass each failed check's fix on
+to the user in plain words, and a passing check's `tip` too. When there is no
+token, the sign-in expired, or `TABPFN_TOKEN` is refused with no valid sign-in
+to use in its place, sign the user in right away, before any setup question:
 
 1. Run `autofit login --start --json`. It returns at once with
    `verification_uri`, `user_code` and `browser_opened` (or `already: true` when
@@ -45,8 +46,9 @@ user in right away, before any setup question:
    approve, with the token saved, or says why not (denied, expired); then call
    `check_setup` again and go on with the setup. No restart is needed.
 
-A `TABPFN_TOKEN` that is refused is not fixed by a sign-in: pass on
-`check_setup`'s fix.
+A `TABPFN_TOKEN` that the API refuses gives way to a valid sign-in, with no
+restart; the check then passes with a `tip` to remove the variable where it is
+set: pass it on.
 
 Autofit runs TabPFN on the Prior Labs TabPFN API (the sign-in above) or on the
 user's own TabPFN endpoint, which has no sign-in: a TabPFN container

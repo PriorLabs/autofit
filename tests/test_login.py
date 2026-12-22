@@ -10,8 +10,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from autofit import login
-from autofit.prerequisites import api_url, tabpfn_token
+from autofit import login, prerequisites
+from autofit.prerequisites import api_url, tabpfn_token, variable_refused_text
 from autofit.session.cli import main
 
 GRANT = {
@@ -123,18 +123,31 @@ def test_login__a_refusal_ends_it_without_a_token(
     assert not token_file.exists()
 
 
-def test_login__says_when_tabpfn_token_overrides_the_saved_one(
-    token_file: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("accepted", "says"),
+    [
+        (False, "so Autofit uses your sign-in"),
+        (True, "Autofit uses TABPFN_TOKEN instead, which is set and valid"),
+        (None, "TABPFN_TOKEN is set and comes first while the TabPFN API accepts"),
+    ],
+)
+def test_login__says_which_of_tabpfn_token_and_the_new_sign_in_is_used(
+    token_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    accepted: bool | None,
+    says: str,
 ) -> None:
     monkeypatch.setenv("TABPFN_TOKEN", "tabpfn_sk_env")
+    monkeypatch.setattr(prerequisites, "token_accepted", lambda _: accepted)
     client, _ = _api([(200, {"access_token": "tabpfn_sk_new"})])
 
     out = login.login(
         open_browser=False, client=client, sleep=lambda _: None, say=lambda _: None
     )
 
-    assert "TABPFN_TOKEN" in out["text"]
-    assert "unset it" in out["text"]
+    assert out["text"].startswith("Signed in.") and says in out["text"]
+    # The mod says so under the prompt: the sign-in is not what Autofit uses.
+    assert out["variable_first"] is (accepted is not False)
 
 
 def test_login__nothing_else_comes_first__no_notice(token_file: Path) -> None:
@@ -378,7 +391,7 @@ def test_login__a_valid_login_token__kept_unless_forced(
     # Each sign-in makes a token, and the API drops the oldest past a few.
     token_file.parent.mkdir(parents=True)
     token_file.write_text("tabpfn_sk_old\n")
-    monkeypatch.setattr(login, "token_accepted", lambda _: accepted)
+    monkeypatch.setattr(prerequisites, "token_accepted", lambda _: accepted)
 
     for force in (False, True):
         client, seen = _api([(200, {"access_token": f"tabpfn_sk_{force}"})])
@@ -471,7 +484,7 @@ def test_start__already_signed_in__starts_nothing(
 ) -> None:
     token_file.parent.mkdir(parents=True)
     token_file.write_text("tok_old\n")
-    monkeypatch.setattr(login, "token_accepted", lambda _: True)
+    monkeypatch.setattr(prerequisites, "token_accepted", lambda _: True)
     client, seen = _api([])
 
     out = login.start(open_browser=False, client=client)
@@ -492,7 +505,9 @@ def test_status__where_the_token_comes_from_without_the_api(
     source: str | None,
 ) -> None:
     monkeypatch.setenv("TABPFN_TOKEN", shell)
-    monkeypatch.setattr(login, "token_accepted", lambda _: pytest.fail("asked the API"))
+    monkeypatch.setattr(
+        prerequisites, "token_accepted", lambda _: pytest.fail("asked the API")
+    )
     if saved:
         token_file.parent.mkdir(parents=True)
         token_file.write_text(saved)
@@ -524,21 +539,42 @@ def test__main__login_start_and_finish__json(
     assert status["signed_in"] is True and status["source"] == "login"
 
 
-def test_start__a_valid_sign_in_kept_even_with_tabpfn_token_set(
-    token_file: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("plugin", [True, False])
+@pytest.mark.parametrize("variable", ["refused", "valid", None])
+def test_start__a_valid_sign_in_kept__says_what_tabpfn_token_does(
+    token_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin: bool,
+    variable: str | None,
 ) -> None:
-    # TABPFN_TOKEN comes first, but the sign-in is still valid: no new token is
-    # made (each counts toward the server's cap).
-    monkeypatch.setenv("TABPFN_TOKEN", "env-key")
+    # Whatever TABPFN_TOKEN does, a valid sign-in is kept: no new token is made
+    # (each counts toward the server's cap).
+    if plugin:
+        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+    if variable:
+        monkeypatch.setenv("TABPFN_TOKEN", f"env-{variable}")
     token_file.parent.mkdir(parents=True)
     token_file.write_text("tok_old\n")
-    monkeypatch.setattr(login, "token_accepted", lambda t: t == "tok_old")
+    monkeypatch.setattr(prerequisites, "token_accepted", lambda t: t != "env-refused")
     client, seen = _api([])
 
     out = login.start(open_browser=False, client=client)
 
     assert out["already"] is True and seen == []
-    assert "TABPFN_TOKEN is set" in out["text"]
+    text = out["text"]
+    assert text.startswith(f"Already signed in: the token in {token_file} is valid.")
+    force = "/af login --force" if plugin else "`autofit login --force`"
+    if variable == "refused":
+        # The sign-in is fine and in use; the variable is what to remove, and
+        # signing in again would change nothing.
+        assert text.endswith(variable_refused_text(plugin, "valid"))
+        assert "login --force" not in text
+    elif variable == "valid":
+        assert "Autofit uses TABPFN_TOKEN instead" in text
+        assert text.endswith(f"To sign in again: {force}.")
+    else:
+        assert "TABPFN_TOKEN" not in text
+        assert text.endswith(f"To sign in again, for another account: {force}.")
 
 
 def test_status__the_stamp_changes_with_a_new_sign_in(token_file: Path) -> None:

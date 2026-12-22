@@ -467,15 +467,27 @@ def _render(command: str, out: dict | list) -> str:
     if command == "status":
         return _render_status(out)
     if command == "doctor":
-        # A failed optional check (an agent besides the default) blocks nothing.
-        rows = [
-            f"{'ok ' if c['ok'] else 'tip' if c.get('optional') else 'NO '} "
-            f"{c['detail']}" + ("" if c["ok"] else f"\n    {c['fix']}")
-            for c in out["checks"]
-        ]
+        rows = []
+        for c in out["checks"]:
+            # A check that passes may still have a tip (`/af doctor` shows it too);
+            # a failed optional one (an agent besides the default) blocks nothing.
+            if c["ok"]:
+                mark = "tip" if c.get("tip") else "ok "
+            else:
+                mark = "tip" if c.get("optional") else "NO "
+            under = c["fix"] if not c["ok"] else c.get("tip")
+            rows.append(f"{mark} {c['detail']}" + (f"\n    {under}" if under else ""))
         if "tabpfn_tokens_left" in out:
             rows.append(_tokens_left_line(out["tabpfn_tokens_left"]))
-        return "\n".join([*rows, "", out["text"] if out["ok"] else "Fix the NO rows."])
+        tips = any(c["ok"] and c.get("tip") for c in out["checks"])
+        end = (
+            "Fix the NO rows."
+            if not out["ok"]
+            else f"{out['text']} The tip rows are suggestions."
+            if tips
+            else out["text"]
+        )
+        return "\n".join([*rows, "", end])
     if command == "recap":
         return _render_recap(out)
     if command == "configure":

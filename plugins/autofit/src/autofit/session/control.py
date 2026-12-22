@@ -2019,27 +2019,32 @@ def check_setup(
     (`tabpfn_tokens_left`).
 
     A missing or refused token's fix says how to sign in where it runs: `/af login`
-    when the plugin started it (`AUTOFIT_VIA_PLUGIN`: its MCP server, its
-    `autofit` runs and Claude's shell), else `autofit login` or `TABPFN_TOKEN`
-    (`prerequisites.token_fix`).
+    when the plugin started it (`prerequisites.via_plugin`), else `autofit login`
+    or `TABPFN_TOKEN` (`_check_tabpfn_token`).
     """
     from autofit.prerequisites import (
         MIN_UV,
         program_version,
-        token_accepted,
-        token_fix,
-        token_source,
+        via_plugin,
     )
 
     checks = []
 
     def check(
-        name: str, ok: bool, detail: str, fix: str | None = None, optional: bool = False
+        name: str,
+        ok: bool,
+        detail: str,
+        fix: str | None = None,
+        tip: str | None = None,
+        cause: str | None = None,
+        optional: bool = False,
     ) -> None:
-        row = {"name": name, "ok": ok, "detail": detail, "fix": None if ok else fix}
-        if optional:
-            row["optional"] = True
-        checks.append(row)
+        checks.append(
+            {"name": name, "ok": ok, "detail": detail, "fix": None if ok else fix}
+            | ({"tip": tip} if tip else {})
+            | ({"cause": cause} if cause else {})
+            | ({"optional": True} if optional else {})
+        )
 
     from autofit import settings
 
@@ -2061,27 +2066,10 @@ def check_setup(
         asked = pool.submit(ask)
         pool.shutdown(wait=False)
 
-    plugin = os.environ.get("AUTOFIT_VIA_PLUGIN") == "1"
+    plugin = via_plugin()
     on_endpoint = _check_tabpfn_endpoint(check, plugin)
-    accepted: bool | None = None
     if not on_endpoint:
-        token, source = token_source()
-        accepted = token_accepted(token) if token else False
-        if token is None:
-            detail = "no TabPFN API token"
-        elif accepted is None:
-            # No answer is no verdict on the token: a fit then says what went wrong.
-            detail = "TabPFN API token set, not checked: the TabPFN API could not tell"
-        elif accepted:
-            detail = "TabPFN API token valid"
-        else:
-            # The mod's line under the prompt reads it: a sign-in to redo.
-            detail = (
-                "TabPFN sign-in expired"
-                if source == "login"
-                else "TabPFN API token not valid"
-            )
-        check("tabpfn_token", accepted is not False, detail, token_fix(plugin, source))
+        _check_tabpfn_token(check, plugin)
 
     found = {}
     for agent in agents.AGENTS:
@@ -2145,9 +2133,71 @@ def check_setup(
     if asked is not None and not on_endpoint:
         # A refused token's answer says nothing about the account; an endpoint
         # takes no tokens.
-        left = asked.result() if accepted is not False else None
+        token_ok = any(c["name"] == "tabpfn_token" and c["ok"] for c in checks)
+        left = asked.result() if token_ok else None
         out["tabpfn_tokens_left"] = asdict(left) if left else None
     return out
+
+
+_NOT_CHECKED = "not checked: the TabPFN API could not tell"
+
+
+def _check_tabpfn_token(check: Callable[..., None], plugin: bool) -> None:
+    """The `tabpfn_token` check: `TABPFN_TOKEN` if the API takes it, else the sign-in.
+
+    One request to the API, two with the variable refused. A refused variable
+    gives way to a sign-in that is not refused (`prerequisites.token_source`):
+    the check passes with a `tip` to remove it. A failed check has a `cause` the
+    mod reads (`no_token`, `sign_in_expired`, `variable_refused`): each is fixed
+    by a sign-in.
+    """
+    from autofit.prerequisites import (
+        sign_in_verdict,
+        token_fix,
+        variable_refused_text,
+        variable_verdict,
+    )
+
+    variable = variable_verdict()
+    if variable == "valid":
+        check("tabpfn_token", True, "TabPFN API token valid (TABPFN_TOKEN)")
+        return
+    if variable == "unknown":
+        # No answer is no verdict on the token: a fit then says what went wrong.
+        check("tabpfn_token", True, f"TabPFN API token set, {_NOT_CHECKED}")
+        return
+    sign_in = sign_in_verdict()
+    if variable == "refused":
+        if sign_in in ("valid", "unknown"):
+            checked = "" if sign_in == "valid" else f", {_NOT_CHECKED}"
+            detail = f"TABPFN_TOKEN refused: Autofit uses your sign-in{checked}"
+            tip = variable_refused_text(plugin, sign_in)
+            check("tabpfn_token", True, detail, tip=tip)
+        else:
+            fix = variable_refused_text(plugin, sign_in)
+            check(
+                "tabpfn_token",
+                False,
+                "TABPFN_TOKEN refused",
+                fix,
+                cause="variable_refused",
+            )
+    elif sign_in == "none":
+        fix = token_fix(plugin, expired=False)
+        check("tabpfn_token", False, "no TabPFN API token", fix, cause="no_token")
+    elif sign_in == "refused":
+        fix = token_fix(plugin, expired=True)
+        check(
+            "tabpfn_token",
+            False,
+            "TabPFN sign-in expired",
+            fix,
+            cause="sign_in_expired",
+        )
+    elif sign_in == "valid":
+        check("tabpfn_token", True, "TabPFN API token valid (signed in)")
+    else:
+        check("tabpfn_token", True, f"TabPFN API token set, {_NOT_CHECKED}")
 
 
 def _check_tabpfn_endpoint(check: Callable[..., None], plugin: bool = False) -> bool:

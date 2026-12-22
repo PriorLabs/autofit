@@ -67,3 +67,11 @@ def _tabpfn_pin_undone(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setenv("AUTOFIT_TABPFN_PINNED", "")
     monkeypatch.setenv("AUTOFIT_TABPFN_CONCURRENCY", "")
+
+
+@pytest.fixture(autouse=True)
+def _refused_variable_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget a TABPFN_TOKEN refused in an earlier test of this process."""
+    from autofit import prerequisites
+
+    monkeypatch.setattr(prerequisites, "_refused_variable", None)

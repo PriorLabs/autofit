@@ -24,6 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ConfigDict, Field
 
+from autofit.prerequisites import via_plugin
 from autofit.session import control
 
 INSTRUCTIONS = """\
@@ -764,11 +765,12 @@ def check_setup() -> dict:
     then no token and no `tabpfn_tokens_left`).
 
     Call it before the setup questions of each new session, or when a start fails
-    on setup; pass each failed check's `fix` on to the user in plain words. It
-    also says per agent (`agents`: Claude Code, and Codex once installed)
-    whether it is ready, who pays for its use (`account`), what an experiment
-    typically costs on each model (`usd_range`, when known), and the TabPFN
-    tokens the account has left (`tabpfn_tokens_left`), for the budget question.
+    on setup; pass each failed check's `fix`, and a passing check's `tip`, on to
+    the user in plain words. It also says per agent (`agents`: Claude Code, and
+    Codex once installed) whether it is ready, who pays for its use (`account`),
+    what an experiment typically costs on each model (`usd_range`, when known),
+    and the TabPFN tokens the account has left (`tabpfn_tokens_left`), for the
+    budget question.
     """
     return control.check_setup(_root, tabpfn_tokens=True)
 
@@ -824,8 +826,6 @@ def configure_tabpfn(
     as it is (they type it, not you), and never ask for the key in the chat.
     A changed setting reaches new sessions, not running ones.
     """
-    import os
-
     from autofit import configure, settings
 
     if platform == settings.API:
@@ -854,7 +854,7 @@ def configure_tabpfn(
             f"{', '.join(variables[:-1])} and {variables[-1]}."
         )
         # The key card is the plugin's (Claude Code's terminal).
-        if os.environ.get("AUTOFIT_VIA_PLUGIN") == "1":
+        if via_plugin():
             out["key_command"] = f"/af configure key {endpoint.platform} {endpoint.url}"
     return out
 

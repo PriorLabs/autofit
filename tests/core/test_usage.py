@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -137,6 +138,58 @@ def test__tokens_left__signed_in_anew__asks_with_the_new_token(
     assert tokens_left() is not None
     assert models._token_in_use == used
     assert handed == ([used] if used != "tok-old" else [])
+
+
+def test__tokens_left__tabpfn_token_refused__asks_again_with_the_sign_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The MCP server never fits: its questions about the account must switch to
+    # the sign-in themselves, or the budget and the quotes are lost.
+    monkeypatch.setattr(usage, "_authorize_newest", models._authorize_newest)
+    handed: list[str] = []
+    monkeypatch.setattr(models.tabpfn_client, "set_access_token", handed.append)
+    monkeypatch.setattr(models, "_token_in_use", None)
+    monkeypatch.setenv("TABPFN_TOKEN", "tok-env")
+    (tmp_path / "login").write_text("tok-saved\n")
+    monkeypatch.setenv("AUTOFIT_LOGIN_TOKEN_FILE", str(tmp_path / "login"))
+    asked: list[str] = []
+
+    def get_api_usage(access_token: object = None) -> object:
+        asked.append(models._token_in_use)
+        if models._token_in_use == "tok-env":
+            raise RuntimeError("Fail to call get_api_usage: [HTTP 401] Invalid token.")
+        return _usage()
+
+    monkeypatch.setattr(ServiceClient, "get_api_usage", get_api_usage)
+
+    assert tokens_left() is not None
+    assert asked == ["tok-env", "tok-saved"] and handed == ["tok-env", "tok-saved"]
+    # Asked again: the sign-in at once.
+    assert tokens_left() is not None
+    assert asked[2:] == ["tok-saved"]
+
+
+@pytest.mark.parametrize(("elapsed", "second"), [(4.0, 6.0), (11.0, None)])
+def test__ask__a_401_retried_within_the_same_time_limit(
+    monkeypatch: pytest.MonkeyPatch, elapsed: float, second: float | None
+) -> None:
+    # `_TIMEOUT_S` bounds the whole question: the retry has what is left of it.
+    monkeypatch.setattr(usage, "_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(models, "_reauthorize", lambda used: True)
+    clock = iter([0.0, elapsed])
+    monkeypatch.setattr(usage.time, "monotonic", lambda: next(clock))
+    limits: list[float] = []
+
+    def within(timeout_s: float, call: object) -> str:
+        limits.append(timeout_s)
+        if len(limits) == 1:
+            raise RuntimeError("Fail to call get_api_usage: [HTTP 401] Invalid token.")
+        return "answer"
+
+    monkeypatch.setattr(usage, "_within", within)
+
+    assert usage._ask(lambda: None) == ("answer" if second else None)
+    assert limits == [10.0, *([second] if second else [])]
 
 
 def test__experiment_tokens__each_fold_size_quoted_once__summed(

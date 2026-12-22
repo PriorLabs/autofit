@@ -294,6 +294,8 @@ export const LOGIN_AFTER_INSTALL =
   'Autofit is still installing, about a minute. Once it is done, the sign-in starts by itself: your browser opens and the code shows under the prompt (if you are already signed in, the line says so instead).'
 /** The line, for a few seconds, once a sign-in is approved. */
 export const SIGNED_IN = 'signed in to TabPFN'
+/** The line instead when TABPFN_TOKEN is set and the API takes it: the sign-in is not used. */
+export const SIGNED_IN_VARIABLE_FIRST = 'signed in; TABPFN_TOKEN still comes first: remove it to use the sign-in'
 /** The line, for a few seconds, when a sign-in queued during the install found a valid token. */
 export const ALREADY_SIGNED_IN = 'already signed in to TabPFN'
 /** How long either line stays before the doctor's own line replaces it. */
@@ -554,7 +556,7 @@ const SHORT_FORMS: Record<string, (s: Status | null) => string> = {
 }
 
 /** What `/af <verb>` takes after the verb. */
-type Takes = 'nothing' | 'text' | 'maybe text' | 'count' | 'maybe count' | 'experiment' | 'experiments' | 'on|off' | 'switch'
+type Takes = 'nothing' | 'text' | 'maybe text' | 'count' | 'maybe count' | 'experiment' | 'experiments' | 'on|off' | 'switch' | 'maybe --force'
 /** `/af <verb> …`: what each verb takes and its usage line. */
 const VERBS: Record<string, { takes: Takes; usage: string }> = {
   pause: { takes: 'nothing', usage: '/af pause' },
@@ -575,7 +577,7 @@ const VERBS: Record<string, { takes: Takes; usage: string }> = {
   log: { takes: 'nothing', usage: '/af log' },
   diff: { takes: 'experiment', usage: '/af diff <experiment number or name>' },
   doctor: { takes: 'nothing', usage: '/af doctor' },
-  login: { takes: 'nothing', usage: '/af login' },
+  login: { takes: 'maybe --force', usage: '/af login [--force] (--force signs in again while the sign-in is valid)' },
   configure: { takes: 'maybe text', usage: KEY_USAGE },
   status: { takes: 'nothing', usage: '/af status' },
   results: { takes: 'nothing', usage: '/af results' },
@@ -599,15 +601,34 @@ const HINT =
   'edit <what to change> | budget <n> | continue [n] | base <exp> | ' +
   'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | ' +
   'status | results | recap | log | sessions | watch <session> | detach | name <text> | archive <session> | ' +
-  'copy live|report|model|folder | feedback [what went wrong] | doctor | login | configure [key [azure|container] [url]]'
+  'copy live|report|model|folder | feedback [what went wrong] | doctor | login [--force] | configure [key [azure|container] [url]]'
 
-/** `autofit doctor`'s token details that a sign-in fixes: none yet, or a login token refused. */
-const NO_TOKEN = 'no TabPFN API token'
-const SIGN_IN_EXPIRED = 'TabPFN sign-in expired'
+/**
+ * The causes of a failed token check (`autofit doctor`), each fixed by a sign-in,
+ * and how the line under the prompt names them: no token yet, a sign-in the API
+ * refuses, or a refused TABPFN_TOKEN with no sign-in to use in its place.
+ */
+const SIGN_IN_FIXES: Record<string, string> = {
+  no_token: 'not signed in to TabPFN',
+  sign_in_expired: 'TabPFN sign-in expired',
+  variable_refused: 'TABPFN_TOKEN refused',
+}
 
-/** Whether the doctor's token check fails for want of a sign-in (not a refused TABPFN_TOKEN). */
+/** Why the doctor's token check failed (`cause`); undefined when it passed or has none. */
+function tokenCause(checks: SetupCheck[]): string | undefined {
+  return checks.find(c => c.name === 'tabpfn_token' && !c.ok)?.cause
+}
+
+/** Whether the doctor's token check fails for want of a sign-in. */
 export function needsSignIn(checks: SetupCheck[]): boolean {
-  return checks.some(c => c.name === 'tabpfn_token' && !c.ok && (c.detail === NO_TOKEN || c.detail === SIGN_IN_EXPIRED))
+  const cause = tokenCause(checks)
+  return cause !== undefined && Object.hasOwn(SIGN_IN_FIXES, cause)
+}
+
+/** Whether the doctor found a token there that the API refuses: that token is no news. */
+function tokenRefused(checks: SetupCheck[]): boolean {
+  const cause = tokenCause(checks)
+  return cause === 'sign_in_expired' || cause === 'variable_refused'
 }
 
 /**
@@ -626,9 +647,29 @@ export function tokenStamp(run: Run): string | null {
   }
 }
 
-/** One check of `autofit doctor --json`. */
-/** A row of `autofit doctor`; `optional` (an agent other than the default) never holds Autofit back. */
-type SetupCheck = { name: string; ok: boolean; detail: string; fix: string | null; optional?: boolean }
+/** Whether `autofit login --finish --json` says TABPFN_TOKEN, set and taken, comes before the new sign-in. */
+function variableFirst(run: Run): boolean {
+  try {
+    return (JSON.parse(run.stdout) as { variable_first?: unknown }).variable_first === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * One check of `autofit doctor --json`; `tip` on one that passes but is worth a
+ * change, `cause` on a failed token check (`SIGN_IN_FIXES`). An `optional` one
+ * (an agent other than the default) never holds Autofit back.
+ */
+type SetupCheck = {
+  name: string
+  ok: boolean
+  detail: string
+  fix: string | null
+  tip?: string
+  cause?: string
+  optional?: boolean
+}
 /** What `/af doctor` reads off Claude Code. */
 export type Layout = {
   isFullscreen: boolean
@@ -736,12 +777,15 @@ export function layoutRows(l: Layout): DoctorRow[] {
 
 /** `autofit doctor`'s checks as rows of `/af doctor`: a failed optional one is a tip. */
 function setupRows(checks: SetupCheck[]): DoctorRow[] {
-  return checks.map(c => ({
-    mark: c.ok ? 'ok' : c.optional ? 'tip' : 'NO',
-    topic: CHECK_TOPICS[c.name] ?? c.name,
-    detail: c.detail,
-    ...(c.ok || !c.fix ? {} : { fix: c.fix }),
-  }))
+  return checks.map(c => {
+    const fix = c.ok ? c.tip : c.fix
+    return {
+      mark: c.ok ? (c.tip ? 'tip' : 'ok') : c.optional ? 'tip' : 'NO',
+      topic: CHECK_TOPICS[c.name] ?? c.name,
+      detail: c.detail,
+      ...(fix ? { fix } : {}),
+    }
+  })
 }
 
 /**
@@ -790,15 +834,19 @@ export function doctorNotice(checks: SetupCheck[], layout: Layout | null, withTi
   const topics = (rows: DoctorRow[]) => [...new Set(rows.filter(r => r.mark !== 'ok').map(r => r.topic))]
   // Claude Code draws it after `⚠ autofit:`, so it does not name Autofit again, and
   // keeps short enough that the command at its end fits 80 columns.
-  const blockers = topics(setupRows(checks.filter(c => !c.optional)))
+  const setup = setupRows(checks)
+  const blockers = topics(setup.filter(r => r.mark === 'NO'))
   if (blockers.length === 1 && needsSignIn(checks)) {
-    const expired = checks.some(c => c.name === 'tabpfn_token' && c.detail === SIGN_IN_EXPIRED)
-    return expired ? 'TabPFN sign-in expired: type /af login' : 'not signed in to TabPFN: type /af login'
+    return `${SIGN_IN_FIXES[tokenCause(checks) ?? 'no_token']}: type /af login`
   }
   if (blockers.length) {
     return `cannot run yet (${blockers.join(', ')}): type /af doctor`
   }
-  const settings = layout ? topics(layoutRows(layout).filter(r => withTips || r.mark === 'NO')) : []
+  // A setup check's tip (TABPFN_TOKEN refused, the sign-in used instead) waits
+  // for `withTips` as the layout's tips do: Autofit runs, so it is a suggestion.
+  // An optional agent's row (Codex not signed in) is for `/af doctor` only.
+  const tips = withTips ? setupRows(checks.filter(c => !c.optional)) : []
+  const settings = topics([...tips, ...(layout ? layoutRows(layout).filter(r => withTips || r.mark === 'NO') : [])])
   if (!settings.length) {
     return null
   }
@@ -902,8 +950,8 @@ export function register(on: On, _options: PluginOptions = {}) {
    */
   const signIn = {
     waiting: false,
-    /** The doctor refused a saved sign-in: that token is there, and is no news. */
-    expired: false,
+    /** The doctor found a token the API refuses (a sign-in expired, TABPFN_TOKEN): no news. */
+    refused: false,
     /** The token as the first look after the doctor found it; undefined until then. */
     stamp: undefined as string | null | undefined,
     looking: false,
@@ -911,6 +959,8 @@ export function register(on: On, _options: PluginOptions = {}) {
     finishing: null as Promise<void> | null,
     /** A `/af login` typed while Autofit installs, waiting for the install. */
     afterInstall: null as Promise<void> | null,
+    /** Whether a `/af login` typed while it waits had `--force`: the queued sign-in then has it. */
+    forceAfterInstall: false,
   }
   /** The doctor's line under the prompt, as last pinned; both doctor runs set it through `pin`. */
   let pinned: string | undefined
@@ -1384,7 +1434,7 @@ export function register(on: On, _options: PluginOptions = {}) {
   /** What the doctor said of the token: whether to look for a new one, from now. */
   function watchSignIn(checks: SetupCheck[]): void {
     signIn.waiting = needsSignIn(checks)
-    signIn.expired = checks.some(c => c.name === 'tabpfn_token' && c.detail === SIGN_IN_EXPIRED)
+    signIn.refused = tokenRefused(checks)
     signIn.stamp = undefined
     signIn.nextMs = nowMs
   }
@@ -1403,8 +1453,9 @@ export function register(on: On, _options: PluginOptions = {}) {
       const known = signIn.stamp
       signIn.stamp = stamp
       // Only a token the doctor has not seen is worth its run: none before, or
-      // another than the refused one. An expired sign-in's file stays until then.
-      const isNew = stamp !== null && (known === undefined ? !signIn.expired : stamp !== known)
+      // another than the refused one. An expired sign-in's file, or TABPFN_TOKEN,
+      // stays until then.
+      const isNew = stamp !== null && (known === undefined ? !signIn.refused : stamp !== known)
       if (isNew) {
         signIn.waiting = false
         // The doctor says what is left, and clears the line when nothing is.
@@ -1420,7 +1471,8 @@ export function register(on: On, _options: PluginOptions = {}) {
    * sign-in starts by itself. Its outcome shows under the prompt: the code, or why
    * it could not start.
    */
-  function loginOnceInstalled(h: Host): void {
+  function loginOnceInstalled(h: Host, force: boolean): void {
+    signIn.forceAfterInstall ||= force
     if (signIn.afterInstall) {
       return
     }
@@ -1428,7 +1480,13 @@ export function register(on: On, _options: PluginOptions = {}) {
     // starts no second one, and the doctor waits.
     signIn.afterInstall = ensureInstalled(h)
       .then(async () => {
-        const text = await login(h, false)
+        const forced = signIn.forceAfterInstall
+        let text = await login(h, false, forced)
+        // A `/af login --force` typed while that call ran, and found a valid
+        // sign-in it kept: the sign-in it asked for starts now.
+        if (signIn.forceAfterInstall && !forced && !signIn.finishing && !text.startsWith(LOGIN_FAILED)) {
+          text = await login(h, false, true)
+        }
         if (text.startsWith(LOGIN_FAILED)) {
           pin(`sign-in not started (${text.slice(LOGIN_FAILED.length)}): type /af login`)
         } else if (!signIn.finishing) {
@@ -1439,6 +1497,7 @@ export function register(on: On, _options: PluginOptions = {}) {
       })
       .finally(() => {
         signIn.afterInstall = null
+        signIn.forceAfterInstall = false
       })
   }
 
@@ -1559,14 +1618,15 @@ export function register(on: On, _options: PluginOptions = {}) {
     },
   }
 
-  async function login(h: Host, queue = true): Promise<string> {
+  async function login(h: Host, queue = true, force = false): Promise<string> {
     if (signIn.finishing) {
       return `A sign-in is waiting for your approval: ${pinned ?? 'see the line under the prompt'}.`
     }
     if (signIn.afterInstall && queue) {
+      signIn.forceAfterInstall ||= force
       return LOGIN_AFTER_INSTALL
     }
-    const run = await h.autofit(['login', '--start', '--json'])
+    const run = await h.autofit(['login', '--start', ...(force ? ['--force'] : []), '--json'])
     let out: { already?: unknown; text?: unknown; user_code?: unknown; verification_uri?: unknown; expires_in?: unknown; browser_opened?: unknown; installing?: unknown } = {}
     try {
       out = JSON.parse(run.stdout) as typeof out
@@ -1574,7 +1634,7 @@ export function register(on: On, _options: PluginOptions = {}) {
       // Not JSON: the reason is in what it printed.
     }
     if (run.exitCode !== 0 && out.installing === true && queue) {
-      loginOnceInstalled(h)
+      loginOnceInstalled(h, force)
       return LOGIN_AFTER_INSTALL
     }
     if (run.exitCode !== 0 || typeof out.text !== 'string') {
@@ -1597,14 +1657,14 @@ export function register(on: On, _options: PluginOptions = {}) {
         if (finished.exitCode === 0) {
           signIn.waiting = false
           // Said for a moment, then the doctor's run has the line.
-          pin(SIGNED_IN)
+          pin(variableFirst(finished) ? SIGNED_IN_VARIABLE_FIRST : SIGNED_IN)
           Object.assign(selfCheck, { done: false, tries: 0, nextMs: nowMs + SIGNED_IN_SHOWN_MS })
         } else {
           // Keep the token known before: one saved meanwhile (a shell, another
           // window, Claude) is then new. Without one known, any token found is
-          // worth a doctor run, which says again whether it is the expired one.
+          // worth a doctor run, which says again whether it is the refused one.
           signIn.waiting = true
-          signIn.expired = false
+          signIn.refused = false
           pin(`sign-in not done (${errorOf(finished) || 'no answer'}): type /af login`)
         }
       })
@@ -2402,7 +2462,7 @@ export function register(on: On, _options: PluginOptions = {}) {
       return { text: doctorText(d.checks, d.layout) }
     }
     if (verb === 'login') {
-      return { text: await login(host) }
+      return { text: await login(host, true, rest === '--force') }
     }
     if (verb === 'configure') {
       return { text: await configure(host, rest) }
@@ -2765,6 +2825,8 @@ function argumentProblem(takes: Takes, rest: string): string | null {
       return words[0] === 'on' || (words[0] === 'off' && words.length === 1) ? null : 'needs on or off'
     case 'switch':
       return words.length === 1 && (words[0] === 'on' || words[0] === 'off') ? null : 'needs on or off'
+    case 'maybe --force':
+      return !words.length || (words.length === 1 && words[0] === '--force') ? null : `takes --force or nothing, not "${rest}"`
     default:
       return null
   }

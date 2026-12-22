@@ -31,6 +31,7 @@ from session_helpers import (
 
 from autofit.core import usage
 from autofit.core.usage import TokensLeft
+from autofit.prerequisites import variable_refused_text
 from autofit.session import control, sessions
 from autofit.session.sessions import pid_alive, read_meta
 from tests.plugin_install import fake_uv
@@ -330,14 +331,21 @@ def test__check_setup__fake_claude_with_and_without_a_token__ready_or_the_fix(
 def tabpfn_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
     """A local TabPFN API: `/protected/` answers `status`; `headers` lists requests.
 
-    A 3xx points to `/elsewhere`, which answers 200.
+    `tokens` answers some tokens otherwise, by token. A 3xx points to
+    `/elsewhere`, which answers 200.
     """
-    api: dict = {"status": 200, "headers": []}
+    api: dict = {"status": 200, "headers": [], "tokens": {}}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            api["headers"].append((self.path, self.headers["Authorization"]))
-            status = api["status"] if self.path == "/protected/" else 200
+            auth = self.headers["Authorization"]
+            api["headers"].append((self.path, auth))
+            token = auth.removeprefix("Bearer ")
+            status = (
+                api["tokens"].get(token, api["status"])
+                if self.path == "/protected/"
+                else 200
+            )
             self.send_response(status)
             if 300 <= status < 400:
                 self.send_header("Location", "/elsewhere")
@@ -362,12 +370,12 @@ NOT_CHECKED = "TabPFN API token set, not checked: the TabPFN API could not tell"
 @pytest.mark.parametrize(
     ("token", "status", "ok", "detail"),
     [
-        ("tok-good", 200, True, "TabPFN API token valid"),
-        ("tok-revoked", 401, False, "TabPFN API token not valid"),
+        ("tok-good", 200, True, "TabPFN API token valid (TABPFN_TOKEN)"),
+        ("tok-revoked", 401, False, "TABPFN_TOKEN refused"),
         ("tok-unverified", 403, True, NOT_CHECKED),
         ("tok-any", 503, True, NOT_CHECKED),
         ("tok-redirected", 302, True, NOT_CHECKED),
-        ("Here is my token, I think", 200, False, "TabPFN API token not valid"),
+        ("Here is my token, I think", 200, False, "TABPFN_TOKEN refused"),
     ],
 )
 def test__check_setup__token_checked_against_the_api__never_shown(
@@ -408,7 +416,7 @@ def test__check_setup__token_fix__the_route_for_where_it_runs(
     status: int,
 ) -> None:
     # In Claude Code /af login (Claude can start it too); in a shell `autofit
-    # login`. TABPFN_TOKEN comes first, so a refused one is fixed or unset.
+    # login`. A sign-in takes the place of a refused TABPFN_TOKEN.
     tabpfn_api["status"] = status
     if plugin:
         monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
@@ -426,7 +434,7 @@ def test__check_setup__token_fix__the_route_for_where_it_runs(
     assert "Configure options" not in fix and "in a terminal" not in fix
     assert ("/af login" in fix) is plugin
     assert ("autofit login" in fix) is not plugin
-    assert ("ask Claude" in fix) is (plugin and where != "variable")
+    assert ("ask Claude" in fix) is plugin
     # Only TABPFN_TOKEN is read at start: a sign-in reaches running processes.
     assert ("restart Claude Code" in fix) is (plugin and where == "variable")
     assert ("expired" in fix) is (where == "login")
@@ -434,13 +442,99 @@ def test__check_setup__token_fix__the_route_for_where_it_runs(
         check["detail"]
         == {
             None: "no TabPFN API token",
-            "variable": "TabPFN API token not valid",
+            "variable": "TABPFN_TOKEN refused",
             "login": "TabPFN sign-in expired",
         }[where]
     )
     # An API key is the other route, except to renew a sign-in in Claude Code.
     has_key_route = not (plugin and where == "login")
     assert ("platform.priorlabs.ai/account/api-keys" in fix) is has_key_route
+
+
+@pytest.mark.parametrize("plugin", [True, False])
+@pytest.mark.parametrize(
+    ("variable", "saved", "ok", "detail", "mark"),
+    [
+        # TABPFN_TOKEN refused, a valid sign-in: Autofit uses the sign-in.
+        (401, 200, True, "TABPFN_TOKEN refused: Autofit uses your sign-in", "tip"),
+        # The API could not tell about the sign-in: used, and not said valid.
+        (
+            401,
+            503,
+            True,
+            "TABPFN_TOKEN refused: Autofit uses your sign-in, not checked: the "
+            "TabPFN API could not tell",
+            "tip",
+        ),
+        # TABPFN_TOKEN refused, the sign-in expired or none: a sign-in fixes it.
+        (401, 401, False, "TABPFN_TOKEN refused", "fix"),
+        (401, None, False, "TABPFN_TOKEN refused", "fix"),
+        # TABPFN_TOKEN valid: it comes first, whatever the sign-in.
+        (200, 200, True, "TabPFN API token valid (TABPFN_TOKEN)", None),
+        (200, None, True, "TabPFN API token valid (TABPFN_TOKEN)", None),
+        # No TABPFN_TOKEN, a valid sign-in.
+        (None, 200, True, "TabPFN API token valid (signed in)", None),
+    ],
+)
+def test__check_setup__tabpfn_token_next_to_a_sign_in(
+    tabpfn_api: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    plugin: bool,
+    variable: int | None,
+    saved: int | None,
+    ok: bool,
+    detail: str,
+    mark: str | None,
+) -> None:
+    if plugin:
+        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+    if variable is not None:
+        monkeypatch.setenv("TABPFN_TOKEN", "tok-variable")
+        tabpfn_api["tokens"]["tok-variable"] = variable
+    if saved is not None:
+        (tmp_path / "login").write_text("tok-saved\n")
+        monkeypatch.setenv("AUTOFIT_LOGIN_TOKEN_FILE", str(tmp_path / "login"))
+        tabpfn_api["tokens"]["tok-saved"] = saved
+
+    out = control.check_setup(tmp_path / "sessions")
+
+    check = next(c for c in out["checks"] if c["name"] == "tabpfn_token")
+    assert (check["ok"], check["detail"]) == (ok, detail)
+    said = check["fix"] if mark == "fix" else check.get("tip")
+    assert (said is not None) is (mark is not None)
+    if mark is None:
+        return
+    # The same words as `autofit login`'s answer (`variable_refused_text`).
+    verdict = {200: "valid", 401: "refused", 503: "unknown", None: "none"}[saved]
+    assert said == variable_refused_text(plugin, verdict)
+    assert ("which is valid" in said) is (saved == 200)
+    # A sign-in fixes the failed check: the mod reads why it failed.
+    assert check.get("cause") == (None if ok else "variable_refused")
+    # The variable is read at start: removing it takes a new terminal.
+    assert "remove TABPFN_TOKEN where it is set" in said
+    assert ("restart Claude Code from a new terminal" in said) is plugin
+    assert ("unset TABPFN_TOKEN" in said) is not plugin
+    # A sign-in fixes it at once; once there, signing in again changes nothing.
+    assert ("/af login" in said) is (plugin and not ok)
+    assert ("autofit login" in said) is (not plugin and not ok)
+    assert ("expired" in said) is (saved == 401)
+
+
+def test__check_setup__malformed_tabpfn_token__the_sign_in_used_without_asking(
+    tabpfn_api: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A pasted sentence cannot be a key: never sent, and the sign-in is used.
+    monkeypatch.setenv("TABPFN_TOKEN", "my token is\nsk 123")
+    (tmp_path / "login").write_text("tok-saved\n")
+    monkeypatch.setenv("AUTOFIT_LOGIN_TOKEN_FILE", str(tmp_path / "login"))
+
+    out = control.check_setup(tmp_path / "sessions")
+
+    check = next(c for c in out["checks"] if c["name"] == "tabpfn_token")
+    assert check["ok"]
+    assert check["detail"] == "TABPFN_TOKEN refused: Autofit uses your sign-in"
+    assert tabpfn_api["headers"] == [("/protected/", "Bearer tok-saved")]
 
 
 @pytest.mark.parametrize(

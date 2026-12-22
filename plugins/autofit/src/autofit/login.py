@@ -24,12 +24,16 @@ import httpx
 
 from autofit.prerequisites import (
     LOGIN_TOKEN_FILE,
+    Verdict,
     api_url,
     login_token_file,
     private_dir,
-    token_accepted,
+    sign_in_verdict,
     token_source,
     token_well_formed,
+    variable_refused_text,
+    variable_verdict,
+    via_plugin,
 )
 
 CLIENT_ID = "autofit"
@@ -185,22 +189,42 @@ def _already_signed_in() -> dict | None:
     """The answer when the saved login token still works, else None.
 
     The saved token, not `tabpfn_token`: with `TABPFN_TOKEN` set, a valid sign-in
-    is still kept rather than replaced.
+    is still kept rather than replaced. When the variable is refused, the answer
+    leads with that: signing in again would not change anything.
     """
+    if sign_in_verdict() != "valid":
+        return None
     path = login_token_file()
-    try:
-        token = path.read_text().strip()
-    except OSError:
-        return None
-    if not token or token_accepted(token) is not True:
-        return None
-    text = (
-        f"Already signed in: the token in {path} is valid. Run "
-        "`autofit login --force` to sign in again."
-    )
-    if token_source()[1] == "variable":
-        text += " TABPFN_TOKEN is set and is used instead of it: unset it to use it."
+    plugin = via_plugin()
+    variable = variable_verdict()
+    text = f"Already signed in: the token in {path} is valid. "
+    if variable == "refused":
+        text += variable_refused_text(plugin, "valid")
+    else:
+        again = "/af login --force" if plugin else "`autofit login --force`"
+        note = _variable_note(variable)
+        text += (
+            f"{note} To sign in again: {again}."
+            if note
+            else f"To sign in again, for another account: {again}."
+        )
     return {"token_file": str(path), "text": text}
+
+
+def _variable_note(variable: Verdict) -> str:
+    """`TABPFN_TOKEN` next to a sign-in, when it is set and not refused.
+
+    It comes first then; a refused one gives way to the sign-in
+    (`prerequisites.token_source`), which `variable_refused_text` says.
+    """
+    if variable == "valid":
+        return (
+            "Autofit uses TABPFN_TOKEN instead, which is set and valid; remove it "
+            "to use the sign-in."
+        )
+    if variable == "unknown":
+        return "TABPFN_TOKEN is set and comes first while the TabPFN API accepts it."
+    return ""
 
 
 def _open_text(grant: dict) -> str:
@@ -224,7 +248,9 @@ def status() -> dict:
     """Whether a token is there, and where from; no call to the API, so it is cheap.
 
     `stamp` changes when the token does (a new sign-in replaces the file), so a
-    caller that polls can tell a new token from the one it already knows.
+    caller that polls can tell a new token from the one it already knows. It
+    carries the file's time whatever the source: a sign-in next to a refused
+    `TABPFN_TOKEN` takes its place, and the mod looks for that change.
     """
     _, source = token_source()
     try:
@@ -247,12 +273,17 @@ def _saved(token: str) -> dict:
     """Save the token; where, and whether Autofit will use it."""
     path = _write_private(login_token_file(), token)
     text = f"Signed in. The token is saved in {path}."
-    if token_source()[1] == "variable":
-        text += (
-            " TABPFN_TOKEN is set in this shell and is used instead of it: unset it "
-            "to use the new token."
-        )
-    return {"token_file": str(path), "text": text}
+    variable = variable_verdict()
+    if variable == "refused":
+        text += f" {variable_refused_text(via_plugin(), 'valid')}"
+    elif note := _variable_note(variable):
+        text += f" {note}"
+    # The mod says so under the prompt: Autofit does not use the new sign-in.
+    return {
+        "token_file": str(path),
+        "text": text,
+        "variable_first": variable in ("valid", "unknown"),
+    }
 
 
 def _start(http: httpx.Client) -> dict:

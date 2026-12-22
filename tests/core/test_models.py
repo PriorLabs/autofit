@@ -22,6 +22,7 @@ from autofit.core.models import (
     _TabPFNRegressor,
     get_model,
 )
+from autofit.prerequisites import tabpfn_token
 
 
 class _StubBase:
@@ -333,6 +334,28 @@ def test__call_with_retry__401__retried_once_with_a_new_token_only(
         assert handed == []
 
 
+def test__call_with_retry__401_on_tabpfn_token__the_sign_in_takes_its_place(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # An old API key exported in a shell profile, next to a valid sign-in: the
+    # refused key cannot work, so the sign-in is used for the rest of the process.
+    handed: list[str] = []
+    monkeypatch.setattr(models.tabpfn_client, "set_access_token", handed.append)
+    monkeypatch.setattr(models, "_token_in_use", "tok-env")
+    monkeypatch.setenv("TABPFN_TOKEN", "tok-env")
+    (tmp_path / "login").write_text("tok-saved\n")
+    monkeypatch.setenv("AUTOFIT_LOGIN_TOKEN_FILE", str(tmp_path / "login"))
+    error = RuntimeError("Fail to call fit: [HTTP 401] Invalid token.")
+
+    assert models._call_with_retry(_flaky(error)) == "ok"
+    assert handed == ["tok-saved"]
+    assert tabpfn_token() == "tok-saved"
+    # A refused sign-in then stands: no loop back to the variable.
+    with pytest.raises(RuntimeError, match="token is not valid"):
+        models._call_with_retry(_flaky(error, error))
+    assert handed == ["tok-saved"]
+
+
 def test__call_with_retry__401_after_another_thread_took_the_new_token__retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -579,6 +602,8 @@ def _empty_response_error(model_name: str) -> Exception:
         ("", "login-token\n", "login-token"),
         ("", "", None),
         ("", None, None),
+        ("my token is\nsk 123", "login-token\n", "login-token"),
+        ("my token is\nsk 123", None, "my token is\nsk 123"),
     ],
 )
 def test__tabpfn_token__the_variable_then_the_login(
