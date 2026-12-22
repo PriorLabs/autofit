@@ -101,8 +101,8 @@ def test__session_start__two_checkouts_one_data_folder__each_session_its_own(
     assert users_shell == "second status"  # the last session started
     assert (install_dir(first, data) / "bin" / "autofit-python").is_file()
     # Claude's `autofit doctor` names /af login.
-    marked = _in_session(env_first, 'printf %s "$AUTOFIT_VIA_PLUGIN"').stdout
-    assert marked == "1"
+    marked = _in_session(env_first, 'printf %s "$AUTOFIT_PLUGIN_HOST"').stdout
+    assert marked == "claude"
 
 
 def test__session_start__a_checkout_removed__its_install_removed_too(
@@ -317,7 +317,7 @@ def test__mcp_server__marked_as_the_plugins(tmp_path: Path) -> None:
     # Its check_setup then names /af login, not `autofit login` in a shell.
     data = tmp_path / "data"
     server = installed(PLUGIN, data) / "venv" / "bin" / "autofit-mcp"
-    server.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_VIA_PLUGIN"\n')
+    server.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_PLUGIN_HOST"\n')
 
     marked = subprocess.run(
         ["sh", str(PLUGIN / "hooks" / "mcp_server.sh"), str(PLUGIN), str(data)],
@@ -328,7 +328,7 @@ def test__mcp_server__marked_as_the_plugins(tmp_path: Path) -> None:
         timeout=10,
     ).stdout
 
-    assert marked == "1"
+    assert marked == "claude"
 
 
 def test__mcp_server__told_where_its_claude_codes_conversation_is_kept(

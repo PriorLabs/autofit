@@ -692,6 +692,7 @@ const CHECK_TOPICS: Record<string, string> = {
   claude_login: 'Claude Code login',
   codex: 'Codex',
   codex_login: 'Codex login',
+  default_agent: 'agent setting',
   uv: 'uv version',
   session_root: 'session folder',
   install: 'Autofit install',

@@ -20,7 +20,8 @@ approach.
 ## Development
 
 The plugin is the folder `plugins/autofit`: it is all that the marketplace
-(`.claude-plugin/marketplace.json`) installs. Everything outside it, such as
+(`.claude-plugin/marketplace.json` for Claude Code,
+`.agents/plugins/marketplace.json` for Codex) installs. Everything outside it, such as
 tests, QA and CI, stays in the repository. To work on the plugin, load it from
 your checkout, from the repository root:
 
@@ -32,12 +33,23 @@ Do this once after cloning: the first time Claude Code loads the plugin, it
 writes the plugin API's types to `plugins/autofit/.claude-plugin/types/`
 (ignored by git), which `tsconfig.json` and your editor need.
 
+Codex runs an installed copy, so install it from your checkout, and again after each
+change (`codex plugin add` alone copies it anew). A `CODEX_HOME` of its own keeps it
+out of your own Codex setup; sign in there once with `codex login`:
+
+```bash
+export CODEX_HOME=~/.codex-autofit-dev && mkdir -p "$CODEX_HOME"
+codex plugin marketplace add . && codex plugin add autofit@priorlabs
+```
+
 | Path | Contents |
 | --- | --- |
 | `plugins/autofit/src/autofit/core` | The Autofit loop: agent, evaluation, ensemble, TabPFN API calls |
 | `plugins/autofit/src/autofit/agents` | The programs the agent can run in (Claude Code, Codex), one module each; standard library only |
 | `plugins/autofit/src/autofit/session` | Background host, CLI and MCP server |
-| `plugins/autofit/hooks`, `skills`, `.claude-plugin`, `.mcp.json` | The Claude Code plugin |
+| `plugins/autofit/skills` | The skill: `SKILL.md` for every program, what differs in `hosts/` |
+| `plugins/autofit/hooks`, `.claude-plugin`, `.mcp.json` | The Claude Code plugin; `hooks/codex_mcp_server.sh` starts the MCP server in Codex |
+| `plugins/autofit/.codex-plugin`, `codex.mcp.json` | The Codex plugin |
 | `tests/` | Python tests, and the plugin's UI tests in `tests/mod` (`run.sh` runs them) |
 | `qa/` | Live test scenarios for `/autofit-qa` |
 
@@ -95,12 +107,15 @@ update the lock.
 Claude Code updates an installed plugin only when the version in
 `plugins/autofit/.claude-plugin/plugin.json` changes, so a merge to `main`
 reaches people who already have Autofit only with the next release. A new
-install gets `main` as it is. Maintainers release:
+install gets `main` as it is. Codex takes whatever is on the branch it installed
+from each time it starts, whatever the version, so its users install from the branch
+`release`, which moves only with a release. Maintainers release:
 
 1. In one pull request, run `uv version --bump patch` (or `minor`, `major`),
    which sets the version in the plugin's `pyproject.toml` and `uv.lock`, and
-   set the same version in `plugins/autofit/.claude-plugin/plugin.json`.
-   `tests/test_version.py` fails while the three differ.
+   set the same version in both manifests
+   (`.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`).
+   `tests/test_version.py` fails while they differ.
 2. Merge it.
 3. Publish a GitHub release on the merge commit, with short notes on what
    changed for users. It creates the tag:
@@ -115,6 +130,12 @@ install gets `main` as it is. Maintainers release:
    When one of them changed since the last release, say in the notes that
    sessions saved before it no longer predict or score; that alone does not make
    the release a minor one.
+
+4. Move the branch `release`, from which Codex users install, to the release:
+
+   ```bash
+   git fetch origin --tags && git push origin vX.Y.Z^{commit}:refs/heads/release
+   ```
 
 Which number to raise:
 

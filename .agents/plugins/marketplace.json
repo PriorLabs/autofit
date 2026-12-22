@@ -1,0 +1,20 @@
+{
+  "name": "priorlabs",
+  "interface": {
+    "displayName": "Prior Labs"
+  },
+  "plugins": [
+    {
+      "name": "autofit",
+      "source": {
+        "source": "local",
+        "path": "./plugins/autofit"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Data & Analytics"
+    }
+  ]
+}

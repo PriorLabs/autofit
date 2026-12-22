@@ -28,6 +28,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
 
+from autofit import agents
 from autofit.session import control
 from autofit.session.host import VIA
 
@@ -387,8 +388,14 @@ def _configure(args: argparse.Namespace) -> dict:
         )
     if args.check_only and args.no_check:
         raise ValueError("--check-only and --no-check exclude each other")
+    if args.agent:
+        if endpoint_flags or args.tabpfn_url or args.tabpfn_api or args.show:
+            raise ValueError("--agent goes alone")
+        return configure.use_agent(args.agent)
     if args.show:
-        return configure.show()
+        out, agent = configure.show(), configure.show_agent()
+        text = f"{out['text']} {agent.pop('text')}"
+        return {**out, "agent": agent, "text": text}
     if args.tabpfn_api:
         return configure.use_api()
     if args.tabpfn_url:
@@ -403,7 +410,8 @@ def _configure(args: argparse.Namespace) -> dict:
         )
     if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ValueError(
-            "no terminal to ask in: give --show, --tabpfn-url URL or --tabpfn-api"
+            "no terminal to ask in: give --show, --tabpfn-url URL, --tabpfn-api or "
+            "--agent NAME"
         )
 
     def sign_in() -> dict:
@@ -852,6 +860,12 @@ def _parser() -> argparse.ArgumentParser:
         help="use the Prior Labs TabPFN API (sign in with `autofit login`)",
     )
     configure_cmd.add_argument(
+        "--agent",
+        choices=(*(a.name for a in agents.AGENTS), "auto"),
+        help="the agent new sessions start on when they name no model; auto: the "
+        "program you start them from (Codex runs Codex), else Claude Code",
+    )
+    configure_cmd.add_argument(
         "--platform",
         choices=("container", "azure", "sagemaker"),
         help="where --tabpfn-url runs (default: container, or sagemaker for "
@@ -899,7 +913,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="N",
         help="experiments in all, the baseline and setup runs included (default 20)",
     )
-    start.add_argument("--model", help=f"{_MODEL_HELP} (default claude-opus-5-6)")
+    start.add_argument(
+        "--model",
+        help=f"{_MODEL_HELP} (default: the default "
+        "agent's first model, see `autofit configure --show`)",
+    )
     start.add_argument(
         "--report-model",
         help="the model that writes the report's text. Defaults to the "

@@ -1,4 +1,6 @@
-"""`autofit configure`: set which TabPFN Autofit uses, by flags or in a terminal.
+"""`autofit configure`: set which TabPFN and agent Autofit uses.
+
+TabPFN by flags or in a terminal, the agent by `--agent` alone.
 
 The setting itself lives in `autofit.settings`; an endpoint is checked
 (`autofit.core.endpoints.check`) before it is saved. A key is only ever given by
@@ -13,6 +15,7 @@ import getpass
 from collections.abc import Callable
 
 from autofit import settings
+from autofit.prerequisites import sign_in_how
 
 _PLATFORMS = (
     (settings.API, "the Prior Labs TabPFN API (sign in with your account)"),
@@ -86,6 +89,29 @@ def show() -> dict:
             "saving replaces the file."
         )
     return out
+
+
+def use_agent(name: str) -> dict:
+    """Start new sessions on the agent `name`; `auto`: on the program's own."""
+    settings.save_agent(None if name == "auto" else name)
+    return {"saved": True, **show_agent()}
+
+
+def show_agent() -> dict:
+    """The agent new sessions start on, and where that was set."""
+    try:
+        c = settings.agent_choice()
+    except settings.SettingsError as e:
+        return {
+            "agent": None,
+            "error": str(e),
+            "text": f"The agent setting is not valid ({e}).",
+        }
+    return {
+        "agent": c.agent.name,
+        "source": c.source,
+        "text": f"New sessions run their agent in {settings.describe_agent(c)}.",
+    }
 
 
 def parse(
@@ -173,7 +199,7 @@ def use_api(*, save: bool = True) -> dict:
 
         token = tabpfn_token()
         ok = token is not None and token_well_formed(token)
-        how = "you are signed in" if ok else "sign in first with `autofit login`"
+        how = "you are signed in" if ok else f"sign in first {sign_in_how()}"
         return {
             "tabpfn": "the Prior Labs TabPFN API",
             "ok": ok,
@@ -184,8 +210,8 @@ def use_api(*, save: bool = True) -> dict:
     return {
         "tabpfn": "the Prior Labs TabPFN API",
         "saved": True,
-        "text": "Autofit now uses the Prior Labs TabPFN API. Sign in with "
-        f"`autofit login` if you have not.{_overridden()}",
+        "text": "Autofit now uses the Prior Labs TabPFN API. If you have not, sign in "
+        f"{sign_in_how()}.{_overridden()}",
     }
 
 

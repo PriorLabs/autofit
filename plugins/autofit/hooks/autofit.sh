@@ -12,5 +12,5 @@ data="${CLAUDE_PLUGIN_DATA:?plugin data folder}"
 . "$(dirname "$0")/install.sh"
 
 # Its doctor then names /af login, not `autofit login` in a shell.
-export AUTOFIT_VIA_PLUGIN=1
+export AUTOFIT_PLUGIN_HOST=claude
 exec sh -c "$(wrapper autofit autofit)" autofit "$@"

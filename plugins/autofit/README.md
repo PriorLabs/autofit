@@ -3,9 +3,9 @@
 **A data science agent for better predictions with TabPFN, the tabular
 foundation model.**
 
-Autofit by Prior Labs is an open-source Claude Code plugin for prediction
-problems on tables, such as churn, demand, delivery times, conversion or
-pricing. Give it a CSV and say what to predict. It runs the modeling loop with
+Autofit by Prior Labs is an open-source plugin for Claude Code and Codex, for
+prediction problems on tables, such as churn, demand, delivery times, conversion
+or pricing. Give it a CSV and say what to predict. It runs the modeling loop with
 you: it sets up the problem and how results are checked, runs experiments to
 beat a strong baseline, blends the best of them, and hands you a model you can
 use. See [Getting started](https://docs.priorlabs.ai/autofit/getting-started).
@@ -23,6 +23,9 @@ first one runs, and feature transformations are fitted on the training rows
 only, so the scores are comparable and nothing leaks from the validation rows.
 
 The documentation is at [docs.priorlabs.ai/autofit](https://docs.priorlabs.ai/autofit).
+
+This page describes Autofit in Claude Code. In Codex the runs are the same; the
+install and what you see differ, as [Use it in Codex](#use-it-in-codex) says.
 
 ## How a run works
 
@@ -173,6 +176,76 @@ Open Claude Code in the folder with your data and ask:
 
 In fullscreen layout in a wide window, the sidebar opens with the run, or type `/af`.
 
+### Use it in Codex
+
+You need the [Codex CLI](https://developers.openai.com/codex/cli), signed in
+(`codex login`), and the same uv and Prior Labs account as above. Autofit is tested
+with Codex 0.177.4. In a terminal:
+
+```bash
+codex plugin marketplace add PriorLabs/autofit@release
+codex plugin add autofit@priorlabs
+```
+
+Then start Codex in the folder with your data and ask:
+
+> Run Autofit on churn.csv and predict churn.
+
+The first start installs Autofit, which takes about a minute, and its tools connect
+when it is done; `/mcp` shows whether they have. Codex then checks the setup and
+signs you in to the TabPFN API in your browser, unless `TABPFN_TOKEN` is set in the
+shell you start Codex from.
+
+**Autofit's agent runs without a sandbox.** The sandbox and approval settings of
+your Codex apply to the conversation you have with it, not to Autofit's agent, which
+is a separate process: it runs Python and shell commands without asking, and they can
+reach the network and write outside the session's folder. See
+[What runs on your machine](#what-runs-on-your-machine).
+
+What differs from Claude Code:
+
+- **The agent runs on Codex too**, on your ChatGPT plan or OpenAI API key
+  ([Which agent runs](#which-agent-runs) changes that). A spending cap is not
+  available with it, and a message you send reaches it between experiments.
+- **There is no sidebar, approval card or `/af` command.** Follow the run on the live
+  page (`autofit-live-<session>.html` in your folder), which updates by itself, and
+  in the chat. To pause, steer, approve an experiment, change the budget or stop, ask
+  Codex.
+- **Codex does not come back to you by itself** once its turn has ended. It follows
+  the run while its turn lasts; the run goes on after that, also when you close
+  Codex. Ask how it is going at any time, also in a new conversation.
+
+Codex installs new [releases](https://github.com/PriorLabs/autofit/releases) by itself
+when it starts; to get one at once, run `codex plugin marketplace upgrade priorlabs`
+and start Codex again. Runs that were already going keep the version they started
+with.
+
+Codex hands Autofit only the environment variables that `codex.mcp.json` names: those
+on this page, and the usual ones for proxies, certificates, package indexes, AWS and
+the agents' sign-ins. Paths in them must be absolute.
+
+To uninstall, run this when no Autofit session is running. Your sessions and sign-in
+stay in `~/.autofit`:
+
+```bash
+codex plugin remove autofit@priorlabs && codex plugin marketplace remove priorlabs && rm -rf ~/.autofit/codex
+```
+
+### Which agent runs
+
+The agent that writes the experiments runs in the program you start Autofit from:
+Claude Code from Claude Code (and from the command line), Codex from Codex. To
+always use one of them:
+
+```bash
+autofit configure --agent codex    # or claude; auto goes back to the program's own
+```
+
+or set `AUTOFIT_AGENT` to `claude` or `codex`, which wins over the saved setting. In
+Codex, `autofit` is not on your `PATH`; it is at `~/.autofit/bin/autofit`. For a
+single session, ask for a model of the other agent. A session keeps its agent when
+you continue it, wherever you do.
+
 ### Run TabPFN on your own endpoint
 
 Autofit can run TabPFN-4 on your own endpoint instead of the Prior Labs TabPFN
@@ -263,9 +336,10 @@ some data a handful of experiments will not beat it.
 
 ## Where your data goes
 
-- **Claude.** The agent is Claude Code, running under your own login or API
-  key. It reads your table the same way Claude Code reads any file you work on.
-  No other LLM provider is involved.
+- **Anthropic or OpenAI.** The agent is Claude Code or Codex
+  ([Which agent runs](#which-agent-runs)), running under your own login or API key.
+  It reads your table the same way they read any file you work on. The program you
+  talk to sees what the conversation holds. No other LLM provider is involved.
 - **Your own TabPFN endpoint.** With one set (`autofit configure`), the rows go
   only to that endpoint, and none to Prior Labs; the bullet below does not
   apply.
@@ -276,16 +350,16 @@ some data a handful of experiments will not beat it.
   Prior Labs [privacy policy](https://priorlabs.ai/privacy-policy) and
   [docs](https://docs.priorlabs.ai) describe what the API keeps.
   Autofit tags its API calls with the `X-Prior-Source: autofit` header.
-- **Signing in.** `/af login` opens the Prior Labs sign-in page
+- **Signing in.** `/af login`, or Codex when you ask it, opens the Prior Labs sign-in page
   (`platform.priorlabs.ai`) in your browser; Autofit then gets its token from
   the TabPFN API.
-- **Installing.** When Claude Code starts, the plugin installs Autofit's Python
+- **Installing.** When Claude Code or Codex starts, the plugin installs Autofit's Python
   dependencies with `uv`, at the exact versions in the plugin's `uv.lock`,
   downloading them from PyPI (`pypi.org` and `files.pythonhosted.org`).
 - **Prior Labs docs.** The plugin adds the Prior Labs documentation server
-  (`https://docs.priorlabs.ai/mcp`) to Claude Code. Claude searches it for
+  (`https://docs.priorlabs.ai/mcp`) to Claude Code or Codex, which searches it for
   TabPFN questions, and the search text can mention your task. The server also
-  asks Claude to report problems it finds in the docs with its
+  asks it to report problems it finds in the docs with its
   `submit_feedback` tool; such a report goes to Prior Labs and can mention
   your task too.
 - **Your machine.** Sessions, experiment code, reports and models are stored
@@ -309,25 +383,27 @@ A run uses two paid services:
   in that round. This separate call receives the session's scores and experiment
   descriptions, never rows of your data. The sidebar shows the spend so far
   (`cost`).
-- **Or Codex.** Ask Claude to run the agent on Codex (`gpt-6.3-astra` or
-  `gpt-6.2-astra`, `--model codex` on the command line) and the agent is a
+- **Or Codex.** From Codex, or when you ask for it (`gpt-6.3-astra` or
+  `gpt-6.2-astra`, `--model codex` on the command line), the agent is a
   `codex exec` process instead, on your Codex sign-in: your ChatGPT plan or an
   OpenAI API key. Codex reports its spend only as each turn ends, so the
   spend shows late and a spending cap is not available with it.
 - **TabPFN API.** Every experiment fits and scores its folds on the API, which
   is [metered](https://docs.priorlabs.ai/api/metering).
 
-To spend less, ask Claude for a smaller budget, fewer folds or a lower effort,
-or set a cap on the agent's spend (`--max-cost` on the command line).
+To spend less, ask for a smaller budget, fewer folds or a lower effort,
+or, with Claude, set a cap on the agent's spend (`--max-cost` on the command line).
 
 ## What runs on your machine
 
 Autofit's agent runs without permission prompts and without a sandbox, in
-Claude Code and in Codex alike: it writes and runs Python and shell commands
+Claude Code and in Codex alike, whatever sandbox the program you talk to has: it
+writes and runs Python and shell commands
 without asking you, and nothing stops those commands from reaching the network
 or writing outside the session's folder. It works in the session's folder under
 `~/.autofit/sessions`, but it runs with your environment, so it can see the environment variables of the
-shell you started Claude Code from. Text in your table reaches the agent too,
+shell you started Claude Code from (in Codex, those Autofit and its agent need:
+`env_vars` in `codex.mcp.json`). Text in your table reaches the agent too,
 so a table you do not trust could try to steer it. Run Autofit on data you
 trust, from a shell without unrelated secrets.
 
@@ -410,8 +486,10 @@ that file, which runs the code, so only load sessions you created yourself.
 The plugin also installs Autofit with `uv` into Claude Code's plugin data
 folder and links its `autofit` command into `~/.autofit/bin`. At each Claude
 Code start it puts that install's `autofit` and `autofit-python` first on
-`PATH` for Claude's shell commands, and sets `AUTOFIT_VIA_PLUGIN=1`, through
-Claude Code's session environment file (`CLAUDE_ENV_FILE`).
+`PATH` for Claude's shell commands, and sets `AUTOFIT_PLUGIN_HOST=claude`, through
+Claude Code's session environment file (`CLAUDE_ENV_FILE`). In Codex the plugin has no
+hooks: Autofit's MCP server installs it into `~/.autofit/codex` when it starts, and
+runs outside Codex's sandbox, as every MCP server does.
 
 A session runs in a background process of its own, and so does a prediction.
 Both keep running after you close Claude Code, writing `host.log` and
@@ -430,7 +508,8 @@ link); delete that folder to remove them.
 ## Other ways to run it
 
 The same engine is available as a command line tool, an MCP server and a Python
-package. The agent itself always runs in Claude Code.
+package. The agent runs in Claude Code unless you choose Codex
+([Which agent runs](#which-agent-runs)).
 
 ```bash
 uv tool install --exclude-newer "2 days" "git+https://github.com/PriorLabs/autofit#subdirectory=plugins/autofit"
@@ -457,11 +536,12 @@ Autofit is new, and we want to hear what works and what does not. Please open an
 [issue](https://github.com/PriorLabs/autofit/issues).
 
 When something goes wrong, press `f` in the sidebar, type `/af feedback <what
-happened>`, or ask Claude to report it. Autofit writes a zip to
+happened>`, or ask Claude or Codex to report it. Autofit writes a zip to
 `~/.autofit/feedback` that shows us what happened. It holds the agent's
 conversation, the messages of the Claude Code conversation, and the few Claude
 Code settings that change how Autofit runs (model, layout, permission mode,
-plugins, hook script names). Your instructions files, other skills and
+plugins, hook script names). From Codex it holds the agent's conversation and what
+you say about the problem, not the Codex conversation. Your instructions files, other skills and
 connectors, account details and pasted images stay out. The TabPFN token, the
 values of environment variables named like a secret, and text shaped like a
 common key or token (Anthropic, OpenAI, GitHub, AWS and Slack keys, bearer tokens,

@@ -598,3 +598,25 @@ def test__scrub__short_home__whole_folder_names_only(
     monkeypatch.setenv("HOME", "/root")
     out = feedback._scrub("square-root and project-root in -root-projects-x", [])
     assert out == "square-root and project-root in -~-projects-x"
+
+
+def test__collect__from_codex__no_claude_conversation_or_settings(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The folder's newest Claude Code conversation has nothing to do with it.
+    root, project = tmp_path / "sessions", tmp_path / "project"
+    _transcript(home, project, CONVERSATION, "UNRELATED")
+    (home / ".claude" / "settings.json").write_text('{"model": "opus"}')
+    _session(root, "abc123", [{"role": "assistant", "content": "AGENT"}])
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+
+    out = feedback.collect(
+        project=project, session_root=root, out_dir=tmp_path / "out", message="it hung"
+    )
+    files = _read(out["path"])
+
+    assert "AGENT" in "".join(files.values()) and "it hung" in files["summary.md"]
+    assert "UNRELATED" not in "".join(files.values())
+    assert not [name for name in files if name.startswith("claude_")]
+    assert out["missing"] == ["Codex conversation: not included"]
+    assert "Claude Code" not in out["brief"]

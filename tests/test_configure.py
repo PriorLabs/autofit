@@ -325,24 +325,25 @@ def test_mcp__configure_tabpfn__sets_and_checks_an_address_never_a_key(
     assert "key" not in mcp_server.configure_tabpfn.__wrapped__.__annotations__
 
 
-@pytest.mark.parametrize("plugin", [True, False])
+@pytest.mark.parametrize("host", ["claude", "codex", None])
 def test_mcp__configure_tabpfn__a_key_needed__not_saved_the_way_to_give_it(
-    server: FakeServer, monkeypatch: pytest.MonkeyPatch, plugin: bool
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch, host: str | None
 ) -> None:
     server.key = "K"
-    if plugin:
-        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+    if host:
+        monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", host)
     else:
-        monkeypatch.delenv("AUTOFIT_VIA_PLUGIN", raising=False)
+        monkeypatch.delenv("AUTOFIT_PLUGIN_HOST", raising=False)
 
     out = mcp_server.configure_tabpfn.__wrapped__(url=server.url)
 
     assert out["field"] == "key" and not out["saved"]
     assert settings.endpoint() is None
     url = settings.parse(server.url).url
-    assert f"autofit configure --tabpfn-url {url}" in out["key_how"]
+    program = "~/.autofit/bin/autofit" if host == "codex" else "autofit"
+    assert f"`{program} configure --tabpfn-url {url}" in out["key_how"]
     # The key card is Claude Code's alone: no slash command for other hosts.
-    if plugin:
+    if host == "claude":
         assert out["key_command"] == f"/af configure key container {url}"
     else:
         assert "key_command" not in out
@@ -376,3 +377,33 @@ def test_show__a_keys_file_not_readable__said(server: FakeServer) -> None:
     shown = configure.show()
 
     assert shown["key_set"] is None and "cannot be read" in shown["text"]
+
+
+def test_cli__agent__saved_shown_and_cleared(
+    capsys: pytest.CaptureFixture, config: Path
+) -> None:
+    assert main(["configure", "--agent", "codex", "--json"]) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert main(["configure", "--show", "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert main(["configure", "--agent", "auto", "--json"]) == 0
+    cleared = json.loads(capsys.readouterr().out)
+
+    assert (saved["saved"], saved["agent"], saved["source"]) == (True, "codex", "file")
+    assert "New sessions run their agent in Codex" in shown["text"]
+    assert "Prior Labs" in shown["text"]  # and the TabPFN in use
+    assert (cleared["agent"], cleared["source"]) == ("claude", "default")
+    # Run in a terminal, it speaks for sessions started from Codex too.
+    assert "Codex in Codex, else Claude Code" in cleared["text"]
+
+
+def test_cli__agent_with_an_endpoint__refused(capsys: pytest.CaptureFixture) -> None:
+    argv = ["configure", "--agent", "codex", "--tabpfn-url", "http://gpu:8080"]
+    try:
+        code = main(argv)
+    except SystemExit as e:
+        code = e.code
+
+    assert code not in (0, None)
+    assert settings.endpoint() is None
+    assert settings.agent_choice().agent.name == "claude"

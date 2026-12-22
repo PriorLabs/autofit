@@ -48,7 +48,8 @@ os.environ["AWS_CONFIG_FILE"] = str(_REFUSE / "no_aws_config")
 os.environ["AWS_SHARED_CREDENTIALS_FILE"] = str(_REFUSE / "no_aws_credentials")
 os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
 # `autofit doctor` runs as from a shell unless a test says it is the plugin's.
-os.environ.pop("AUTOFIT_VIA_PLUGIN", None)
+os.environ.pop("AUTOFIT_PLUGIN_HOST", None)
+os.environ.pop("AUTOFIT_AGENT", None)
 # Nor the user's own sessions: a test that names no session root gets an empty
 # one, never `~/.autofit/sessions`, where a command could reach a running fit.
 os.environ["AUTOFIT_SESSION_ROOT"] = str(_REFUSE / "sessions")

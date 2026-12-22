@@ -19,7 +19,7 @@ data="${2:?plugin data folder}"
 server="$venv/bin/autofit-mcp"
 
 # Its setup checks then name /af login, not `autofit login` in a shell.
-export AUTOFIT_VIA_PLUGIN=1
+export AUTOFIT_PLUGIN_HOST=claude
 
 # Where the session-start hook keeps the conversation this Claude Code (the
 # server's parent) is in now: `export_feedback` packs that one, not the one the

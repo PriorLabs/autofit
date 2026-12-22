@@ -42,7 +42,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
-from autofit import agents, diffs, steering
+from autofit import agents, caller, diffs, settings, steering
 from autofit.records import (
     FINAL_MODEL_FILE,
     change_text,
@@ -347,8 +347,8 @@ def start(
     experiments' `train.py` files: each is copied into the session as
     `earlier/<experiment>.py`, and the agent is told to start from them. When the
     fit ends, the report goes to `report_dir` as `autofit-report-<session>.html`
-    (default: the Claude Code project, `$CLAUDE_PROJECT_DIR`, else the current
-    folder), and to the session folder as `report.html`. A start the host refuses
+    (default: the folder the user works in, `caller.project_dir`, else the
+    CSV's), and to the session folder as `report.html`. A start the host refuses
     (bad data or settings) leaves no session behind.
 
     `live` is the path to the live HTML page if the host could write it.
@@ -359,11 +359,17 @@ def start(
     lookup = {name: str(_csv_file(path)) for name, path in (tables or {}).items()}
     test_rows = str(_csv_file(test_set)) if test_set else None
     earlier = _earlier_scripts(scripts or [])
+    config = dict(config or {})
+    if config.get("metric_file"):
+        config["metric_file"] = str(caller.resolve(config["metric_file"]))
     copied = [
-        str(Path(f).expanduser().resolve())
-        for f in [(config or {}).get("metric_file"), *(scripts or [])]
+        str(caller.resolve(f))
+        for f in [config.get("metric_file"), *(scripts or [])]
         if f
     ]
+    if config.get("model") is None:
+        # Settled here: the host saves it, so later rounds keep the agent.
+        config["model"] = settings.agent_choice().agent.models[0]
     # The settings are checked by the host (`Host._check_fit`).
     root = Path(session_root or sessions.default_root()).expanduser()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -393,18 +399,14 @@ def start(
                 # Files the session keeps a copy of, so a later note naming one
                 # is not warned about.
                 | ({"copied": copied} if copied else {}),
-                "config": config or {},
+                "config": config,
                 "context": context,
                 "scripts": earlier,
                 "approval": approval,
                 "max_cost_usd": max_cost_usd,
                 "audience": audience,
                 "report_dir": str(
-                    Path(
-                        report_dir or os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()
-                    )
-                    .expanduser()
-                    .resolve()
+                    caller.resolve(report_dir or caller.project_dir() or csv.parent)
                 ),
             },
         )
@@ -535,7 +537,7 @@ def _earlier_scripts(paths: list[str]) -> dict[str, str]:
     """Each experiment's `train.py` by its folder's name."""
     out: dict[str, str] = {}
     for p in paths:
-        path = Path(p).expanduser().resolve()
+        path = caller.resolve(p)
         if path.name != "train.py" or not path.is_file():
             raise ControlError(f"not an experiment's train.py: {p}")
         name = path.parent.name
@@ -603,7 +605,7 @@ def _paths_out_of_reach(
     """Files and folders the texts name that the agent cannot read: (path, exists).
 
     The agent reads only its session's `work` folder. A relative path is read
-    from the caller's folder (`$CLAUDE_PROJECT_DIR`, else the current one), and
+    from the folder the user works in (`caller.project_dir`), and
     named only if it exists there; a bare file name also only if the agent has
     no file by that name (`train.csv`). An absolute path that does not exist is
     named too. Paths the session was given (`given`: the CSV, its lookup tables,
@@ -611,7 +613,7 @@ def _paths_out_of_reach(
     """
     work = Path(session_dir) / "work"
     inside = work.resolve()
-    base = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd())
+    base = caller.project_dir() or Path.home()
     skip = {Path(str(g)).expanduser().resolve() for g in given if g}
     found: dict[Path, bool] = {}
     for text in texts:
@@ -1688,7 +1690,7 @@ def csv_cells(path: str | Path, *, up_to: int | None = None) -> int:
     its compressed lines, so a large one may come out small.
     """
     try:
-        with open(Path(path).expanduser(), "rb") as f:
+        with open(caller.resolve(path), "rb") as f:
             header = f.readline().decode("utf-8-sig", "replace")
             columns = max(len(next(csv.reader([header]), [])), 1)
             rows = 0
@@ -1726,6 +1728,8 @@ def predict(
 
     info = sessions.find_session(ref, session_root)
     _refuse_while_predicting(Path(info.session_dir))
+    data, tables = _csv_file(data), _table_files(tables)
+    output = caller.resolve(output) if output else None
     if background:
         return _predict_in_background(
             info, data, output, tables, experiment, session_root
@@ -1762,7 +1766,7 @@ def _with_text(out: dict, meta: dict, data: str | Path) -> dict:
         counts = ", ".join(f"{c} {n}" for c, n in out["coerced_to_missing"].items())
         text += f" Values that are not numbers, read as missing: {counts}."
     test_set = _test_set(meta)
-    if test_set and Path(data).expanduser().resolve() != Path(test_set):
+    if test_set and caller.resolve(data) != Path(test_set):
         text += (
             f" The final model was fit with {Path(test_set).name} as its rows to "
             "predict; these rows were not among them, so its statistics over the "
@@ -1790,13 +1794,15 @@ def _refuse_while_predicting(session_dir: Path) -> None:
 
 def _predict_in_background(
     info: sessions.SessionInfo,
-    data: str | Path,
-    output: str | Path | None,
+    data: Path,
+    output: Path | None,
     tables: dict[str, str] | None,
     experiment: str | None,
     session_root: str | Path | None,
 ) -> dict:
     """Start `autofit predict` in a process of its own; return once it runs.
+
+    The paths are absolute.
 
     The use id goes to the process (`AUTOFIT_USE_ID`), so this knows its
     `use.json`. A process that ends before that shows up raises with the end of
@@ -1804,7 +1810,6 @@ def _predict_in_background(
     """
     from autofit.session import scoring
 
-    data = _csv_file(data)
     d = Path(info.session_dir)
     use_id = secrets.token_hex(8)
     key = None
@@ -1814,17 +1819,13 @@ def _predict_in_background(
         if session is None:
             raise ValueError("the session has no experiments yet")
         key = experiment_dir_name(session, experiment, succeeded=True)
-    predictions = (
-        Path(output).expanduser().resolve()
-        if output
-        else scoring.default_output(data, key)
-    )
+    predictions = output or scoring.default_output(data, key)
     argv = [sys.executable, "-m", "autofit.session.cli", "predict", str(data)]
     argv += ["--session", str(d), "--json", "--output", str(predictions)]
     if key is not None:
         argv += ["--experiment", key]
     for name, path in (tables or {}).items():
-        argv += ["--table", f"{name}={Path(path).expanduser().resolve()}"]
+        argv += ["--table", f"{name}={path}"]
     if session_root:
         argv += ["--session-root", str(session_root)]
     log_path = d / "predict.log"
@@ -1886,6 +1887,7 @@ def score(
 
     info = sessions.find_session(ref, session_root)
     _refuse_while_predicting(Path(info.session_dir))
+    test, tables = _csv_file(test), _table_files(tables)
     out = _use(
         info,
         "score",
@@ -1938,7 +1940,7 @@ def _experiment_notes(used: list[dict]) -> list[str]:
 def _use(
     info: sessions.SessionInfo,
     kind: str,
-    data: str | Path,
+    data: Path,
     run: Callable[[], dict],
     *,
     keep: tuple[str, ...],
@@ -1949,8 +1951,6 @@ def _use(
     `status` (and the sidebar) learns that the model is in use, and how that ended.
     They run on the TabPFN the session ran on, whatever the setting says now.
     """
-    from autofit import settings
-
     d = info.session_dir
     session_tabpfn = settings.session_endpoint(sessions.read_meta_strict(d))
     given = run
@@ -1966,7 +1966,7 @@ def _use(
         # `wait` follows a background prediction to its end, and tells it once.
         **({"background": True} if started_by else {}),
         "kind": kind,
-        "data": str(Path(data).resolve()),
+        "data": str(data),
         "started": time.time(),
         "ended": None,
     }
@@ -1997,10 +1997,15 @@ def _use(
 
 def _csv_file(path: str | Path) -> Path:
     """The absolute path of an existing file."""
-    resolved = Path(path).expanduser().resolve()
+    resolved = caller.resolve(path)
     if not resolved.is_file():
         raise FileNotFoundError(f"no such file: {path}")
     return resolved
+
+
+def _table_files(tables: dict[str, str] | None) -> dict[str, str] | None:
+    """Lookup tables' CSVs by name, as absolute paths of existing files."""
+    return {name: str(_csv_file(path)) for name, path in (tables or {}).items()} or None
 
 
 def _nan(value: object) -> bool:
@@ -2012,7 +2017,7 @@ def check_setup(
 ) -> dict:
     """Whether Autofit can run here, and how to fix what is missing.
 
-    The TabPFN token (one call to the TabPFN API), Claude Code (the agent), its
+    The TabPFN token (one call to the TabPFN API), the default agent, its
     version and its login, the version of uv (which installs Autofit), and a
     session root it can write to. Each check is `{name, ok, detail, fix}`; `ok` is
     all of them but the `optional` ones: the agents other than the default, shown
@@ -2022,14 +2027,16 @@ def check_setup(
     second call to the TabPFN API says what the account has left
     (`tabpfn_tokens_left`).
 
-    A missing or refused token's fix says how to sign in where it runs: `/af login`
-    when the plugin started it (`prerequisites.via_plugin`), else `autofit login`
-    or `TABPFN_TOKEN` (`_check_tabpfn_token`).
+    `default_agent` is the one a session starts on when it names no model
+    (`settings.agent_choice`).
+
+    A missing or refused token's fix says how to sign in where it runs: as the
+    plugin's program does (`caller.plugin_host`), else `autofit login` or
+    `TABPFN_TOKEN` (`_check_tabpfn_token`).
     """
     from autofit.prerequisites import (
         MIN_UV,
         program_version,
-        via_plugin,
     )
 
     checks = []
@@ -2050,8 +2057,6 @@ def check_setup(
             | ({"optional": True} if optional else {})
         )
 
-    from autofit import settings
-
     try:
         endpoint_set = settings.endpoint() is not None
     except settings.SettingsError:
@@ -2070,15 +2075,26 @@ def check_setup(
         asked = pool.submit(ask)
         pool.shutdown(wait=False)
 
-    plugin = via_plugin()
-    on_endpoint = _check_tabpfn_endpoint(check, plugin)
+    host = caller.plugin_host()
+    on_endpoint = _check_tabpfn_endpoint(check)
     if not on_endpoint:
-        _check_tabpfn_token(check, plugin)
+        _check_tabpfn_token(check)
 
+    try:
+        default = settings.agent_choice().agent
+    except settings.SettingsError as e:
+        default = agents.by_name(host.agent) if host else agents.DEFAULT_AGENT
+        check(
+            "default_agent",
+            False,
+            f"agent setting not valid: {e}",
+            "Set it with `autofit configure --agent`, or fix "
+            f"{settings.AGENT_VARIABLE}.",
+        )
     found = {}
     for agent in agents.AGENTS:
         rows, account = agent.checks()
-        required = agent is agents.DEFAULT_AGENT
+        required = agent is default
         installed = rows[0].ok
         # Another agent is optional: shown once installed, never what holds
         # Autofit back.
@@ -2100,6 +2116,7 @@ def check_setup(
             }
     uv = shutil.which("uv")
     uv_version = program_version(uv) if uv else None
+    restart = host.program if host else "Claude Code or Codex"
     oldest_uv = ".".join(map(str, MIN_UV))
     # Without uv, or with a version it cannot read, it passes: Autofit runs
     # without uv, and the check is for the known-old ones.
@@ -2110,7 +2127,7 @@ def check_setup(
         if uv_version
         else ("uv version unknown" if uv else "uv not found (only installs need it)"),
         f"Update uv to {oldest_uv} or newer (`uv self update`, or the way you "
-        "installed it) and restart Claude Code: older versions cannot install or "
+        f"installed it) and restart {restart}: older versions cannot install or "
         "update Autofit.",
     )
     root = Path(session_root or sessions.default_root()).expanduser()
@@ -2133,6 +2150,7 @@ def check_setup(
         "checks": checks,
         "text": text,
         "agents": found,
+        "default_agent": default.name,
     }
     if asked is not None and not on_endpoint:
         # A refused token's answer says nothing about the account; an endpoint
@@ -2146,7 +2164,7 @@ def check_setup(
 _NOT_CHECKED = "not checked: the TabPFN API could not tell"
 
 
-def _check_tabpfn_token(check: Callable[..., None], plugin: bool) -> None:
+def _check_tabpfn_token(check: Callable[..., None]) -> None:
     """The `tabpfn_token` check: `TABPFN_TOKEN` if the API takes it, else the sign-in.
 
     One request to the API, two with the variable refused. A refused variable
@@ -2175,10 +2193,10 @@ def _check_tabpfn_token(check: Callable[..., None], plugin: bool) -> None:
         if sign_in in ("valid", "unknown"):
             checked = "" if sign_in == "valid" else f", {_NOT_CHECKED}"
             detail = f"TABPFN_TOKEN refused: Autofit uses your sign-in{checked}"
-            tip = variable_refused_text(plugin, sign_in)
+            tip = variable_refused_text(sign_in)
             check("tabpfn_token", True, detail, tip=tip)
         else:
-            fix = variable_refused_text(plugin, sign_in)
+            fix = variable_refused_text(sign_in)
             check(
                 "tabpfn_token",
                 False,
@@ -2187,10 +2205,10 @@ def _check_tabpfn_token(check: Callable[..., None], plugin: bool) -> None:
                 cause="variable_refused",
             )
     elif sign_in == "none":
-        fix = token_fix(plugin, expired=False)
+        fix = token_fix(expired=False)
         check("tabpfn_token", False, "no TabPFN API token", fix, cause="no_token")
     elif sign_in == "refused":
-        fix = token_fix(plugin, expired=True)
+        fix = token_fix(expired=True)
         check(
             "tabpfn_token",
             False,
@@ -2204,15 +2222,13 @@ def _check_tabpfn_token(check: Callable[..., None], plugin: bool) -> None:
         check("tabpfn_token", True, f"TabPFN API token set, {_NOT_CHECKED}")
 
 
-def _check_tabpfn_endpoint(check: Callable[..., None], plugin: bool = False) -> bool:
+def _check_tabpfn_endpoint(check: Callable[..., None]) -> bool:
     """`check_setup`'s `tabpfn_endpoint` row; whether it replaces the token's.
 
     Only whether the endpoint answers (`endpoints.reachable`): no prediction,
-    which would be billed on every start of Claude Code. A setting that cannot
+    which would be billed on every start of the plugin. A setting that cannot
     be read fails here and is not taken for the API.
     """
-    from autofit import settings
-
     try:
         c = settings.choice()
     except settings.SettingsError as e:
@@ -2235,7 +2251,7 @@ def _check_tabpfn_endpoint(check: Callable[..., None], plugin: bool = False) -> 
         + (
             f" (in Claude Code: /af configure key {c.endpoint.platform} "
             f"{c.endpoint.url})."
-            if plugin
+            if caller.plugin_host() is caller.CLAUDE_CODE
             else "."
         ),
         "aws": "Sign in to AWS (`aws sso login`, AWS_PROFILE) with access to the "
@@ -2315,8 +2331,6 @@ def quote_tokens(
     columns = sum(c not in {*folds, *drops} for c in features)
     n_folds = len(predefined) if folds else 8 if cv_folds is None else cv_folds
     repeats = len(held_out) // n_folds
-    from autofit import settings
-
     # On the user's endpoint no TabPFN tokens are counted: the API is not asked.
     on_endpoint = settings.endpoint() is not None
     quote = None if on_endpoint else usage.fold_quote(rows, columns, held_out, budget)
@@ -2419,6 +2433,7 @@ def list_sessions(
     listed = sessions.list_sessions(session_root)
     found = [s for s in listed if archived or not s.archived]
     if data is not None:
+        data = _csv_file(data)
         columns = fingerprint.csv_columns(data)
         same = [s for s in found if s.dataset and _columns(s) == columns]
         digest = fingerprint.csv_hash(data) if same else None

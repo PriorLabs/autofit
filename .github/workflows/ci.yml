@@ -86,3 +86,17 @@ jobs:
       - run: claude plugin validate .
       - run: claude plugin validate plugins/autofit
       - run: sh tests/mod/run.sh
+
+  # Codex installs the plugin from this checkout; no login needed.
+  codex-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version README.md says Autofit is tested with.
+      - run: npm install --global @openai/codex@0.177.4 # zizmor: ignore[adhoc-packages] exact version, and this job has no secrets
+      - run: codex plugin marketplace add .
+      - run: codex plugin add autofit@priorlabs
+      - run: codex plugin list | grep -E 'autofit@priorlabs +installed, enabled'

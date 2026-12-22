@@ -11,7 +11,7 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -29,6 +29,7 @@ from session_helpers import (
     yes_no,
 )
 
+from autofit import caller
 from autofit.core import usage
 from autofit.core.usage import TokensLeft
 from autofit.prerequisites import variable_refused_text
@@ -389,7 +390,7 @@ def test__check_setup__token_checked_against_the_api__never_shown(
 ) -> None:
     tabpfn_api["status"] = status
     monkeypatch.setenv("TABPFN_TOKEN", token)
-    monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "claude")
 
     out = control.check_setup(tmp_path / "sessions")
 
@@ -419,7 +420,7 @@ def test__check_setup__token_fix__the_route_for_where_it_runs(
     # login`. A sign-in takes the place of a refused TABPFN_TOKEN.
     tabpfn_api["status"] = status
     if plugin:
-        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+        monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "claude")
     if where == "variable":
         monkeypatch.setenv("TABPFN_TOKEN", "tok-revoked")
     elif where == "login":
@@ -488,7 +489,7 @@ def test__check_setup__tabpfn_token_next_to_a_sign_in(
     mark: str | None,
 ) -> None:
     if plugin:
-        monkeypatch.setenv("AUTOFIT_VIA_PLUGIN", "1")
+        monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "claude")
     if variable is not None:
         monkeypatch.setenv("TABPFN_TOKEN", "tok-variable")
         tabpfn_api["tokens"]["tok-variable"] = variable
@@ -507,7 +508,7 @@ def test__check_setup__tabpfn_token_next_to_a_sign_in(
         return
     # The same words as `autofit login`'s answer (`variable_refused_text`).
     verdict = {200: "valid", 401: "refused", 503: "unknown", None: "none"}[saved]
-    assert said == variable_refused_text(plugin, verdict)
+    assert said == variable_refused_text(verdict)
     assert ("which is valid" in said) is (saved == 200)
     # A sign-in fixes the failed check: the mod reads why it failed.
     assert check.get("cause") == (None if ok else "variable_refused")
@@ -2902,9 +2903,11 @@ def test__check_tabpfn_endpoint__key_refused__how_to_give_it_where_it_runs(
     monkeypatch.setattr(
         endpoints, "reachable", lambda _: endpoints.Check(False, "refused", "key")
     )
+    if plugin:
+        monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "claude")
     rows = []
 
-    control._check_tabpfn_endpoint(lambda *row: rows.append(row), plugin)
+    control._check_tabpfn_endpoint(lambda *row: rows.append(row))
 
     [(_, ok, _, fix)] = rows
     assert not ok and "autofit configure" in fix
@@ -2927,3 +2930,168 @@ def test__command__session_json_not_readable__said_no_host_started(
 
     with pytest.raises(settings.SettingsError, match="cannot be read"):
         control._command(sessions.info(session), {"type": "status"})
+
+
+class _Started(Exception):
+    """Raised with a fit's request instead of starting a host."""
+
+
+@pytest.fixture
+def request_of_a_start(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict]:
+    """`control.start`, returning what it asks the host for."""
+
+    class Link:
+        def request(self, message: dict) -> dict:
+            raise _Started(message)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(control, "_spawn", lambda *a, **kw: Link())
+
+    def start(*args: object, **kwargs: object) -> dict:
+        with pytest.raises(_Started) as caught:
+            control.start(*args, **kwargs)
+        return caught.value.args[0]
+
+    return start
+
+
+def test__start__no_model__the_first_of_the_default_agent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request_of_a_start: Callable[..., dict],
+) -> None:
+    csv = churn_csv(tmp_path / "churn.csv")
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+
+    def model(config: dict | None = None) -> str:
+        sent = request_of_a_start(
+            csv, target="churn", config=config, session_root=tmp_path / "s"
+        )
+        return sent["config"]["model"]
+
+    assert model() == "claude-opus-5-6"
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+    assert model() == "gpt-6.3-astra"
+    assert model({"model": "claude-fable-5-2"}) == "claude-fable-5-2"
+    monkeypatch.setenv("AUTOFIT_AGENT", "claude")
+    assert model() == "claude-opus-5-6"
+
+
+def test__start__from_codex__files_and_the_report_in_the_folder_it_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request_of_a_start: Callable[..., dict],
+) -> None:
+    project = (tmp_path / "project").resolve()
+    project.mkdir()
+    csv = churn_csv(project / "churn.csv")
+    (project / "metric.py").write_text("x = 1\n")
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    named = {"_meta": {caller.CODEX_FOLDER_META: {"sandboxCwd": project.as_uri()}}}
+
+    with caller.call_from(named):
+        sent = request_of_a_start(
+            "churn.csv",
+            target="churn",
+            config={"metric_file": "metric.py"},
+            session_root=tmp_path / "s",
+        )
+    unnamed = request_of_a_start(csv, target="churn", session_root=tmp_path / "s")
+
+    assert sent["data"]["csv"] == str(csv)
+    assert sent["config"]["metric_file"] == str(project / "metric.py")
+    assert sent["report_dir"] == str(project)
+    assert unnamed["report_dir"] == str(project)  # beside the CSV
+
+
+def test__check_setup__from_codex__codex_is_what_must_be_ready(
+    tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("AUTOFIT_CONFIG_FILE", str(tmp_path / "config.json"))
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+
+    out = control.check_setup(tmp_path / "sessions")
+    monkeypatch.setenv("AUTOFIT_AGENT", "gemini")
+    invalid = control.check_setup(tmp_path / "sessions")
+
+    checks = {c["name"]: c for c in out["checks"]}
+    assert out["default_agent"] == "codex" and not out["ok"]  # not signed in
+    assert "optional" not in checks["codex_login"]
+    assert checks["claude"]["optional"] and checks["claude_login"]["optional"]
+    # What a wrong setting leaves is the program's own agent, not Claude Code.
+    assert invalid["default_agent"] == "codex"
+    failed = next(c for c in invalid["checks"] if c["name"] == "default_agent")
+    assert not invalid["ok"] and "autofit configure --agent" in failed["fix"]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test__predict_score_list__from_codex__relative_paths_in_the_folder_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, background: bool
+) -> None:
+    from autofit.session import scoring
+
+    project, server = tmp_path / "project", tmp_path / "plugin"
+    for folder in (project, server):  # the same names in both: the wrong one shows
+        folder.mkdir()
+        (folder / "new.csv").write_text(f"{folder.name}\n1\n")
+        (folder / "orders.csv").write_text("a\n1\n")
+    monkeypatch.chdir(server)
+    monkeypatch.setenv("AUTOFIT_PLUGIN_HOST", "codex")
+    root = tmp_path / "sessions"
+    session = root / "abc123"
+    session.mkdir(parents=True)
+    (session / "session.json").write_text(
+        json.dumps({"session_id": "abc123", "state": "fitted"})
+    )
+    seen: dict = {}
+
+    def used(kind: str) -> Callable[..., dict]:
+        def run(_: object, data: Path, *output: object, **kwargs: object) -> dict:
+            seen[kind] = [data, *output, kwargs["tables"]]
+            return {"rows": 1, "predictions": "p", "metric": "auc"} | {
+                "autofit": 1.0,
+                "tabpfn": 1.0,
+            }
+
+        return run
+
+    monkeypatch.setattr(scoring, "predict_csv", used("predict"))
+    monkeypatch.setattr(scoring, "score_csv", used("score"))
+    monkeypatch.setattr(
+        control,
+        "_predict_in_background",
+        lambda info, data, output, tables, *_: (
+            seen.update(predict=[data, output, tables]) or {}
+        ),
+    )
+    columns: list = []
+    monkeypatch.setattr(
+        control.fingerprint, "csv_columns", lambda data: columns.append(data) or []
+    )
+    named = {
+        "_meta": {caller.CODEX_FOLDER_META: {"sandboxCwd": project.resolve().as_uri()}}
+    }
+    tables = {"orders": "orders.csv"}
+
+    with caller.call_from(named):
+        control.predict(
+            "abc123",
+            "new.csv",
+            output="out.csv",
+            tables=tables,
+            background=background,
+            session_root=root,
+        )
+        control.score("abc123", "new.csv", tables=tables, session_root=root)
+        control.list_sessions(root, data="new.csv")
+
+    project = project.resolve()
+    absolute = {"orders": str(project / "orders.csv")}
+    assert seen["predict"] == [project / "new.csv", project / "out.csv", absolute]
+    assert seen["score"] == [project / "new.csv", absolute]
+    assert columns == [project / "new.csv"]

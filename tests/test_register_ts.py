@@ -55,9 +55,9 @@ def test__autofit_script__its_runs_marked_as_the_plugins(tmp_path: Path) -> None
     data = tmp_path / "data"
     root = checkout(tmp_path / "plugin")
     program = installed(root, data) / "venv" / "bin" / "autofit"
-    program.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_VIA_PLUGIN"\n')
+    program.write_text('#!/bin/sh\nprintf "%s" "$AUTOFIT_PLUGIN_HOST"\n')
 
-    assert _run(root, data, "doctor").stdout == "1"
+    assert _run(root, data, "doctor").stdout == "claude"
 
 
 def test__autofit_script__not_installed_yet__error_not_another_install(
