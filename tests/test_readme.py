@@ -52,3 +52,12 @@ def test__setup_prompt__minimum_versions__match_prerequisites() -> None:
 
     assert f"uv is {uv} or newer" in prompt
     assert f"Claude Code is {claude_code} or newer" in prompt
+
+
+def test__claude_code_version__readme_and_ci__match_prerequisites() -> None:
+    claude_code = ".".join(map(str, MIN_CLAUDE_CODE))
+    readme = (PLUGIN / "README.md").read_text()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+
+    assert set(re.findall(r"\b2\.\d+\.\d+", readme)) == {claude_code}
+    assert re.findall(r"claude-code@([\d.]+)", ci) == [claude_code]

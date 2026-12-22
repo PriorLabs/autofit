@@ -3289,7 +3289,7 @@ const SETUP: Setup = {
   classes: 2,
   smallest_class_share: 0.261,
   target_range: null,
-  model: 'anthropic/claude-opus-5-5',
+  model: 'anthropic/claude-opus-5-6',
   effort: null,
   portfolio: false,
   max_cost_usd: 3,
@@ -3303,7 +3303,7 @@ describe('setup', () => {
       ['metric', 'ROC AUC (higher is better)', false],
       ['cv', 'stratified 8-fold · fixed folds', false],
       ['data', '1,200 rows · 3 cols (2 num, 1 cat) · 2% missing', false],
-      ['agent', 'claude-opus-5-5 · cap $3.00', false],
+      ['agent', 'claude-opus-5-6 · cap $3.00', false],
       ['context', '"Telco churn, one row per customer."', true],
     ])
   })

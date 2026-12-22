@@ -1505,16 +1505,27 @@ class Host:
 
     @staticmethod
     def _check_agent(config: dict) -> None:
-        """Claude Code is there, and the agent's model and effort exist."""
-        from autofit.core.agent import effort_level, model_id
-        from autofit.prerequisites import resolve_claude_executable
+        """Claude Code can run the agent's model, and the model and effort exist."""
+        from autofit.core.agent import DEFAULT_MODEL, effort_level, model_id
+        from autofit.prerequisites import (
+            MIN_CLAUDE_CODE,
+            UPDATE_CLAUDE_CODE,
+            program_version,
+            resolve_claude_executable,
+        )
 
         try:
-            model_id(config.get("model"))
+            model = model_id(config.get("model"))
             effort_level(config.get("effort"))
-            resolve_claude_executable()
+            exe = resolve_claude_executable()
         except (ValueError, RuntimeError) as e:
             raise CommandError(str(e)) from None
+        # Only the default model needs that version: a session on an earlier one
+        # goes on with an older Claude Code. A version it cannot read passes.
+        version = program_version(exe) if model == DEFAULT_MODEL else None
+        if version is not None and version < MIN_CLAUDE_CODE:
+            found = ".".join(map(str, version))
+            raise CommandError(f"Claude Code {found} is too old. {UPDATE_CLAUDE_CODE}")
 
     def _prepare_fit(self) -> dict:
         """The new session's TabPFN, checked before the lock (`_check_tabpfn`)."""
@@ -1742,7 +1753,7 @@ class Host:
         # Refused now, not as a fit error later: this host may have been started
         # from somewhere without the token (the CLI in a shell; TabPFN is checked
         # in `_prepare_continue`), and a refused round must not count in `round`.
-        self._check_agent({**self.config, **_agent_choice(cmd)})
+        self._check_agent(self._round_agent(cmd))
         iterations = cmd.get("iterations")
         if iterations is not None and (
             not isinstance(iterations, int) or iterations < 1
@@ -1770,6 +1781,21 @@ class Host:
             cmd["resumed"] = plan["mode"] == "resume"
             cmd["rebuild"] = plan["mode"] == "rebuild"
 
+    def _round_agent(self, cmd: dict) -> dict:
+        """The agent's model and effort for a `continue`: as given, else as before.
+
+        A session saved with a model Autofit no longer offers goes on with the
+        default; a model the command names is not replaced, only checked.
+        """
+        from autofit.core.agent import DEFAULT_MODEL, model_id
+
+        try:
+            model = model_id(self.config.get("model"))
+        except ValueError:
+            model = DEFAULT_MODEL
+        before = {"model": model, "effort": self.config.get("effort")}
+        return {**before, **_agent_choice(cmd)}
+
     @command("continue", states={"fitted", "interrupted"}, fit=True)
     def _continue(self, cmd: dict) -> None:
         """Another round of experiments in the same session (fit thread).
@@ -1787,7 +1813,7 @@ class Host:
         rebuild = bool(cmd.get("rebuild"))
         iterations = cmd["iterations"]  # `_check_continue` set it
         # By their ids, so status, the sidebar and later rounds name what runs.
-        agent = {**self.config, **_agent_choice(cmd)}
+        agent = self._round_agent(cmd)
         agent = {
             "model": model_id(agent.get("model")),
             "effort": effort_level(agent.get("effort")),

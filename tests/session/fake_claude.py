@@ -31,7 +31,7 @@ from pathlib import Path
 from queue import Empty, Queue
 
 if sys.argv[1:2] == ["--version"]:
-    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.330 (Claude Code)"))
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.354 (Claude Code)"))
     sys.exit(0)
 
 if sys.argv[1:3] == ["auth", "status"]:

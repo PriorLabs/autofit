@@ -201,7 +201,7 @@ def test__align_to_fit_dtypes__unseen_string_in_numeric_column__read_as_missing(
 
 def test__init__defaults__opus_agent() -> None:
     af = Autofit()
-    assert af.model == "claude-opus-5-5"
+    assert af.model == "claude-opus-5-6"
 
 
 def test__align_to_fit_dtypes__datetime_column_at_predict__matches_fit_dtypes() -> None:

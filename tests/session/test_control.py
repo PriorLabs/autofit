@@ -89,7 +89,7 @@ def test__start__fit_outlives_the_caller_and_steering_clients(
 
     assert started["state"] == "fitting" and started["rows"] == 1200
     assert socket_mode & 0o777 == 0o600  # owner-only from the moment it exists
-    assert started["config"]["model"] == "claude-opus-5-5"
+    assert started["config"]["model"] == "claude-opus-5-6"
     assert steered["delivered"] == "steer"
     assert during["state"] == "fitting" and during["running"] and host_alive
     assert stopped["text"].startswith("Stopped: no experiment was running")
@@ -309,11 +309,11 @@ def test__check_setup__fake_claude_with_and_without_a_token__ready_or_the_fix(
         "session_root",
     ]
     version = next(c for c in ready["checks"] if c["name"] == "claude_version")
-    assert version["detail"] == "Claude Code 2.1.330"
+    assert version["detail"] == "Claude Code 2.1.354"
     assert not old["ok"]
     outdated = next(c for c in old["checks"] if c["name"] == "claude_version")
     assert outdated["detail"] == "Claude Code 2.0.9"
-    assert "`claude update`" in outdated["fix"] and "auto mode" in outdated["fix"]
+    assert "`claude update`" in outdated["fix"] and "default model" in outdated["fix"]
     assert not missing["ok"]
     token = next(c for c in missing["checks"] if c["name"] == "tabpfn_token")
     assert "platform.priorlabs.ai/account/api-keys" in token["fix"]
@@ -608,7 +608,7 @@ def test__check_setup__claude_login__who_pays_for_the_agent(
     assert out["claude"]["account"] == account
     # No dollars to quote on a plan: they would be the use at API prices.
     usd = out["claude"].get("usd_range")
-    assert usd is None if account == "plan" else usd["claude-opus-5-5"] == [0.03, 0.10]
+    assert usd is None if account == "plan" else usd["claude-opus-5-6"] == [0.03, 0.10]
     assert "tabpfn_tokens_left" not in out  # asked only for the budget question
 
 
@@ -2288,7 +2288,7 @@ def test__claude_plan_with_tabpfn_tokens__no_dollars__status_has_what_is_left(
 def test__claude_line__who_pays__the_dollars_said_their_way(
     account: str | None, line: str
 ) -> None:
-    text = control._claude_line(account, "claude-opus-5-5")
+    text = control._claude_line(account, "claude-opus-5-6")
 
     assert line in text
     assert text.endswith("A limit reached pauses the run until you resume it.")
