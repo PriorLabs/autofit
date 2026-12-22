@@ -34,6 +34,9 @@ In Claude Code:
 /plugin install autofit@priorlabs
 ```
 
+Autofit's agent runs commands on your machine without asking and without a
+sandbox; see [What runs on your machine](plugins/autofit/README.md#what-runs-on-your-machine).
+
 The requirements, sign-in, updates, cost and where your data goes are in the
 plugin's [README](plugins/autofit/README.md). The documentation is at
 [docs.priorlabs.ai/autofit](https://docs.priorlabs.ai/autofit).

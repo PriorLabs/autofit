@@ -318,9 +318,11 @@ or set a cap on the agent's spend (`--max-cost` on the command line).
 
 ## What runs on your machine
 
-Autofit's agent writes and runs Python and shell commands without asking you
-for each one. It works in the session's folder under `~/.autofit/sessions`, but
-it runs with your environment, so it can see the environment variables of the
+Autofit's agent runs without permission prompts and without a sandbox, in
+Claude Code and in Codex alike: it writes and runs Python and shell commands
+without asking you, and nothing stops those commands from reaching the network
+or writing outside the session's folder. It works in the session's folder under
+`~/.autofit/sessions`, but it runs with your environment, so it can see the environment variables of the
 shell you started Claude Code from. Text in your table reaches the agent too,
 so a table you do not trust could try to steer it. Run Autofit on data you
 trust, from a shell without unrelated secrets.
