@@ -859,10 +859,10 @@ them only when the user asks, and then add them to the setup list:
   write experiments worth scoring. Fable may not be available on every Claude
   account: when they ask for it, say so in one line. If a session on Fable ends
   with an error about the model, tell them and offer to continue on Opus.
-  `claude-opus-5-5`, the earlier Opus, is there for sessions started on it, which
-  continue on it, and for organizations that cannot use Opus 5.6: it needs data
-  retention, which Opus 5.5 does not. If a session on Opus 5.6 ends with an error
-  about the model or data retention, offer to continue on `claude-opus-5-5`.
+  Any other model `agent_model` takes is an earlier default: use it only when the
+  user asks for it. A continued session keeps the model it was saved with; if
+  Autofit no longer offers that one, it continues on the default. The result's
+  `agent_model` says which: when it changed, tell the user.
 - Effort: `low`, `medium`, `high` (the default), `xhigh` or `max`. Higher
   thinks longer on each step: slower, and costs more.
 

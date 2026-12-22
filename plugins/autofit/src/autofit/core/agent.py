@@ -45,9 +45,10 @@ from autofit.core.worker import RUNNER_NAME
 from autofit.prerequisites import resolve_claude_executable
 
 # The models the agent may run on, the default first. Weaker models are left out:
-# the loop needs a strong agent to write experiments worth scoring. Opus 5.5 is for
-# sessions saved with it, and for organizations that cannot use Opus 5.6; it comes
-# after 5.6, which `opus` means (`model_id`).
+# the loop needs a strong agent to write experiments worth scoring. `opus` and
+# `fable` mean the first of their name (`model_id`), so a newer one goes before an
+# older one. A saved session keeps its model while it is here, and continues on the
+# default once it is not.
 MODELS = ("claude-opus-5-6", "claude-fable-5-2", "claude-opus-5-5")
 DEFAULT_MODEL = MODELS[0]
 # How hard the agent thinks (Claude Code's `--effort`); every model takes each.

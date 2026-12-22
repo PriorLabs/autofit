@@ -46,13 +46,13 @@ NO_TOKEN = (
 _WHERE_SET = "a shell profile such as ~/.zshrc or ~/.bash_profile, typically"
 
 # The oldest Claude Code Autofit is tested with (README), and the oldest that
-# supports the agent's default model, Claude Opus 5.6.
+# supports the agent's default model.
 MIN_CLAUDE_CODE = (2, 1, 354)
 UPDATE_CLAUDE_CODE = (
     f"Update Claude Code to {'.'.join(map(str, MIN_CLAUDE_CODE))} or newer (`claude "
-    "update`) and restart it: older versions do not support Claude Opus 5.6, the "
-    "agent's default model. If the update stops at an older version, switch to the "
-    "latest release channel first (in /config, or Homebrew's `claude-code@latest`)."
+    "update`) and restart it: older versions do not support the agent's default "
+    "model. If the update stops at an older version, switch to the latest release "
+    "channel first (in /config, or Homebrew's `claude-code@latest`)."
 )
 
 # The oldest uv that installs Autofit: pyproject.toml's `required-version`, which

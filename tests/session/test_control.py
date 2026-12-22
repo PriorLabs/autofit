@@ -313,7 +313,7 @@ def test__check_setup__fake_claude_with_and_without_a_token__ready_or_the_fix(
     assert not old["ok"]
     outdated = next(c for c in old["checks"] if c["name"] == "claude_version")
     assert outdated["detail"] == "Claude Code 2.0.9"
-    assert "`claude update`" in outdated["fix"] and "Opus 5.6" in outdated["fix"]
+    assert "`claude update`" in outdated["fix"] and "default model" in outdated["fix"]
     assert not missing["ok"]
     token = next(c for c in missing["checks"] if c["name"] == "tabpfn_token")
     assert "platform.priorlabs.ai/account/api-keys" in token["fix"]

@@ -67,8 +67,7 @@ AgentModel = Literal["claude-opus-5-6", "claude-fable-5-2", "claude-opus-5-5"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 _MODEL_HELP = (
     "The model the agent runs on: claude-opus-5-6, or claude-fable-5-2, "
-    "stronger and twice the price per token. claude-opus-5-5 is the earlier Opus, "
-    "for an organization that cannot use Opus 5.6."
+    "stronger and twice the price per token. Any other is an earlier default."
 )
 _EFFORT_HELP = (
     "How hard the agent thinks: low, medium, high, xhigh or max. Higher "

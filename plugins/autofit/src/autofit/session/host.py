@@ -1753,7 +1753,7 @@ class Host:
         # Refused now, not as a fit error later: this host may have been started
         # from somewhere without the token (the CLI in a shell; TabPFN is checked
         # in `_prepare_continue`), and a refused round must not count in `round`.
-        self._check_agent({**self.config, **_agent_choice(cmd)})
+        self._check_agent(self._round_agent(cmd))
         iterations = cmd.get("iterations")
         if iterations is not None and (
             not isinstance(iterations, int) or iterations < 1
@@ -1781,6 +1781,21 @@ class Host:
             cmd["resumed"] = plan["mode"] == "resume"
             cmd["rebuild"] = plan["mode"] == "rebuild"
 
+    def _round_agent(self, cmd: dict) -> dict:
+        """The agent's model and effort for a `continue`: as given, else as before.
+
+        A session saved with a model Autofit no longer offers goes on with the
+        default; a model the command names is not replaced, only checked.
+        """
+        from autofit.core.agent import DEFAULT_MODEL, model_id
+
+        try:
+            model = model_id(self.config.get("model"))
+        except ValueError:
+            model = DEFAULT_MODEL
+        before = {"model": model, "effort": self.config.get("effort")}
+        return {**before, **_agent_choice(cmd)}
+
     @command("continue", states={"fitted", "interrupted"}, fit=True)
     def _continue(self, cmd: dict) -> None:
         """Another round of experiments in the same session (fit thread).
@@ -1798,7 +1813,7 @@ class Host:
         rebuild = bool(cmd.get("rebuild"))
         iterations = cmd["iterations"]  # `_check_continue` set it
         # By their ids, so status, the sidebar and later rounds name what runs.
-        agent = {**self.config, **_agent_choice(cmd)}
+        agent = self._round_agent(cmd)
         agent = {
             "model": model_id(agent.get("model")),
             "effort": effort_level(agent.get("effort")),

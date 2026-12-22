@@ -275,9 +275,9 @@ class Autofit(BaseEstimator):
             `predict_proba` apply it. None (default): no step.
         use_ensemble: If True and an ensemble was found, predict with it.
         model: The model the agent runs on: `"claude-opus-5-6"` (default) or
-            `"claude-fable-5-2"` (also `"opus"`, `"fable"`), or the earlier
-            `"claude-opus-5-5"`. The agent is Claude Code headless, on the
-            user's Claude Code login or `ANTHROPIC_API_KEY`.
+            `"claude-fable-5-2"` (also `"opus"`, `"fable"`), or an earlier
+            default, `"claude-opus-5-5"`. The agent is Claude Code headless, on
+            the user's Claude Code login or `ANTHROPIC_API_KEY`.
         max_turns: Maximum agent turns, a safety limit (default: 20 per
             experiment).
         working_dir: Directory for the agent's workspace. If None, a temporary

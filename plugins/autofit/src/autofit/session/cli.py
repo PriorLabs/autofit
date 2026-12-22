@@ -114,7 +114,8 @@ METRICS = (
 # The agent's settings, for `start` and `continue`; the host checks them.
 _MODEL_HELP = (
     "the model the agent runs on: claude-opus-5-6 (opus) or claude-fable-5-2 "
-    "(fable), stronger and twice the price per token; or the earlier claude-opus-5-5"
+    "(fable), stronger and twice the price per token; or an earlier default, "
+    "claude-opus-5-5"
 )
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 _EFFORT_HELP = "how hard the agent thinks; higher is slower and costs more"

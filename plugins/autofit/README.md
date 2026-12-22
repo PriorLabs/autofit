@@ -303,11 +303,12 @@ A run uses two paid services:
   `claude-opus-5-6` at high effort by default, for up to 20 experiments. Ask
   Claude for `claude-fable-5-2` (twice the price per token, and not available
   on every Claude account) or an effort from `low` to `max`, at the start or
-  for a later round. If your organization has zero data retention, both may be
-  unavailable to you: ask for `claude-opus-5-5`. By default, the report summary
-  uses the same Claude model as the agent in that round. This separate call
-  receives the session's scores and experiment descriptions, never rows of your
-  data. The sidebar shows the spend so far (`cost`).
+  for a later round. A session keeps its model when a new Autofit has another
+  default; if Autofit no longer offers that model, the session continues on the
+  default. By default, the report summary uses the same Claude model as the agent
+  in that round. This separate call receives the session's scores and experiment
+  descriptions, never rows of your data. The sidebar shows the spend so far
+  (`cost`).
 - **TabPFN API.** Every experiment fits and scores its folds on the API, which
   is [metered](https://docs.priorlabs.ai/api/metering).
 
