@@ -286,10 +286,15 @@ def report_model_id(model: str) -> str:
     """The model id the report's text asks for, of any agent's.
 
     Any model of an agent, not only the ones it runs experiments on: `claude-*`
-    (`anthropic/` may lead) or `gpt-*` (`openai/` may lead).
+    (`anthropic/` may lead) or `gpt-*` (`openai/` may lead). A name `model_id`
+    takes (`codex`, `opus`, `GPT-6.3-Astra`) means that model's id.
     """
     from autofit import agents
 
+    try:
+        return agents.model_id(model)
+    except ValueError:
+        pass
     agents.for_model(model)  # ValueError for a model no agent runs
     return str(model).strip().removeprefix("anthropic/").removeprefix("openai/")
 

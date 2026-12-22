@@ -514,6 +514,9 @@ def test__report_model_id__any_model_of_an_agent_not_only_the_loops() -> None:
     assert report_model_id("claude-sonnet-5-5") == "claude-sonnet-5-5"
     assert report_model_id("anthropic/claude-haiku-5-5") == "claude-haiku-5-5"
     assert report_model_id("openai/gpt-6-luna") == "gpt-6-luna"
+    assert report_model_id("codex") == "gpt-6.3-astra"
+    assert report_model_id("GPT-6.3-Astra") == "gpt-6.3-astra"
+    assert report_model_id("opus") == "claude-opus-5-6"
     with pytest.raises(ValueError, match="no agent runs 'gemini-3'"):
         report_model_id("gemini-3")
 
