@@ -695,4 +695,6 @@ def test__export__experiment_and_output__to_control(
         "recipe.py",
         True,
     )
+    assert seen["check"] is False
+    assert main(["export", "--check"]) == 0 and seen["check"] is True
     assert "Wrote recipe.py" in capsys.readouterr().out

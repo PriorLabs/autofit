@@ -729,3 +729,50 @@ def test__recipe__new_rows_without_a_training_column__stops_naming_it(
     assert run.returncode == 1
     assert "new.csv has no column: plan." in run.stderr
     assert not list(tmp_path.glob("new.*.predictions.csv"))
+
+
+@pytest.mark.parametrize("experiment", [None, SCRIPTED])
+def test__export__check__recipe_run_and_compared_with_the_sessions_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, experiment: str | None
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    _add_scripted_experiment(session, monkeypatch)
+    _edit(
+        next(session.rglob(FINAL_MODEL_FILE)),
+        lambda final: final.update(weights=None, score=None),
+    )
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+
+    out = control.export(
+        session.name,
+        experiment=experiment,
+        output=tmp_path / "recipe.py",
+        check=True,
+        session_root=session.parent,
+    )
+
+    assert out["check"]["rows"] == 200
+    # A prediction written to a CSV and read back can differ in its last digit.
+    assert out["check"]["largest_difference"] < 1e-12
+    assert (
+        "\n\nChecked: on 200 training rows the recipe predicts as the session's "
+        "model does (largest difference "
+    ) in out["text"]
+
+
+def test__export__check__recipe_that_predicts_otherwise__an_error_that_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+    recipe = Path(export_recipe(session, output=tmp_path / "recipe.py")["recipe"])
+    wrong = recipe.read_text().replace(
+        "return total / sum(self.weights)", "return total * 0 + 0.5"
+    )
+    assert wrong != recipe.read_text()
+    recipe.write_text(wrong)
+
+    with pytest.raises(
+        ValueError, match="does not predict as the session's model does"
+    ):
+        recipes.check_recipe(session, recipe)

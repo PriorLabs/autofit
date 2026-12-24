@@ -15,12 +15,15 @@ import html
 import json
 import re
 import shlex
+import subprocess
+import tempfile
 import textwrap
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import cloudpickle
+import numpy as np
 import pandas as pd
 from scipy import sparse
 from sklearn.pipeline import Pipeline
@@ -37,7 +40,7 @@ from autofit.core.metrics import display_name
 from autofit.core.report_facts import build_facts
 from autofit.core.report_html import scores_chart
 from autofit.records import FINAL_MODEL_FILE, experiment_dir_name
-from autofit.session import sessions
+from autofit.session import scoring, sessions
 from autofit.session.progress import find_session_dir
 
 # The model settings Autofit sets outside an experiment's script: the seed
@@ -51,6 +54,11 @@ _MARIMO = "0.26.1"
 _REPOSITORY = "https://github.com/PriorLabs/autofit"
 # Where the Python package sits in that repository.
 _SUBDIRECTORY = "plugins/autofit"
+# `check_recipe`: the training rows it predicts, how far a number may be from the
+# session's model's, and the command that runs a recipe as its header says.
+_CHECK_ROWS = 200
+_CHECK_TOLERANCE = 1e-6
+_RUN_RECIPE = ("uv", "run")
 # The memory address in the text of a function: another one in every process.
 _ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 # `scores_chart` leaves a point's label to its page's stylesheet, which shows it on
@@ -196,6 +204,79 @@ def export_recipe(
             f"--train {_shell_path(data['csv'], absolute)} new_rows.csv"
         ),
     }
+
+
+def check_recipe(
+    session_dir: str | Path, recipe: str | Path, experiment: str | None = None
+) -> dict:
+    """Run a recipe and compare its predictions with the session's model's.
+
+    The recipe runs as its command does (`uv run`), fits on the session's
+    training CSV and predicts that file's first rows. The session's model, or
+    `experiment`'s, predicts the same rows. This calls the TabPFN API: a fit for
+    each of the recipe's experiments, and one for an experiment outside the
+    final model.
+
+    Returns the number of rows and the largest difference between two
+    predictions (probabilities for classification).
+
+    Raises ValueError when the recipe does not run, or a prediction differs.
+    """
+    session_dir, recipe = Path(session_dir), Path(recipe).resolve()
+    data = sessions.read_meta_strict(session_dir)["data"]
+    csv = Path(data["csv"])
+    if not csv.is_file():
+        raise ValueError(
+            f"the check needs the session's training CSV, and {csv} is gone"
+        )
+    # The first rows as text, so the copy holds each value as the CSV writes it.
+    rows = pd.read_csv(csv, dtype=str, keep_default_na=False, nrows=_CHECK_ROWS)
+    with tempfile.TemporaryDirectory() as folder:
+        sample, got = Path(folder) / "rows.csv", Path(folder) / "predictions.csv"
+        rows.drop(columns=[data["target"]]).to_csv(sample, index=False)
+        run = subprocess.run(
+            [
+                *_RUN_RECIPE,
+                str(recipe),
+                "--train",
+                str(csv),
+                str(sample),
+                "-o",
+                str(got),
+            ],
+            capture_output=True,
+            text=True,
+            cwd=folder,
+        )
+        if run.returncode:
+            raise ValueError(
+                f"{recipe} did not run: {(run.stderr or run.stdout).strip()[-800:]}"
+            )
+        predicted = pd.read_csv(got)
+        # The rows as the recipe reads them: text columns of the training rows as text.
+        train = pd.read_csv(csv)
+        text = dict.fromkeys(train.select_dtypes(include="object").columns, str)
+        new = pd.read_csv(sample, dtype=text or None)
+    model = scoring.load_model(session_dir)
+    training = scoring._training(session_dir)
+    X, _ = scoring._features(session_dir, new, training[0])
+    if experiment is not None:
+        key = experiment_dir_name(model.session_dir_, experiment, succeeded=True)
+        model, _ = scoring.experiment_model(model, key, training)
+    labels, proba = model._outputs(X)
+    if proba is None:
+        ours, theirs = predicted[["prediction"]].to_numpy(float), labels.reshape(-1, 1)
+    else:
+        columns = [f"proba_{label}" for label in model.classes_]
+        ours, theirs = predicted[columns].to_numpy(float), proba
+    largest = float(np.abs(ours - theirs).max())
+    if largest > _CHECK_TOLERANCE:
+        raise ValueError(
+            f"{recipe} does not predict as the session's model does: on {len(new)} "
+            f"training rows the largest difference is {largest:.2e}. Do not use it; "
+            "`autofit feedback` reports this to the Autofit team"
+        )
+    return {"rows": len(new), "largest_difference": largest}
 
 
 def _autofit_requirement() -> tuple[str, str | None]:

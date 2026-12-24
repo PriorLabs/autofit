@@ -300,6 +300,7 @@ def _run(args: argparse.Namespace) -> dict | list:
             experiment=args.experiment,
             output=args.output,
             force=args.force,
+            check=args.check,
             session_root=root,
         )
     if args.command == "score":
@@ -1197,6 +1198,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replace a file that is there with other content, such as a recipe "
         "you edited",
+    )
+    exported.add_argument(
+        "--check",
+        action="store_true",
+        help="then run the recipe once and compare its predictions with the "
+        "session's model's on training rows; this fits through the TabPFN API",
     )
     based = add("base", "build the next experiments on this one")
     based.add_argument("experiment", help="its number or name (one that ran)")
