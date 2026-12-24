@@ -90,13 +90,27 @@ class FakeTabPFNClassifier(ClassifierMixin, _FakeTabPFNBase):
 
 
 class FakeTabPFNRegressor(RegressorMixin, _FakeTabPFNBase):
+    """`output_type` is a setting, as on Autofit's regressor.
+
+    A median is the mean plus 1, so the two can be told apart.
+    """
+
+    def __init__(self, output_type: str | None = None, **settings: object) -> None:
+        super().__init__(**settings)
+        self.output_type = output_type
+
+    @classmethod
+    def _get_param_names(cls) -> list[str]:
+        return sorted([*_FakeTabPFNBase._get_param_names(), "output_type"])
+
     def fit(self, X: pd.DataFrame, y: pd.Series) -> FakeTabPFNRegressor:
         self.model_ = HistGradientBoostingRegressor(max_iter=30, random_state=0)
         self.model_.fit(_numeric(X), y)
         return self
 
-    def predict(self, X: pd.DataFrame, output_type: str = "mean") -> np.ndarray:
-        return self.model_.predict(_numeric(X))
+    def predict(self, X: pd.DataFrame, output_type: str | None = None) -> np.ndarray:
+        median = (output_type or self.output_type) == "median"
+        return self.model_.predict(_numeric(X)) + median
 
 
 def install_fake_tabpfn() -> None:

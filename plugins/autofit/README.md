@@ -438,7 +438,16 @@ autofit login                       # sign in to the TabPFN API in a browser
 autofit start churn.csv --target churn
 autofit status
 autofit predict new.csv
+autofit export                      # the model as one notebook that fits and predicts
 ```
+
+`autofit export` writes the final model, or one experiment with `--experiment`, as a
+[marimo](https://marimo.io) notebook: the feature code the agent wrote, the TabPFN
+settings and the blend, in one file. It runs as a script on a training CSV and new
+rows (`uv run af_recipe_<session>_<experiment>.py --train train.csv new.csv`), with the API
+key in `TABPFN_TOKEN` or your `autofit login` sign-in, and needs nothing from the session.
+It is not written for a session with lookup tables, a fixed test set or a post-processing
+step, or one on your own TabPFN endpoint; `autofit predict` covers those.
 
 ```python
 from autofit.core import Autofit

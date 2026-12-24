@@ -669,3 +669,30 @@ def test__main__quote__the_tables_tokens_on_all_folds_and_on_one(
     assert "16 rows, 1 column, 8 folds, 2 times." in out
     assert "about 32,000 TabPFN tokens on 8 folds, 2 times, about 2,000 on one" in out
     assert "One fold is recommended: a budget of 20 fits on it in what is" in out
+
+
+def test__export__experiment_and_output__to_control(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+
+    def export(ref: str | None, **kwargs: object) -> dict:
+        seen.update(kwargs, ref=ref)
+        return {"session_id": "abc123", "text": "Wrote recipe.py"}
+
+    monkeypatch.setattr(control, "export", export)
+
+    code = main(
+        ["export", "-s", "abc123", "--experiment", "6", "-o", "recipe.py", "--force"]
+    )
+
+    assert code == 0
+    assert (seen["ref"], seen["experiment"], seen["output"], seen["force"]) == (
+        "abc123",
+        "6",
+        "recipe.py",
+        True,
+    )
+    assert "Wrote recipe.py" in capsys.readouterr().out
