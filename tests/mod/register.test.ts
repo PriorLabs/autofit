@@ -426,6 +426,16 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
     if (verb === 'sessions') {
       return ok(options.list?.() ?? [])
     }
+    if (verb === 'export') {
+      const experiment = argv.includes('--experiment') ? argv[argv.indexOf('--experiment') + 1] : 'final model'
+      if (experiment === '99') {
+        return { exitCode: 1, stdout: '', stderr: "autofit export: no experiment '99' in this session" }
+      }
+      if (experiment === '2') {
+        return { exitCode: 1, stdout: '', stderr: 'autofit export: recipe.py is there with other content (edited, or another model): pass --force to replace it, or -o to write another file' }
+      }
+      return { exitCode: 0, stdout: `Wrote recipe.py: ${experiment}\n`, stderr: '' }
+    }
     if (verb === 'diff') {
       const changes = { against: '001_baseline', diff: '@@ -3,1 +3,2 @@\n+    ("ratio", TenureRatio()),\n     ("model", m),', more: false }
       return argv.includes('--json')
@@ -1351,6 +1361,53 @@ describe('/af', () => {
     expect(w.runs).toContainEqual(['autofit', 'diff', '3', '-s', 'a1b2c3'])
     expect(diff.text).toBe('3 against 001_baseline:\n```diff\n+ ratio\n```')
     expect(recap.text).toBe('recap of a1b2c3')
+  })
+
+  test('/af export writes the recipe of the final model, or of the named experiment', async ($, on) => {
+    const w = world(on, () => FITTING)
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    const final = await $.command.run(typed('export'))
+    const one = await $.command.run(typed('export 6'))
+
+    expect(w.runs).toContainEqual(['autofit', 'export', '-s', 'a1b2c3'])
+    expect(w.runs).toContainEqual(['autofit', 'export', '--experiment', '6', '-s', 'a1b2c3'])
+    const here = '\n\nHere: say "open the notebook", and Claude opens it in your browser.'
+    expect(final.text).toBe('Wrote recipe.py: final model' + here)
+    expect(one.text).toBe('Wrote recipe.py: 6' + here)
+  })
+
+  test('/af export that writes no recipe says why, offers no notebook, and for an edited recipe says what to say', async ($, on) => {
+    const w = world(on, () => FITTING)
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    const refused = await $.command.run(typed('export 99'))
+    const two = await $.command.run(typed('export 6 7'))
+    const edited = await $.command.run(typed('export 2'))
+
+    expect(refused.text).toContain("no experiment '99' in this session")
+    expect(refused.text).not.toContain('Here:')
+    expect(edited.text).toBe(
+      'recipe.py is there with other content (edited, or another model).\n\nHere: say "replace it", and Claude exports it again over that file.',
+    )
+    expect(two.text).toContain('/af export [experiment number or name]')
+    expect(w.runs.filter((run) => run[1] === 'export')).toEqual([
+      ['autofit', 'export', '--experiment', '99', '-s', 'a1b2c3'],
+      ['autofit', 'export', '--experiment', '2', '-s', 'a1b2c3'],
+    ])
+  })
+
+  test('/af export with no session followed exports nothing', async ($, on) => {
+    const w = world(on, () => FITTING, { attached: null, list: () => BRIEFS })
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    const { text } = await $.command.run(typed('export'))
+
+    expect(text).toBe('No session followed here: /af watch <id> first.')
+    expect(w.runs.some((run) => run[1] === 'export')).toBe(false)
   })
 
   test('/af log prints the agent log as the CLI writes it', async ($, on) => {

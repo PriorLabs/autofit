@@ -556,7 +556,7 @@ const SHORT_FORMS: Record<string, (s: Status | null) => string> = {
 }
 
 /** What `/af <verb>` takes after the verb. */
-type Takes = 'nothing' | 'text' | 'maybe text' | 'count' | 'maybe count' | 'experiment' | 'experiments' | 'on|off' | 'switch' | 'maybe --force'
+type Takes = 'nothing' | 'text' | 'maybe text' | 'count' | 'maybe count' | 'experiment' | 'maybe experiment' | 'experiments' | 'on|off' | 'switch' | 'maybe --force'
 /** `/af <verb> …`: what each verb takes and its usage line. */
 const VERBS: Record<string, { takes: Takes; usage: string }> = {
   pause: { takes: 'nothing', usage: '/af pause' },
@@ -576,6 +576,7 @@ const VERBS: Record<string, { takes: Takes; usage: string }> = {
   steer: { takes: 'text', usage: '/af steer <what the agent should know>' },
   log: { takes: 'nothing', usage: '/af log' },
   diff: { takes: 'experiment', usage: '/af diff <experiment number or name>' },
+  export: { takes: 'maybe experiment', usage: '/af export [experiment number or name]' },
   doctor: { takes: 'nothing', usage: '/af doctor' },
   login: { takes: 'maybe --force', usage: '/af login [--force] (--force signs in again while the sign-in is valid)' },
   configure: { takes: 'maybe text', usage: KEY_USAGE },
@@ -599,7 +600,7 @@ const HINT =
   'Usage: /af (the sidebar; the session printed where it does not dock), or ' +
   '/af pause | resume | stop | approval on [rule] | approval off | approve | skip [why] | ' +
   'edit <what to change> | budget <n> | continue [n] | base <exp> | ' +
-  'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | ' +
+  'pin <exp> | exclude <exp> | unpin <exp> | single on|off | steer <text> | diff <exp> | export [exp] | ' +
   'status | results | recap | log | sessions | watch <session> | detach | name <text> | archive <session> | ' +
   'copy live|report|model|folder | feedback [what went wrong] | doctor | login [--force] | configure [key [azure|container] [url]]'
 
@@ -2196,7 +2197,7 @@ export function register(on: On, _options: PluginOptions = {}) {
               ? 'Autofit: the sidebar, or steer the session (pause, approval on, approve, edit, budget, …)'
               : `Autofit: short for /${COMMAND}`,
           argumentHint:
-            '[p pause/resume|a approval on/off|1 approve|2 skip|steer <text>|edit <text>|budget <n>|stop|diff <exp>|recap|sessions|doctor]',
+            '[p pause/resume|a approval on/off|1 approve|2 skip|steer <text>|edit <text>|budget <n>|stop|diff <exp>|export [exp]|recap|sessions|doctor]',
           immediate: true,
         })
       } catch (error) {
@@ -2533,8 +2534,22 @@ export function register(on: On, _options: PluginOptions = {}) {
       lastScanMs = -Infinity
       return { text: capitalize(textOf(run) ?? `archived ${rest}`) }
     }
-    if (verb === 'name' && !status) {
+    // Both act on one session, and export writes a file here: never the latest session of another table.
+    if ((verb === 'name' || verb === 'export') && !status) {
       return { text: 'No session followed here: /af watch <id> first.' }
+    }
+    if (verb === 'export') {
+      // The final model, or the experiment named: the recipe lands in this folder.
+      const run = await host.autofit(['export', ...(rest ? ['--experiment', rest] : []), ...sessionArgs()])
+      // The CLI names shell commands and flags. Here the user is in a conversation: Claude can open the notebook, and
+      // only Claude can replace a recipe they edited, since this command takes no flag.
+      const said = cliText(verb, run)
+      if (run.exitCode === 0) {
+        return { text: `${said}\n\nHere: say "open the notebook", and Claude opens it in your browser.` }
+      }
+      // A recipe they edited: the CLI's own advice is a flag, which this command does not take.
+      const kept = /^(.*is there with other content[^:]*): pass --force/s.exec(said)
+      return { text: kept ? `${kept[1]}.\n\nHere: say "replace it", and Claude exports it again over that file.` : said }
     }
     if (READ_VERBS.has(verb)) {
       const run = await host.autofit([verb, ...(rest ? [rest] : []), ...sessionArgs()])
@@ -2819,6 +2834,8 @@ function argumentProblem(takes: Takes, rest: string): string | null {
       return !words.length || (words.length === 1 && isCount(words[0])) ? null : 'takes one positive whole number or nothing'
     case 'experiment':
       return words.length === 1 ? null : 'needs one experiment, by its number or name'
+    case 'maybe experiment':
+      return words.length <= 1 ? null : 'takes one experiment, by its number or name, or nothing'
     case 'experiments':
       return words.length ? null : 'needs an experiment, by its number or name'
     case 'on|off':

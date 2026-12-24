@@ -65,6 +65,12 @@ def test__mcp_server__start_steer_wait_results(tmp_path: Path) -> None:
             assert started["live"] in started["text"]
             finished = await call("wait_for_session", session_id=sid, timeout_s=300)
             results = await call("session_results", session_id=sid)
+            recipe = await call(
+                "export_recipe", session_id=sid, output_dir=str(tmp_path)
+            )
+            again = await client.call_tool(
+                "export_recipe", {"session_id": sid, "output_dir": str(tmp_path / "x")}
+            )
             listed = await call("list_sessions")
             stop = await client.call_tool("stop_session", {"session_id": sid})
             full = await call("session_status", session_id=sid, all_experiments=True)
@@ -87,11 +93,11 @@ def test__mcp_server__start_steer_wait_results(tmp_path: Path) -> None:
             results,
             listed,
             stop,
-            (full, diff, recap, ruled, decided, exported),
+            (full, diff, recap, ruled, decided, exported, recipe, again),
         )
 
     tools, started, finished, results, listed, stop, more = asyncio.run(run())
-    full, diff, recap, ruled, decided, exported = more
+    full, diff, recap, ruled, decided, exported, recipe, again = more
 
     assert {"start_session", "steer_session", "session_results"} <= tools
     assert {"experiment_diff", "session_recap"} <= tools
@@ -112,6 +118,12 @@ def test__mcp_server__start_steer_wait_results(tmp_path: Path) -> None:
     assert results["model_path"] and results["report"]
     assert [s["session_id"] for s in listed["sessions"]] == [started["session_id"]]
     assert stop.is_error and "not fitting" in stop.content[0].text
+    # The recipe, named by the tool, with commands that work from any folder.
+    written = tmp_path.resolve() / f"af_recipe_{started['session_id']}_001.py"
+    assert recipe["recipe"] == str(written) and written.is_file()
+    assert recipe["open"] == f"uvx marimo edit --sandbox {written}"
+    assert recipe["command"].startswith(f"uv run {written} --train {csv.resolve()} ")
+    assert again.is_error and "absolute path of a folder" in again.content[0].text
     # The feedback zip, under the (fake) home, for the session named.
     assert exported["session_id"] == started["session_id"]
     assert Path(exported["path"]).is_file()
@@ -308,6 +320,37 @@ def test__predict_and_score__experiments__passed_on(
     mcp_server.score_session("abc123", "/data/test.csv", experiments=["7", "9"])
 
     assert seen["experiment"] == "7" and seen["experiments"] == ["7", "9"]
+
+
+def test__export_recipe__experiment_and_folder__passed_on_for_full_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        control, "export", lambda *a, **kw: seen.update(kw, ref=a) or {}
+    )
+
+    mcp_server.export_recipe("abc123", str(tmp_path), experiment="7")
+
+    assert seen["ref"] == ("abc123",)
+    assert (seen["experiment"], seen["output"]) == ("7", tmp_path)
+    assert (seen["force"], seen["absolute"]) == (False, True)
+
+
+@pytest.mark.parametrize("output_dir", ["", "recipes", "/no/such/folder/recipe.py"])
+def test__export_recipe__not_the_absolute_path_of_a_folder__refused(
+    monkeypatch: pytest.MonkeyPatch, output_dir: str
+) -> None:
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from autofit.session import control
+
+    monkeypatch.setattr(control, "export", lambda *a, **kw: pytest.fail("exported"))
+
+    with pytest.raises(ToolError, match="absolute path of a folder"):
+        mcp_server.export_recipe("abc123", output_dir)
 
 
 @pytest.mark.parametrize(("threshold", "background"), [(1, True), (10**9, False)])

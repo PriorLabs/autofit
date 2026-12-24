@@ -1054,7 +1054,8 @@ the user before you change it.
 When you name a typed command, use one of these, never a guess: `/af` opens the
 sidebar (without one, it prints the session); `/af p` pauses or resumes; `/af a` turns approval on or off; `/af 1`
 approves and `/af 2` skips the waiting experiment; `/af stop`, `/af budget <n>`,
-`/af steer <text>`, `/af continue [n]`; `/af doctor` checks the setup and the
+`/af steer <text>`, `/af continue [n]`; `/af export [experiment]` writes the
+model as a notebook that runs outside Autofit; `/af doctor` checks the setup and the
 layout; `/af login` signs in to TabPFN; `/af configure` says which TabPFN is in
 use, and `/af configure key [azure|container] [url]` takes an endpoint's key in
 a field of its own (for a new endpoint, the `key_command` `configure_tabpfn`
@@ -1287,7 +1288,9 @@ model's predictions. Offer to open it
 from the session's numbers and checked against them; it says so on the page.
 For a minute or two after the fit ends the page shows template text while that
 summary is written; it updates in place. Say
-that you can predict new rows (CLI `autofit predict`) and run another round.
+that you can predict new rows (CLI `autofit predict`), run another round, and
+export the model as a notebook that runs outside Autofit (CLI `autofit export`;
+not for a session the export refuses, see section 7).
 Never name the MCP tools (`continue_session`, `score_session`) to the user.
 
 Every number on the page is in `report_facts.json` (`facts` in
@@ -1323,6 +1326,54 @@ numbers from it as they are.
   pass `tables` (CLI: `--table`): newer versions of every one of them, by the
   same names (orders placed since). Ask the user which they want when the new
   rows have keys the fit's tables may not cover.
+- To use the model outside Autofit (another machine, a scheduled job, their own
+  code): `export_recipe`. It writes one marimo notebook with the experiments'
+  feature code, their weights and the code that fits and predicts; it is a
+  script too. Ask which model they want: the final model (the default), or one
+  experiment by number or name, such as the best single one. Give their folder
+  as `output_dir`; the tool names the file, so each model of a session gets a
+  file of its own. It keeps a file that is there with other content: tell the
+  user, and pass `replace` only when they say to replace it, since they may
+  have edited it. `/af export` keeps such a file too, and tells the user to say
+  "replace it": export that model again with `replace` then. Then say where the
+  file is, and that the agent wrote the
+  feature code in it, so they should read it before they run it elsewhere.
+  Offer both to open it as a notebook and to run it on a file of new rows. Do
+  not make them copy a command when you can run it:
+  - To open it (also when they say "open the notebook" after `/af export`), run
+    `open` from the result in the background: it starts marimo and opens the
+    notebook in their browser. Say that the first start takes about half a
+    minute, while its packages install. Where no browser opens (over SSH, for
+    example), give them the address marimo prints.
+  - To run it, here or elsewhere, use `command` from the result. It needs the
+    training CSV, the new rows and a TabPFN key: `TABPFN_TOKEN`, or the
+    `autofit login` sign-in on that machine. It fits through the TabPFN API on
+    every run, which takes time; the fit takes no TabPFN tokens, its
+    predictions do. It prints the file it wrote, which is named after the
+    session and the model, not after the recipe's file: for
+    `af_recipe_2d07af_005.py` and `new.csv`, `new.2d07af_005.predictions.csv`.
+    It is never the file `predict` writes. Read the name from the recipe's
+    output; do not build it yourself.
+  - Outside that offer, "predict" stays the session's own model: for new rows
+    in this conversation use `predict`, which needs no new fit.
+
+  The export is refused for a session with lookup tables, a fixed test set or
+  a post-processing step, and for one on their own TabPFN endpoint, since a
+  recipe fits through the TabPFN API. Do not offer it for such a session; when
+  they ask, say so and point to `predict`. A session scored on a `fold` column
+  exports: the recipe leaves that column out, as the model does.
+- When they ask how to predict by themselves, answer by place, in a few lines,
+  and do not call one way the recommended one:
+  - On this machine: `autofit predict -s ID new.csv`. It uses the fitted model,
+    so it needs no new fit, and writes `new.predictions.csv`. On the TabPFN
+    API it still needs their sign-in or `TABPFN_TOKEN`.
+  - Anywhere else: the recipe's `command`, as above.
+
+  A recipe of the final model predicts what `autofit predict -s ID new.csv`
+  does; a recipe of one experiment predicts what that command does with
+  `--experiment N`. Do not say that the recipe needs no Autofit: `uv` installs
+  the `autofit` package for it; it needs no session and no plugin. When they
+  hand you a file to predict, predict it and explain neither way.
 
 ## Command line
 
@@ -1345,6 +1396,7 @@ numbers from it as they are.
 | `continue_session` | `autofit continue -s ID -n 5 --note "..."` |
 | `session_results` | `autofit results -s ID` |
 | `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
+| `export_recipe` | `autofit export -s ID [--experiment 7] [-o folder] [--force]` |
 | `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
 | `configure_tabpfn` | `autofit configure [--show \| --tabpfn-api \| --tabpfn-url URL [--platform azure] [--tabpfn-key-stdin] [--aws-profile NAME] [--sagemaker-s3 S3_URI] [--check-only]]` |
