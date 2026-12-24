@@ -91,7 +91,7 @@ SECTIONS = (
     ),
     ("Review each experiment", ("approval", "approve", "edit", "skip", "diff")),
     ("The final model", ("pin", "exclude", "unpin", "single", "continue")),
-    ("Use the model", ("predict", "score", "export")),
+    ("Use the model", ("predict", "score", "export", "check")),
     ("Sessions", ("sessions", "name", "archive")),
     ("Report a problem", ("feedback",)),
 )
@@ -303,6 +303,8 @@ def _run(args: argparse.Namespace) -> dict | list:
             check=args.check,
             session_root=root,
         )
+    if args.command == "check":
+        return control.check(args.recipe, session_root=root)
     if args.command == "score":
         return control.score(
             args.session,
@@ -801,7 +803,16 @@ def _parser() -> argparse.ArgumentParser:
             help="where sessions live "
             "(default: $AUTOFIT_SESSION_ROOT, else ~/.autofit/sessions)",
         )
-        if name not in ("login", "configure", "start", "sessions", "doctor", "quote"):
+        # `check` reads the session from the recipe it is given.
+        if name not in (
+            "login",
+            "configure",
+            "start",
+            "sessions",
+            "doctor",
+            "quote",
+            "check",
+        ):
             p.add_argument(
                 "-s",
                 "--session",
@@ -1205,6 +1216,12 @@ def _parser() -> argparse.ArgumentParser:
         help="then run the recipe once and compare its predictions with the "
         "session's model's on training rows; this fits through the TabPFN API",
     )
+    checked = add(
+        "check",
+        "run a recipe and compare its predictions with the model it was exported "
+        "from, on training rows; this fits through the TabPFN API",
+    )
+    checked.add_argument("recipe", help="a recipe that `autofit export` wrote")
     based = add("base", "build the next experiments on this one")
     based.add_argument("experiment", help="its number or name (one that ran)")
     review = add("approval", "review each experiment before it runs, or not")

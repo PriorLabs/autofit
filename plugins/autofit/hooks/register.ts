@@ -2545,7 +2545,9 @@ export function register(on: On, _options: PluginOptions = {}) {
       // only Claude can replace a recipe they edited, since this command takes no flag.
       const said = cliText(verb, run)
       if (run.exitCode === 0) {
-        return { text: `${said}\n\nHere: say "open the notebook", and Claude opens it in your browser.` }
+        return {
+          text: `${said}\n\nHere: say "open the notebook", and Claude opens it in your browser, or "check it", and Claude compares its predictions with the model it was exported from.`,
+        }
       }
       // A recipe they edited: the CLI's own advice is a flag, which this command does not take.
       const kept = /^(.*is there with other content[^:]*): pass --force/s.exec(said)

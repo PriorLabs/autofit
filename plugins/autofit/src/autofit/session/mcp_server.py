@@ -791,6 +791,29 @@ def export_recipe(
 
 
 @_tool
+def check_recipe(
+    recipe_path: Annotated[
+        str,
+        Field(description="Absolute path of a recipe that `export_recipe` wrote."),
+    ],
+) -> dict:
+    """Run a recipe and compare its predictions with its session's model's.
+
+    The recipe fits on the session's training CSV and predicts its first 200
+    rows, as its own command does; the model it was exported from predicts the
+    same rows. It takes a few minutes: the recipe's packages install, and it fits
+    through the TabPFN API. The recipe names its session and model itself, so an
+    edited recipe is checked too.
+
+    The result's `text` says that they agree. A recipe that predicts otherwise is
+    an error that names the largest difference: tell the user not to use it.
+    """
+    if not Path(recipe_path).is_absolute():
+        raise ValueError(f"recipe_path must be an absolute path, not {recipe_path!r}")
+    return control.check(recipe_path, session_root=_root)
+
+
+@_tool
 def score_session(
     session_id: Session,
     test_path: Annotated[

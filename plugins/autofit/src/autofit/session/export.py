@@ -206,24 +206,42 @@ def export_recipe(
     }
 
 
-def check_recipe(
-    session_dir: str | Path, recipe: str | Path, experiment: str | None = None
-) -> dict:
+def recipe_model(recipe: str | Path) -> tuple[str, str]:
+    """The session a recipe was exported from, and its model.
+
+    The model is an experiment's number, or `blend`. A recipe keeps both in its
+    `RECIPE` line, also after the file is renamed or edited.
+
+    Raises ValueError for a file without that line.
+    """
+    # The model has no underscore in it; a session's id may.
+    named = re.search(r"^ +RECIPE = '(.+)_([^_']+)'$", Path(recipe).read_text(), re.M)
+    if named is None:
+        raise ValueError(f"{recipe} is not a recipe that `autofit export` wrote")
+    return named[1], named[2]
+
+
+def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     """Run a recipe and compare its predictions with the session's model's.
 
     The recipe runs as its command does (`uv run`), fits on the session's
-    training CSV and predicts that file's first rows. The session's model, or
-    `experiment`'s, predicts the same rows. This calls the TabPFN API: a fit for
-    each of the recipe's experiments, and one for an experiment outside the
-    final model.
+    training CSV and predicts that file's first rows. The model the recipe was
+    exported from (`recipe_model`) predicts the same rows: the session's final
+    model, or one experiment. This calls the TabPFN API: a fit for each of the
+    recipe's experiments, and one for an experiment outside the final model.
 
     Returns the number of rows and the largest difference between two
     predictions (probabilities for classification).
 
-    Raises ValueError when the recipe does not run, or a prediction differs.
+    Raises ValueError when the recipe is of another session, does not run, or a
+    prediction differs.
     """
     session_dir, recipe = Path(session_dir), Path(recipe).resolve()
-    data = sessions.read_meta_strict(session_dir)["data"]
+    meta = sessions.read_meta_strict(session_dir)
+    session, number = recipe_model(recipe)
+    if session != meta["session_id"]:
+        raise ValueError(f"{recipe} is a recipe of session {session}")
+    data = meta["data"]
     csv = Path(data["csv"])
     if not csv.is_file():
         raise ValueError(
@@ -260,9 +278,13 @@ def check_recipe(
     model = scoring.load_model(session_dir)
     training = scoring._training(session_dir)
     X, _ = scoring._features(session_dir, new, training[0])
-    if experiment is not None:
-        key = experiment_dir_name(model.session_dir_, experiment, succeeded=True)
-        model, _ = scoring.experiment_model(model, key, training)
+    if number != "blend":
+        exp = find_session_dir(session_dir / "work")
+        key = experiment_dir_name(exp, number, succeeded=True)
+        final = json.loads((exp / FINAL_MODEL_FILE).read_text())
+        # A final model of that one experiment is fitted already.
+        if (final["weights"] or {final["best"]: 1.0}).keys() != {key}:
+            model, _ = scoring.experiment_model(model, key, training)
     labels, proba = model._outputs(X)
     if proba is None:
         ours, theirs = predicted[["prediction"]].to_numpy(float), labels.reshape(-1, 1)

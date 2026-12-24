@@ -776,3 +776,28 @@ def test__export__check__recipe_that_predicts_otherwise__an_error_that_names_it(
         ValueError, match="does not predict as the session's model does"
     ):
         recipes.check_recipe(session, recipe)
+
+
+def test__check__recipe_edited_and_renamed__checked_against_its_own_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    _add_scripted_experiment(session, monkeypatch)
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+    exported = Path(export_recipe(session, SCRIPTED, tmp_path / "recipe.py")["recipe"])
+    mine = tmp_path / "mine.py"
+    mine.write_text(exported.read_text() + "# my note\n")
+
+    out = control.check(mine, session_root=session.parent)
+
+    assert out["session_id"] == session.name and out["rows"] == 200
+    assert out["largest_difference"] < 1e-12
+    assert out["text"].startswith("Checked: on 200 training rows the recipe predicts")
+
+
+def test__check__file_that_is_no_recipe__an_error_that_says_so(tmp_path: Path) -> None:
+    script = tmp_path / "script.py"
+    script.write_text("print('hello')\n")
+
+    with pytest.raises(ValueError, match="is not a recipe that `autofit export` wrote"):
+        control.check(script)

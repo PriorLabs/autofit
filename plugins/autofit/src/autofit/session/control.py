@@ -1738,13 +1738,38 @@ def export(
     if "warning" in out:
         text += f"\n\n{out['warning']}"
     if check:
-        out["check"] = recipes.check_recipe(info.session_dir, out["recipe"], experiment)
-        text += (
-            f"\n\nChecked: on {out['check']['rows']} training rows the recipe "
-            "predicts as the session's model does (largest difference "
-            f"{out['check']['largest_difference']:.1e})."
-        )
+        out["check"] = recipes.check_recipe(info.session_dir, out["recipe"])
+        text += f"\n\n{_checked(out['check'])}"
     return {"session_id": info.session_id, **out, "text": text}
+
+
+def _checked(result: dict) -> str:
+    """What a passed check of a recipe says (`export.check_recipe`)."""
+    return (
+        f"Checked: on {result['rows']} training rows the recipe predicts as the "
+        "session's model does (largest difference "
+        f"{result['largest_difference']:.1e})."
+    )
+
+
+def check(recipe: str | Path, *, session_root: str | Path | None = None) -> dict:
+    """Run a recipe and compare its predictions with its session's model's.
+
+    The recipe names its session and model itself, so an edited or renamed
+    recipe is checked against the model it was exported from
+    (`export.check_recipe`, which calls the TabPFN API and takes minutes).
+    """
+    from autofit.session import export as recipes
+
+    session, _ = recipes.recipe_model(recipe)
+    info = sessions.find_session(session, session_root)
+    result = recipes.check_recipe(info.session_dir, recipe)
+    return {
+        "session_id": info.session_id,
+        "recipe": str(Path(recipe).resolve()),
+        **result,
+        "text": _checked(result),
+    }
 
 
 def predict(

@@ -439,6 +439,7 @@ autofit start churn.csv --target churn
 autofit status
 autofit predict new.csv
 autofit export                      # the model as one notebook that fits and predicts
+autofit check af_recipe_….py        # that notebook's predictions against the session's model
 ```
 
 `autofit export` writes the final model, or one experiment with `--experiment`, as a
@@ -449,7 +450,8 @@ key in `TABPFN_TOKEN` or your `autofit login` sign-in, and needs nothing from th
 It is not written for a session with lookup tables, a fixed test set or a post-processing
 step, or one on your own TabPFN endpoint; `autofit predict` covers those.
 With `--check`, the export then runs the recipe once and compares its predictions with the
-session's model's on 200 training rows.
+session's model's on 200 training rows. `autofit check` does the same for a recipe that is
+already there, also one you edited.
 
 ```python
 from autofit.core import Autofit

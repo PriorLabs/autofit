@@ -339,6 +339,25 @@ def test__export_recipe__experiment_and_folder__passed_on_for_full_paths(
     assert (seen["force"], seen["absolute"]) == (False, True)
 
 
+def test__check_recipe__path__passed_on_when_absolute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from autofit.session import control
+
+    seen: list = []
+    monkeypatch.setattr(
+        control, "check", lambda recipe, **kw: seen.append(recipe) or {}
+    )
+
+    mcp_server.check_recipe("/work/af_recipe_abc123_001.py")
+    with pytest.raises(ToolError, match="must be an absolute path"):
+        mcp_server.check_recipe("af_recipe_abc123_001.py")
+
+    assert seen == ["/work/af_recipe_abc123_001.py"]
+
+
 @pytest.mark.parametrize("output_dir", ["", "recipes", "/no/such/folder/recipe.py"])
 def test__export_recipe__not_the_absolute_path_of_a_folder__refused(
     monkeypatch: pytest.MonkeyPatch, output_dir: str
