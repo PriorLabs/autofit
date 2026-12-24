@@ -1707,19 +1707,24 @@ def export(
     experiment: str | None = None,
     output: str | Path | None = None,
     force: bool = False,
+    absolute: bool = False,
     session_root: str | Path | None = None,
 ) -> dict:
     """Write the session's model as a recipe: one notebook that fits and predicts.
 
     The final model, or with `experiment` (a number, name or folder) that
-    experiment alone. `output` is the file to write; without it, a file named for
-    the session in the current folder (`export.export_recipe`). A file that is
-    there with other content is replaced only with `force`.
+    experiment alone. `output` is the file to write, or the folder for a file
+    named after the recipe; without it, the current folder
+    (`export.export_recipe`). A file that is there with other content is replaced
+    only with `force`. With `absolute`, the commands in the answer name their
+    files by full paths.
     """
     from autofit.session import export as recipes
 
     info = sessions.find_session(ref, session_root)
-    out = recipes.export_recipe(info.session_dir, experiment, output, force=force)
+    out = recipes.export_recipe(
+        info.session_dir, experiment, output, force=force, absolute=absolute
+    )
     text = (
         f"Wrote {out['recipe']}\n{out['exported']}\n\n"
         "Next:\n"

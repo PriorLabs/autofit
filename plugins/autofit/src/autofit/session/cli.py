@@ -1189,7 +1189,8 @@ def _parser() -> argparse.ArgumentParser:
     exported.add_argument(
         "-o",
         "--output",
-        help="the file to write (default: af_recipe_<session>_<experiment>.py, here)",
+        help="the file to write, or a folder (default: here, as "
+        "af_recipe_<session>_<experiment>.py)",
     )
     exported.add_argument(
         "--force",

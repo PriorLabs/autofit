@@ -408,6 +408,23 @@ def test__export__command__paths_that_work_from_the_current_folder(
     assert beside_the_data["open"] == f"uvx marimo edit --sandbox '{recipe}'"
 
 
+def test__export__folder_and_absolute__named_by_the_exporter_with_full_paths(
+    churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    sid = json.loads((churn / "session.json").read_text())["session_id"]
+    (tmp_path / "out").mkdir()
+
+    out = export_recipe(churn, output=tmp_path / "out", absolute=True)
+
+    recipe = (tmp_path / "out" / f"af_recipe_{sid}_001.py").resolve()
+    assert out["recipe"] == str(recipe) and recipe.is_file()
+    assert out["open"] == f"uvx marimo edit --sandbox {recipe}"
+    assert out["command"] == (
+        f"uv run {recipe} --train {_train_csv(churn).resolve()} new_rows.csv"
+    )
+
+
 def test__export__default_name_and_summary__say_what_the_recipe_holds(
     churn: Path, blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

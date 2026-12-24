@@ -684,12 +684,15 @@ def test__export__experiment_and_output__to_control(
 
     monkeypatch.setattr(control, "export", export)
 
-    code = main(["export", "-s", "abc123", "--experiment", "6", "-o", "recipe.py"])
+    code = main(
+        ["export", "-s", "abc123", "--experiment", "6", "-o", "recipe.py", "--force"]
+    )
 
     assert code == 0
-    assert (seen["ref"], seen["experiment"], seen["output"]) == (
+    assert (seen["ref"], seen["experiment"], seen["output"], seen["force"]) == (
         "abc123",
         "6",
         "recipe.py",
+        True,
     )
     assert "Wrote recipe.py" in capsys.readouterr().out

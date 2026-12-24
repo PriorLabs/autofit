@@ -63,13 +63,17 @@ def export_recipe(
     output: str | Path | None = None,
     *,
     force: bool = False,
+    absolute: bool = False,
 ) -> dict:
     """Write the recipe of the session's final model, or of one `experiment`.
 
-    Without `output`, into the current folder. Returns the recipe's path, its
+    `output` is the file to write, or a folder for a file named after the
+    recipe; without it, the current folder. Returns the recipe's path, its
     experiments, the commands that open it as a notebook (`open`) and that
     predict with it (`command`), and a `warning` when the recipe may install
-    another Autofit than this one.
+    another Autofit than this one. The commands name their files from the
+    current folder, or with `absolute` by their full paths, for a caller whose
+    shell is elsewhere.
 
     Raises ValueError for a session a recipe cannot reproduce, for one saved
     with other versions than the ones here, for an experiment whose script no
@@ -141,7 +145,9 @@ def export_recipe(
     task = meta["config"]["task"]
     # A final model of one experiment has no blend score.
     score = final["score"] if len(members) > 1 else members[0]["score"]
-    path = Path(output) if output else Path.cwd() / f"af_recipe_{slug}.py"
+    path = Path(output) if output else Path.cwd()
+    if path.is_dir():
+        path = path / f"af_recipe_{slug}.py"
     train_file = Path(data["csv"]).name
     requirement, warning = _autofit_requirement()
     text = _notebook(
@@ -177,9 +183,10 @@ def export_recipe(
         "experiments": [m["key"] for m in members],
         "exported": exported,
         **({"warning": warning} if warning else {}),
-        "open": f"uvx marimo edit --sandbox {_from_here(path)}",
+        "open": f"uvx marimo edit --sandbox {_shell_path(path, absolute)}",
         "command": (
-            f"uv run {_from_here(path)} --train {_from_here(data['csv'])} new_rows.csv"
+            f"uv run {_shell_path(path, absolute)} "
+            f"--train {_shell_path(data['csv'], absolute)} new_rows.csv"
         ),
     }
 
@@ -283,12 +290,14 @@ def _chart(exp: Path, task: str, members: list[dict], blend_score: float | None)
     return svg.replace(">", ">" + _HOVER, 1).replace("><", ">\n<")
 
 
-def _from_here(path: str | Path) -> str:
-    """A path as a shell word: relative to the current folder when it is inside it."""
+def _shell_path(path: str | Path, absolute: bool) -> str:
+    """A path as a shell word: from the current folder when it is inside it.
+
+    With `absolute`, always the full path.
+    """
     path, here = Path(path).resolve(), Path.cwd().resolve()
-    return shlex.quote(
-        str(path.relative_to(here) if path.is_relative_to(here) else path)
-    )
+    inside = not absolute and path.is_relative_to(here)
+    return shlex.quote(str(path.relative_to(here) if inside else path))
 
 
 def _member(directory: Path, weight: float, X: pd.DataFrame, y: pd.Series) -> dict:
