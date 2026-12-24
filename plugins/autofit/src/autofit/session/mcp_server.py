@@ -801,11 +801,13 @@ def check_recipe(
 
     The recipe fits on the session's training CSV and predicts its first 200
     rows, as its own command does; the model it was exported from predicts the
-    same rows. It takes a few minutes: the recipe's packages install, and it fits
+    same rows. It usually takes under a minute. It takes longer the first time,
+    while the recipe's packages install, and on a large table, since it fits
     through the TabPFN API. The recipe names its session and model itself, so an
     edited recipe is checked too.
 
-    The result's `text` says that they agree. A recipe that predicts otherwise is
+    The result's `text` says that they agree, and with which model it compared:
+    the final model, or one experiment. A recipe that predicts otherwise is
     an error that names the largest difference: tell the user not to use it.
     """
     if not Path(recipe_path).is_absolute():

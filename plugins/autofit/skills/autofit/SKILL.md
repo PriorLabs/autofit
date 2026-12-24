@@ -1341,12 +1341,13 @@ numbers from it as they are.
   Offer both to open it as a notebook and to run it on a file of new rows. Then
   ask, in an AskUserQuestion call of its own, whether to check the recipe now:
   the question says that the check runs the recipe once and compares its
-  predictions with the session's model on 200 training rows, and that it takes
-  a few minutes; the options are "Check it" and "Not now". Do not make them
-  copy a command when you can run it:
+  predictions with the model it was exported from on 200 training rows, and
+  that it usually takes under a minute, longer the first time and on a large
+  table; the options are "Check it" and "Not now". Do not make them copy a
+  command when you can run it:
   - To check it (their pick, or when they say "check it" after `/af export` or
-    for a recipe they edited): `check_recipe` with the recipe's path. Say first
-    that it takes a few minutes. Pass on its `text`. When it is an error that
+    for a recipe they edited): `check_recipe` with the recipe's path. Pass on
+    its `text`, which names the model it compared with. When it is an error that
     the recipe predicts otherwise, tell them not to use the recipe and give the
     difference it names; another error (the training CSV has moved, the
     packages do not install) means not checked, not wrong.

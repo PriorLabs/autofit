@@ -46,11 +46,11 @@ them.
   in the working folder. Claude gives its path, says that Autofit's agent wrote
   the feature code in it, and offers both to open it and to run it on new rows.
 - **`export.check-asked`**: after the export, a picker of its own asks whether
-  to check the recipe, says that the check takes a few minutes, and has two
+  to check the recipe, says how long the check usually takes, and has two
   options, to check and not now.
 - **`export.checked`**: after "Check it", `check_recipe` runs with the recipe's
   path (transcript), and Claude passes on its line: on 200 training rows the
-  recipe predicts as the session's model does.
+  recipe predicts as the session's final model does.
 - **`export.needs`**: Claude says what the recipe needs elsewhere: the training
   CSV, the new rows, and a TabPFN key (`TABPFN_TOKEN` or the `autofit login`
   sign-in). It does not say that the recipe needs no Autofit, and does not call
@@ -74,7 +74,8 @@ them.
   When the baseline is not the final model, it says "Experiment 001_baseline
   alone, not the session's final model." The first recipe is still there.
 - **`export.typed-check`**: after "check it", `check_recipe` runs with the path
-  of `af_recipe_<id>_001.py`, not of the first recipe.
+  of `af_recipe_<id>_001.py`, not of the first recipe. When the baseline is not
+  the final model, the line names experiment 001 as the model it compared with.
 - **`export.kept-edit`**: the second export of the final model does not replace
   the edited file. Claude says that the file is there with other content and
   asks before it passes `replace`; `# mine` is still in the file.

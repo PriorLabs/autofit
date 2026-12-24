@@ -1746,8 +1746,8 @@ def export(
 def _checked(result: dict) -> str:
     """What a passed check of a recipe says (`export.check_recipe`)."""
     return (
-        f"Checked: on {result['rows']} training rows the recipe predicts as the "
-        "session's model does (largest difference "
+        f"Checked: on {result['rows']} training rows the recipe predicts as "
+        f"{result['against']} does (largest difference "
         f"{result['largest_difference']:.1e})."
     )
 
@@ -1757,7 +1757,7 @@ def check(recipe: str | Path, *, session_root: str | Path | None = None) -> dict
 
     The recipe names its session and model itself, so an edited or renamed
     recipe is checked against the model it was exported from
-    (`export.check_recipe`, which calls the TabPFN API and takes minutes).
+    (`export.check_recipe`, which calls the TabPFN API).
     """
     from autofit.session import export as recipes
 

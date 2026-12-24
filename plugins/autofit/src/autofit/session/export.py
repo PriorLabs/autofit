@@ -230,8 +230,9 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     model, or one experiment. This calls the TabPFN API: a fit for each of the
     recipe's experiments, and one for an experiment outside the final model.
 
-    Returns the number of rows and the largest difference between two
-    predictions (probabilities for classification).
+    Returns the number of rows, the largest difference between two predictions
+    (probabilities for classification), and which model it compared with
+    (`against`).
 
     Raises ValueError when the recipe is of another session, does not run, or a
     prediction differs.
@@ -278,6 +279,7 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     model = scoring.load_model(session_dir)
     training = scoring._training(session_dir)
     X, _ = scoring._features(session_dir, new, training[0])
+    against = "the session's final model"
     if number != "blend":
         exp = find_session_dir(session_dir / "work")
         key = experiment_dir_name(exp, number, succeeded=True)
@@ -285,6 +287,7 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
         # A final model of that one experiment is fitted already.
         if (final["weights"] or {final["best"]: 1.0}).keys() != {key}:
             model, _ = scoring.experiment_model(model, key, training)
+            against = f"the session's experiment {key}"
     labels, proba = model._outputs(X)
     if proba is None:
         ours, theirs = predicted[["prediction"]].to_numpy(float), labels.reshape(-1, 1)
@@ -294,11 +297,11 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     largest = float(np.abs(ours - theirs).max())
     if largest > _CHECK_TOLERANCE:
         raise ValueError(
-            f"{recipe} does not predict as the session's model does: on {len(new)} "
+            f"{recipe} does not predict as {against} does: on {len(new)} "
             f"training rows the largest difference is {largest:.2e}. Do not use it; "
             "`autofit feedback` reports this to the Autofit team"
         )
-    return {"rows": len(new), "largest_difference": largest}
+    return {"rows": len(new), "largest_difference": largest, "against": against}
 
 
 def _autofit_requirement() -> tuple[str, str | None]:

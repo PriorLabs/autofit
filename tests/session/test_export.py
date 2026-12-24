@@ -754,9 +754,10 @@ def test__export__check__recipe_run_and_compared_with_the_sessions_model(
     assert out["check"]["rows"] == 200
     # A prediction written to a CSV and read back can differ in its last digit.
     assert out["check"]["largest_difference"] < 1e-12
+    against = f"experiment {SCRIPTED}" if experiment else "final model"
     assert (
-        "\n\nChecked: on 200 training rows the recipe predicts as the session's "
-        "model does (largest difference "
+        f"\n\nChecked: on 200 training rows the recipe predicts as the session's "
+        f"{against} does (largest difference "
     ) in out["text"]
 
 
@@ -773,7 +774,7 @@ def test__export__check__recipe_that_predicts_otherwise__an_error_that_names_it(
     recipe.write_text(wrong)
 
     with pytest.raises(
-        ValueError, match="does not predict as the session's model does"
+        ValueError, match="does not predict as the session's final model does"
     ):
         recipes.check_recipe(session, recipe)
 
