@@ -1352,10 +1352,11 @@ numbers from it as they are.
   - Outside that offer, "predict" stays the session's own model: for new rows
     in this conversation use `predict`, which needs no new fit.
 
-  The export is refused for a session with lookup tables, a fixed test set, a
-  fold column or a post-processing step, and for one on their own TabPFN
-  endpoint, since a recipe fits through the TabPFN API. Do not offer it for
-  such a session; when they ask, say so and point to `predict`.
+  The export is refused for a session with lookup tables, a fixed test set or
+  a post-processing step, and for one on their own TabPFN endpoint, since a
+  recipe fits through the TabPFN API. Do not offer it for such a session; when
+  they ask, say so and point to `predict`. A session scored on a `fold` column
+  exports: the recipe leaves that column out, as the model does.
 - When they ask how to predict by themselves, answer by place, in a few lines,
   and do not call one way the recommended one:
   - On this machine: `autofit predict -s ID new.csv`. It uses the fitted model,

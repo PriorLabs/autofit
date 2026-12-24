@@ -771,8 +771,8 @@ def export_recipe(
     `experiment` it is the final model; with it, that experiment alone. `recipe`,
     `open` and `command` in the result name their files by full paths.
 
-    Refused for a session with lookup tables, a fixed test set, a fold column or
-    a post-processing step, and for one on the user's own TabPFN endpoint:
+    Refused for a session with lookup tables, a fixed test set or a
+    post-processing step, and for one on the user's own TabPFN endpoint:
     `predict` covers those.
     """
     folder = Path(output_dir)
