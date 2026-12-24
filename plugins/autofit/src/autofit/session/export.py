@@ -28,7 +28,11 @@ from sklearn.pipeline import Pipeline
 from autofit import settings
 from autofit.core import get_model
 from autofit.core.data import load_data
-from autofit.core.evaluate import _ROWWISE_CHECK_ROWS, transform_steps
+from autofit.core.evaluate import (
+    _ROWWISE_CHECK_ROWS,
+    _extract_fold_column,
+    transform_steps,
+)
 from autofit.core.metrics import display_name
 from autofit.core.report_facts import build_facts
 from autofit.core.report_html import scores_chart
@@ -93,7 +97,6 @@ def export_recipe(
     for what, has in (
         ("with lookup tables", data.get("tables")),
         ("with a fixed test set", data.get("test_set")),
-        ("with a fold column", meta["profile"].get("fold_column")),
         ("with a post-processing step", final["postprocess"]),
         ("on your own TabPFN endpoint", settings.session_endpoint(meta) is not None),
     ):
@@ -137,6 +140,9 @@ def export_recipe(
         )
     is_final = experiment is None or weights.keys() == final_weights.keys()
     X, y = load_data(str(work / "train.csv"), target="target")
+    # A `fold` column only assigns the rows to validation folds. Autofit fits and
+    # predicts without it, so it is no feature of a recipe either.
+    X, folds = _extract_fold_column(X)
     # On the API's model classes, whatever TabPFN this machine is set to.
     with settings.using(None):
         members = [
@@ -163,6 +169,7 @@ def export_recipe(
         versions=versions,
         requirement=requirement,
         is_final=is_final,
+        own_folds=folds is not None,
         file=path.name,
         slug=slug,
     )
@@ -447,6 +454,7 @@ def _notebook(
     versions: dict,
     requirement: str,
     is_final: bool,
+    own_folds: bool,
     file: str,
     slug: str,
 ) -> str:
@@ -477,6 +485,13 @@ def _notebook(
             f"rows and writes `new_rows.{slug}.predictions.csv`. The API key comes "
             "from the `TABPFN_TOKEN` environment variable, or from your "
             "`autofit login` sign-in on this machine."
+            + (
+                "\n\nThe session scored its experiments on the folds of the `fold` "
+                "column. The model does not read that column: the recipe ignores "
+                "it in the training CSV, and the new rows do not need it."
+                if own_folds
+                else ""
+            )
         ),
         _text(
             "## Where it comes from\n\n"

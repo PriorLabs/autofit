@@ -207,6 +207,31 @@ def test__export__scripted_experiment__recipe_predicts_what_that_experiment_does
     )
 
 
+def test__export__session_scored_on_a_fold_column__recipe_predicts_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = pd.read_csv(churn_csv(tmp_path / "train.csv", n=400))
+    # Four folds, and some rows for training only.
+    rows["fold"] = np.where(rows.index % 10 == 0, -1, rows.index % 4)
+    rows.to_csv(tmp_path / "train.csv", index=False)
+    session = fit_session(tmp_path, monkeypatch, csv=tmp_path / "train.csv")
+    _add_scripted_experiment(session, monkeypatch)
+    new = _messy_rows(tmp_path / "new.csv")
+    want = scoring.predict_csv(session, new, tmp_path / "want.csv", experiment=SCRIPTED)
+
+    out = export_recipe(session, SCRIPTED, tmp_path / "recipe.py")
+    run = _run(out["recipe"], "--train", tmp_path / "train.csv", new)
+
+    assert json.loads((session / "session.json").read_text())["profile"]["fold_column"]
+    assert run.returncode == 0, run.stderr
+    pd.testing.assert_frame_equal(
+        pd.read_csv(_predictions(tmp_path)), pd.read_csv(want["predictions"])
+    )
+    text = Path(out["recipe"]).read_text()
+    assert "FEATURES = ['tenure', 'monthly', 'plan']" in text
+    assert "scored its experiments on the folds of the `fold` column" in text
+
+
 def test__recipe__text_column_with_only_digits_in_the_new_rows__read_as_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -478,11 +503,6 @@ def test__export__script_changed_since_the_run__refused(
             "session.json",
             lambda meta: meta["data"].update(test_set="test.csv"),
             "with a fixed test set",
-        ),
-        (
-            "session.json",
-            lambda meta: meta["profile"].update(fold_column="fold"),
-            "with a fold column",
         ),
         (
             FINAL_MODEL_FILE,
