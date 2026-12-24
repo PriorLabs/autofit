@@ -746,27 +746,47 @@ def predict(
 @_tool
 def export_recipe(
     session_id: Session,
-    output_path: Annotated[
+    output_dir: Annotated[
         str,
         Field(
-            description="Absolute path of the file to write, in the user's folder; "
-            "name it autofit_recipe_<session id>.py."
+            description="Absolute path of the folder to write into, usually the "
+            "user's folder. The tool names the file after the session and the "
+            "model, so each model of a session gets a file of its own."
         ),
     ],
     experiment: Experiment | None = None,
+    replace: Annotated[
+        bool,
+        Field(
+            description="Replace a recipe that is there with other content. Only "
+            "after the user said so: they may have edited the file."
+        ),
+    ] = False,
 ) -> dict:
     """Write a finished session's model as a recipe: one marimo notebook.
 
     The notebook holds the experiments' feature code, their weights and the code
     that fits them on a training CSV and predicts new rows. It runs as a script
     (`command` in the result) and needs nothing from the session. Without
-    `experiment` it is the final model; with it, that experiment alone.
+    `experiment` it is the final model; with it, that experiment alone. `recipe`,
+    `open` and `command` in the result name their files by full paths.
 
-    A session with lookup tables, a fixed test set or a post-processing step is
-    refused.
+    Refused for a session with lookup tables, a fixed test set, a fold column or
+    a post-processing step, and for one on the user's own TabPFN endpoint:
+    `predict` covers those.
     """
+    folder = Path(output_dir)
+    if not (folder.is_absolute() and folder.is_dir()):
+        raise ValueError(
+            f"output_dir must be the absolute path of a folder, not {output_dir!r}"
+        )
     return control.export(
-        session_id, experiment=experiment, output=output_path, session_root=_root
+        session_id,
+        experiment=experiment,
+        output=folder,
+        force=replace,
+        absolute=True,
+        session_root=_root,
     )
 
 
