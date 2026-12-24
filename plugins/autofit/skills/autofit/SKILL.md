@@ -1334,7 +1334,9 @@ numbers from it as they are.
   as `output_dir`; the tool names the file, so each model of a session gets a
   file of its own. It keeps a file that is there with other content: tell the
   user, and pass `replace` only when they say to replace it, since they may
-  have edited it. Then say where the file is, and that the agent wrote the
+  have edited it. `/af export` keeps such a file too, and tells the user to say
+  "replace it": export that model again with `replace` then. Then say where the
+  file is, and that the agent wrote the
   feature code in it, so they should read it before they run it elsewhere.
   Offer both to open it as a notebook and to run it on a file of new rows. Do
   not make them copy a command when you can run it:
@@ -1347,8 +1349,11 @@ numbers from it as they are.
     training CSV, the new rows and a TabPFN key: `TABPFN_TOKEN`, or the
     `autofit login` sign-in on that machine. It fits through the TabPFN API on
     every run, which takes time; the fit takes no TabPFN tokens, its
-    predictions do. It writes `new.<recipe>.predictions.csv`, never the file
-    `predict` writes.
+    predictions do. It prints the file it wrote, which is named after the
+    session and the model, not after the recipe's file: for
+    `af_recipe_2d07af_005.py` and `new.csv`, `new.2d07af_005.predictions.csv`.
+    It is never the file `predict` writes. Read the name from the recipe's
+    output; do not build it yourself.
   - Outside that offer, "predict" stays the session's own model: for new rows
     in this conversation use `predict`, which needs no new fit.
 

@@ -2541,9 +2541,16 @@ export function register(on: On, _options: PluginOptions = {}) {
     if (verb === 'export') {
       // The final model, or the experiment named: the recipe lands in this folder.
       const run = await host.autofit(['export', ...(rest ? ['--experiment', rest] : []), ...sessionArgs()])
-      // The CLI names shell commands. Here the user is in a conversation: Claude can open the notebook for them.
-      const here = run.exitCode === 0 ? '\n\nHere: say "open the notebook", and Claude opens it in your browser.' : ''
-      return { text: cliText(verb, run) + here }
+      // The CLI names shell commands and flags. Here the user is in a conversation: Claude can open the notebook, and
+      // only Claude can replace a recipe they edited, since this command takes no flag.
+      const said = cliText(verb, run)
+      const here =
+        run.exitCode === 0
+          ? 'say "open the notebook", and Claude opens it in your browser.'
+          : said.includes('is there with other content')
+            ? 'say "replace it", and Claude exports it again over that file.'
+            : null
+      return { text: here ? `${said}\n\nHere: ${here}` : said }
     }
     if (READ_VERBS.has(verb)) {
       const run = await host.autofit([verb, ...(rest ? [rest] : []), ...sessionArgs()])
