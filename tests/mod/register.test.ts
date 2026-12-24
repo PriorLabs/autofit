@@ -431,6 +431,9 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
       if (experiment === '99') {
         return { exitCode: 1, stdout: '', stderr: "autofit export: no experiment '99' in this session" }
       }
+      if (experiment === '2') {
+        return { exitCode: 1, stdout: '', stderr: 'autofit export: recipe.py is there with other content (edited, or another model): pass --force to replace it, or -o to write another file' }
+      }
       return { exitCode: 0, stdout: `Wrote recipe.py: ${experiment}\n`, stderr: '' }
     }
     if (verb === 'diff') {
@@ -1375,18 +1378,23 @@ describe('/af', () => {
     expect(one.text).toBe('Wrote recipe.py: 6' + here)
   })
 
-  test('/af export that writes no recipe says why, and offers no notebook', async ($, on) => {
+  test('/af export that writes no recipe says why, offers no notebook, and for an edited recipe says what to say', async ($, on) => {
     const w = world(on, () => FITTING)
 
     await $.session.start(SESSION)
     await w.clock.settle()
     const refused = await $.command.run(typed('export 99'))
     const two = await $.command.run(typed('export 6 7'))
+    const edited = await $.command.run(typed('export 2'))
 
     expect(refused.text).toContain("no experiment '99' in this session")
-    expect(refused.text).not.toContain('open the notebook')
+    expect(refused.text).not.toContain('Here:')
+    expect(edited.text).toEndWith('\n\nHere: say "replace it", and Claude exports it again over that file.')
     expect(two.text).toContain('/af export [experiment number or name]')
-    expect(w.runs.filter((run) => run[1] === 'export')).toEqual([['autofit', 'export', '--experiment', '99', '-s', 'a1b2c3']])
+    expect(w.runs.filter((run) => run[1] === 'export')).toEqual([
+      ['autofit', 'export', '--experiment', '99', '-s', 'a1b2c3'],
+      ['autofit', 'export', '--experiment', '2', '-s', 'a1b2c3'],
+    ])
   })
 
   test('/af export with no session followed exports nothing', async ($, on) => {
