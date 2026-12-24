@@ -116,7 +116,7 @@ The orchestrator shows you these points and asks before each run.
   - Autofit: its own agent, and every experiment calls the TabPFN API on your
     token.
 
-  `smoke` takes about 15 minutes. `full` runs all 12 scenarios in parallel, so
+  `smoke` takes about 15 minutes. `full` runs all 13 scenarios in parallel, so
   the longest one sets the wall time (about 35 minutes, `multitable`).
 
   A Kaggle scenario runs 40 experiments, for about 20 minutes to two hours.

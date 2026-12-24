@@ -427,7 +427,11 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
       return ok(options.list?.() ?? [])
     }
     if (verb === 'export') {
-      return { exitCode: 0, stdout: `Wrote recipe.py: ${argv.includes('--experiment') ? argv[argv.indexOf('--experiment') + 1] : 'final model'}\n`, stderr: '' }
+      const experiment = argv.includes('--experiment') ? argv[argv.indexOf('--experiment') + 1] : 'final model'
+      if (experiment === '99') {
+        return { exitCode: 1, stdout: '', stderr: "autofit export: no experiment '99' in this session" }
+      }
+      return { exitCode: 0, stdout: `Wrote recipe.py: ${experiment}\n`, stderr: '' }
     }
     if (verb === 'diff') {
       const changes = { against: '001_baseline', diff: '@@ -3,1 +3,2 @@\n+    ("ratio", TenureRatio()),\n     ("model", m),', more: false }
@@ -1369,6 +1373,31 @@ describe('/af', () => {
     const here = '\n\nHere: say "open the notebook", and Claude opens it in your browser.'
     expect(final.text).toBe('Wrote recipe.py: final model' + here)
     expect(one.text).toBe('Wrote recipe.py: 6' + here)
+  })
+
+  test('/af export that writes no recipe says why, and offers no notebook', async ($, on) => {
+    const w = world(on, () => FITTING)
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    const refused = await $.command.run(typed('export 99'))
+    const two = await $.command.run(typed('export 6 7'))
+
+    expect(refused.text).toContain("no experiment '99' in this session")
+    expect(refused.text).not.toContain('open the notebook')
+    expect(two.text).toContain('/af export [experiment number or name]')
+    expect(w.runs.filter((run) => run[1] === 'export')).toEqual([['autofit', 'export', '--experiment', '99', '-s', 'a1b2c3']])
+  })
+
+  test('/af export with no session followed exports nothing', async ($, on) => {
+    const w = world(on, () => FITTING, { attached: null, list: () => BRIEFS })
+
+    await $.session.start(SESSION)
+    await w.clock.settle()
+    const { text } = await $.command.run(typed('export'))
+
+    expect(text).toBe('No session followed here: /af watch <id> first.')
+    expect(w.runs.some((run) => run[1] === 'export')).toBe(false)
   })
 
   test('/af log prints the agent log as the CLI writes it', async ($, on) => {

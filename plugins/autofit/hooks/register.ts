@@ -556,7 +556,7 @@ const SHORT_FORMS: Record<string, (s: Status | null) => string> = {
 }
 
 /** What `/af <verb>` takes after the verb. */
-type Takes = 'nothing' | 'text' | 'maybe text' | 'count' | 'maybe count' | 'experiment' | 'experiments' | 'on|off' | 'switch' | 'maybe --force'
+type Takes = 'nothing' | 'text' | 'maybe text' | 'count' | 'maybe count' | 'experiment' | 'maybe experiment' | 'experiments' | 'on|off' | 'switch' | 'maybe --force'
 /** `/af <verb> …`: what each verb takes and its usage line. */
 const VERBS: Record<string, { takes: Takes; usage: string }> = {
   pause: { takes: 'nothing', usage: '/af pause' },
@@ -576,7 +576,7 @@ const VERBS: Record<string, { takes: Takes; usage: string }> = {
   steer: { takes: 'text', usage: '/af steer <what the agent should know>' },
   log: { takes: 'nothing', usage: '/af log' },
   diff: { takes: 'experiment', usage: '/af diff <experiment number or name>' },
-  export: { takes: 'maybe text', usage: '/af export [experiment number or name]' },
+  export: { takes: 'maybe experiment', usage: '/af export [experiment number or name]' },
   doctor: { takes: 'nothing', usage: '/af doctor' },
   login: { takes: 'maybe --force', usage: '/af login [--force] (--force signs in again while the sign-in is valid)' },
   configure: { takes: 'maybe text', usage: KEY_USAGE },
@@ -2534,7 +2534,8 @@ export function register(on: On, _options: PluginOptions = {}) {
       lastScanMs = -Infinity
       return { text: capitalize(textOf(run) ?? `archived ${rest}`) }
     }
-    if (verb === 'name' && !status) {
+    // Both act on one session, and export writes a file here: never the latest session of another table.
+    if ((verb === 'name' || verb === 'export') && !status) {
       return { text: 'No session followed here: /af watch <id> first.' }
     }
     if (verb === 'export') {
@@ -2827,6 +2828,8 @@ function argumentProblem(takes: Takes, rest: string): string | null {
       return !words.length || (words.length === 1 && isCount(words[0])) ? null : 'takes one positive whole number or nothing'
     case 'experiment':
       return words.length === 1 ? null : 'needs one experiment, by its number or name'
+    case 'maybe experiment':
+      return words.length <= 1 ? null : 'takes one experiment, by its number or name, or nothing'
     case 'experiments':
       return words.length ? null : 'needs an experiment, by its number or name'
     case 'on|off':
