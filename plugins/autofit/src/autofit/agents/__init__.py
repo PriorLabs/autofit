@@ -1,11 +1,14 @@
 """The coding agents Autofit runs headless to write its experiments.
 
-A model belongs to one agent (`claude-*` to Claude Code, `gpt-*` to Codex), so the
-model a session picks also picks the agent; the agent's own name picks its default
-model (`codex`). See `base.py` for what an agent provides and how to add one.
+A model belongs to one agent (`claude-*` to Claude Code, `gpt-*` to Codex, `pi/*` to
+Pi), so the model a session picks also picks the agent; the agent's own name picks
+its default model (`codex`, `pi`). $AUTOFIT_AGENT names the agent a session without a
+model runs on. See `base.py` for what an agent provides and how to add one.
 """
 
 from __future__ import annotations
+
+import os
 
 from autofit.agents.base import (
     BASH_TIMEOUT_SECONDS,
@@ -22,17 +25,24 @@ from autofit.agents.base import (
 )
 from autofit.agents.claude import Claude
 from autofit.agents.codex import Codex
+from autofit.agents.pi import Pi
 
-AGENTS: tuple[Agent, ...] = (Claude(), Codex())
-DEFAULT_AGENT = AGENTS[0]
-# Every model the loop may run on, the default first.
+AGENTS: tuple[Agent, ...] = (Claude(), Codex(), Pi())
+AGENT_ENV = "AUTOFIT_AGENT"
+# An unknown name means the first: the import must not fail on it.
+DEFAULT_AGENT = next(
+    (a for a in AGENTS if a.name == os.environ.get(AGENT_ENV, "").strip().lower()),
+    AGENTS[0],
+)
+# Every model the loop offers by name; Pi also runs any `pi/<provider>/<model>`.
 MODELS = tuple(m for a in AGENTS for m in a.models)
-DEFAULT_MODEL = MODELS[0]
+DEFAULT_MODEL = DEFAULT_AGENT.models[0]
 EFFORTS = DEFAULT_AGENT.efforts
 DEFAULT_EFFORT = "high"
 
 __all__ = [
     "AGENTS",
+    "AGENT_ENV",
     "BASH_TIMEOUT_SECONDS",
     "COMMAND_TIMEOUT_SECONDS",
     "DEFAULT_EFFORT",
@@ -57,7 +67,7 @@ __all__ = [
 
 
 def by_name(name: str) -> Agent | None:
-    """The agent called `name` (`claude`, `codex`), or None."""
+    """The agent called `name` (`claude`, `codex`, `pi`), or None."""
     return next((a for a in AGENTS if a.name == str(name).strip().lower()), None)
 
 
@@ -83,7 +93,7 @@ def for_model(model: str | None) -> Agent:
 
 
 def vendor(model: str | None) -> str:
-    """Whose use the agent of `model` is (`Claude`, `Codex`), or the default's."""
+    """Whose use the agent of `model` is (`Claude`, `Codex`, `Pi`), or the default's."""
     try:
         return for_model(model).vendor
     except ValueError:
@@ -91,23 +101,22 @@ def vendor(model: str | None) -> str:
 
 
 def model_id(model: str | None) -> str:
-    """The id in MODELS that a model name means; None is the default.
+    """The id of the model a name means; None is the default.
 
     Takes an id, a looser name for one (`opus`, `Fable 5.2`, `GPT-6.3-Astra`), or
     an agent's name for its default model (`codex`).
     """
-    if model is None:
-        return DEFAULT_MODEL
-    agent = by_name(model)
+    agent = DEFAULT_AGENT if model is None else by_name(model)
     if agent is not None:
-        return agent.models[0]
+        # Through the agent: Pi's own default is the model its user picked last.
+        return agent.model_id(agent.models[0]) or agent.models[0]
     for agent in AGENTS:
         found = agent.model_id(str(model))
         if found is not None:
             return found
     raise ValueError(
         f"the agent runs on {', '.join(MODELS)} (or opus, fable, "
-        f"{', '.join(a.name for a in AGENTS)}), not {model!r}"
+        f"{', '.join(a.name for a in AGENTS)}, pi/<provider>/<model>), not {model!r}"
     )
 
 

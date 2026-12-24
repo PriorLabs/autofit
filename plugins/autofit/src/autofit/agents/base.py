@@ -11,14 +11,14 @@ next: how to start it headless, how to hand it a message, how to stop it, and ho
 to read what it does. It reports what it does as a few `Event`s, so the loop never
 reads an agent's own wire format.
 
-To add an agent, write a module beside `claude.py` and `codex.py` with an `Agent`
-subclass and add it to `AGENTS` in `__init__.py`. Its models are its own (`owns`),
-so the model a session picks also picks its agent.
+To add an agent, write a module beside `claude.py`, `codex.py` and `pi.py` with an
+`Agent` subclass and add it to `AGENTS` in `__init__.py`. Its models are its own
+(`owns`), so the model a session picks also picks its agent.
 
 The user's messages reach the agent in one of two ways:
 
 - mid-turn, when the agent has a channel for it (`mid_turn_steers`): Claude Code
-  runs a hook after every tool call that reads the loop's inbox;
+  runs a hook after every tool call that reads the loop's inbox, Pi an extension;
 - otherwise from `run.py`, which prints what waits in the inbox
   (`steering.STEER_INBOX_ENV`) after each experiment, and with the next turn
   when the agent is idle.
@@ -195,6 +195,10 @@ class Agent:
     def account(self) -> str | None:
         """Who pays for its use: `api_key`, `cloud`, `plan`, or None when unknown."""
         raise NotImplementedError
+
+    def account_for(self, model: str) -> str | None:
+        """Who pays for its use on `model`: by default, whatever the model."""
+        return self.account()
 
     def checks(self) -> tuple[list[Check], str | None]:
         """`autofit doctor`'s rows about it, and `account()`, asked once."""

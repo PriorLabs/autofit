@@ -115,7 +115,7 @@ export type Status = {
   llm_cost_usd: number
   /** Who pays for the agent's use: `api_key`, `cloud`, or `plan`, where `llm_cost_usd` is the use at API prices. */
   agent_account?: string | null
-  /** Whose use the agent is: `Claude` (Claude Code) or `Codex`. */
+  /** Whose use the agent is: `Claude` (Claude Code), `Codex` or `Pi`. */
   agent?: string | null
   /** The TabPFN tokens left at the last check, of the tighter budget; `left` null: no limit. */
   tabpfn_left?: {
@@ -692,6 +692,9 @@ const CHECK_TOPICS: Record<string, string> = {
   claude_login: 'Claude Code login',
   codex: 'Codex',
   codex_login: 'Codex login',
+  pi: 'Pi',
+  pi_version: 'Pi version',
+  pi_login: 'Pi login',
   uv: 'uv version',
   session_root: 'session folder',
   install: 'Autofit install',

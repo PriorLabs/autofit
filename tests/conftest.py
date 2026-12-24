@@ -12,11 +12,11 @@ import pytest
 # under `core/` and `session/` load.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-# The real Claude Code and Codex must never run from a test (they would use the
-# login): a `claude` and a `codex` that refuse come first on PATH. Tests that need
-# one put their fake ahead.
+# The real Claude Code, Codex and Pi must never run from a test (they would use the
+# login): a `claude`, a `codex` and a `pi` that refuse come first on PATH. Tests that
+# need one put their fake ahead.
 _REFUSE = Path(tempfile.mkdtemp(prefix="autofit-tests-bin-"))
-for _agent in ("claude", "codex"):
+for _agent in ("claude", "codex", "pi"):
     (_REFUSE / _agent).write_text(
         f'#!/bin/sh\necho "the real {_agent} must not run in tests" >&2\nexit 97\n'
     )

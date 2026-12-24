@@ -308,6 +308,10 @@ def test__check_setup__fake_claude_with_and_without_a_token__ready_or_the_fix(
         # Codex is there, not signed in: shown, and optional, so still ready.
         "codex",
         "codex_login",
+        # So is Pi, without a model picked.
+        "pi",
+        "pi_version",
+        "pi_login",
         "uv",
         "session_root",
     ]

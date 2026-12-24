@@ -69,13 +69,18 @@ AgentModel = Literal[
     "claude-opus-5-5",
     "gpt-6.3-astra",
     "gpt-6.2-astra",
+    "pi/default",
 ]
+# Pi runs models of many providers, so its models are no fixed list.
+PiModel = Annotated[str, Field(pattern=r"^pi/[^/\s]+/\S+$")]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 _MODEL_HELP = (
     "The model the agent runs on, which also picks the agent: claude-opus-5-6, "
     "or claude-fable-5-2, stronger and twice the price per token, run Claude "
     "Code, as does claude-opus-5-5, an earlier default; gpt-6.3-astra or "
-    "gpt-6.2-astra run Codex. Only when the user asks for that model or agent."
+    "gpt-6.2-astra run Codex; pi/default runs Pi on the model it starts with, and "
+    "pi/<provider>/<model> on any it knows (pi/anthropic/claude-opus-5-6). "
+    "Only when the user asks for that model or agent."
 )
 _EFFORT_HELP = (
     "How hard the agent thinks: low, medium, high, xhigh or max. Higher "
@@ -243,7 +248,7 @@ def start_session(
         Field(description="null: inferred from the target."),
     ] = None,
     agent_model: Annotated[
-        AgentModel | None,
+        AgentModel | PiModel | None,
         Field(description=f"{_MODEL_HELP} null: claude-opus-5-6."),
     ] = None,
     max_cost_usd: Annotated[
@@ -525,7 +530,7 @@ def continue_session(
         list[str] | None, Field(description="Ideas for this round.")
     ] = None,
     agent_model: Annotated[
-        AgentModel | None,
+        AgentModel | PiModel | None,
         Field(description=f"{_MODEL_HELP} From this round on; null: as before."),
     ] = None,
     effort: Annotated[

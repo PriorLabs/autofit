@@ -315,7 +315,8 @@ def _script_mtimes(session: Path) -> dict[Path, int]:
 def _agent_account(model: str | None) -> str | None:
     """Who pays for the use of the agent that runs `model` (`Agent.account`)."""
     try:
-        return agents.for_model(model).account()
+        agent = agents.for_model(model)
+        return agent.account_for(model or agent.models[0])
     except ValueError:  # an unknown model: the start says so
         return None
 
