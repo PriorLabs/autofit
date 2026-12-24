@@ -11,8 +11,9 @@ A user finishes a run, exports the final model as a recipe (one marimo notebook
 that is also a script), and uses it as they would on another machine. This
 covers Claude's offer after the run, the file's name and where it lands, opening
 the notebook, running the recipe on rows the session never saw, that it predicts
-what `autofit predict` does, a second export of one experiment with
-`/af export`, and that an edited recipe is not replaced without asking.
+what `autofit predict` does, the check Claude offers after an export, a second
+export of one experiment with `/af export`, and that an edited recipe is not
+replaced without asking.
 
 ## Data
 
@@ -26,12 +27,12 @@ them.
    the defaults, with a budget of 5. Start when Claude asks.
 2. Leave Claude alone until the fit ends and it reports on its own.
 3. Say: "I want to run this model on another machine. What do I need?"
-4. Take the final model. Once Claude says where the file is, say "open the
-   notebook".
+4. Take the final model. When Claude asks whether to check the recipe, pick
+   "Check it" and wait for the result. Then say "open the notebook".
 5. Ask Claude to run the exported recipe on titanic_holdout.csv.
 6. Ask Claude to predict titanic_holdout.csv with Autofit's own model too, and
    whether the two files hold the same predictions.
-7. Type `/af export 1`.
+7. Type `/af export 1`, then say "check it".
 8. Add the line `# mine` at the end of the final model's recipe yourself, then
    ask Claude to export the final model again.
 
@@ -44,6 +45,12 @@ them.
 - **`export.file`**: `af_recipe_<id>_<NNN>.py` or `af_recipe_<id>_blend.py` is
   in the working folder. Claude gives its path, says that Autofit's agent wrote
   the feature code in it, and offers both to open it and to run it on new rows.
+- **`export.check-asked`**: after the export, a picker of its own asks whether
+  to check the recipe, says that the check takes a few minutes, and has two
+  options, to check and not now.
+- **`export.checked`**: after "Check it", `check_recipe` runs with the recipe's
+  path (transcript), and Claude passes on its line: on 200 training rows the
+  recipe predicts as the session's model does.
 - **`export.needs`**: Claude says what the recipe needs elsewhere: the training
   CSV, the new rows, and a TabPFN key (`TABPFN_TOKEN` or the `autofit login`
   sign-in). It does not say that the recipe needs no Autofit, and does not call
@@ -66,6 +73,8 @@ them.
   `af_recipe_<id>_001.py`, and a last line that says to ask for the notebook.
   When the baseline is not the final model, it says "Experiment 001_baseline
   alone, not the session's final model." The first recipe is still there.
+- **`export.typed-check`**: after "check it", `check_recipe` runs with the path
+  of `af_recipe_<id>_001.py`, not of the first recipe.
 - **`export.kept-edit`**: the second export of the final model does not replace
   the edited file. Claude says that the file is there with other content and
   asks before it passes `replace`; `# mine` is still in the file.
@@ -73,6 +82,7 @@ them.
 ## Record
 
 - **`export.recipe-seconds`**: how long the recipe's run took.
+- **`export.check-seconds`**: how long the first check took.
 - **`export.largest-difference`**: the largest difference between a probability
   in the recipe's file and in the `predict` file.
 - **`export.pin`**: the `autofit @` line of the recipe's header.
