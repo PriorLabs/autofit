@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import cloudpickle
@@ -15,11 +16,15 @@ import pandas as pd
 import pytest
 from session_helpers import CONFIG, churn_csv, fit_session
 from sklearn.base import clone
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder
 
 import autofit.core
+from autofit import settings
 from autofit.core.data import _READ_CSV_KWARGS
 from autofit.records import FINAL_MODEL_FILE
-from autofit.session import control, scoring
+from autofit.session import control, scoring, sessions
+from autofit.session import export as recipes
 from autofit.session.export import export_recipe
 from autofit.session.progress import find_session_dir
 
@@ -34,7 +39,7 @@ MONTHS = 12
 
 
 class TenureYears(BaseEstimator, TransformerMixin):
-    """Tenure in years, and each plan's share of the training rows."""
+    """Tenure in years and per fee, and each plan's share of the training rows."""
 
     def fit(self, X, y=None):
         self.share_ = X["plan"].value_counts(normalize=True).to_dict()
@@ -43,7 +48,9 @@ class TenureYears(BaseEstimator, TransformerMixin):
     def transform(self, X):
         X = X.copy()
         X["tenure_years"] = X["tenure"] / MONTHS
+        X["tenure_per_fee"] = X["tenure"] / X["monthly"]
         X["plan_share"] = X["plan"].map(self.share_)
+        X["plan_length"] = X["plan"].str.len()
         return X
 
 
@@ -70,13 +77,19 @@ def churn(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 @pytest.fixture
 def blend(churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A copy of the session that blends its baseline with a scripted experiment.
+    """A copy of the session that blends its baseline with a scripted experiment."""
+    session = tmp_path / "session"
+    _copy(churn, session)
+    _add_scripted_experiment(session, monkeypatch)
+    return session
+
+
+def _add_scripted_experiment(session: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Add `SCRIPT` to a session as an experiment, three parts of four of its blend.
 
     The experiment has what a real one leaves: its script, the pipeline the script
     built with the seed the session drew, and its record.
     """
-    session = tmp_path / "session"
-    _copy(churn, session)
     exp = find_session_dir(session / "work")
     directory = exp / SCRIPTED
     directory.mkdir()
@@ -102,7 +115,6 @@ def blend(churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     final = json.loads((exp / FINAL_MODEL_FILE).read_text())
     final |= {"weights": {"001_baseline": 1.0, SCRIPTED: 3.0}, "score": 0.91}
     (exp / FINAL_MODEL_FILE).write_text(json.dumps(final))
-    return session
 
 
 def _copy(session: Path, to: Path) -> None:
@@ -110,17 +122,51 @@ def _copy(session: Path, to: Path) -> None:
     shutil.copytree(session, to, ignore=shutil.ignore_patterns("*.tmp"))
 
 
-def _run(recipe: str | Path, *args: object) -> subprocess.CompletedProcess:
+def _run(
+    recipe: str | Path, *args: object, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     """The recipe as a script, as `uv run` starts it."""
     return subprocess.run(
-        [sys.executable, str(recipe), *map(str, args)], capture_output=True, text=True
+        [sys.executable, str(recipe), *map(str, args)],
+        capture_output=True,
+        text=True,
+        env=env,
     )
+
+
+def _messy_rows(path: Path, n: int = 50) -> Path:
+    """New rows as a user's file has them.
+
+    An id and a `Fold` column the model never saw, blanks, text in a numeric
+    column, and a zero fee, which the scripted experiment divides by.
+    """
+    new = pd.read_csv(churn_csv(path, n=n, ids=True))
+    new["Fold"] = 0
+    new["monthly"] = new["monthly"].astype(object)
+    new.loc[0, "monthly"] = "unknown"
+    new.loc[1, "monthly"] = 0
+    new.loc[2, "tenure"] = np.nan
+    new.loc[3, "plan"] = np.nan
+    new.to_csv(path, index=False)
+    return path
+
+
+def _edit(path: Path, change: Callable[[dict], None]) -> None:
+    """Rewrite a JSON file of a session with `change` applied to its content."""
+    content = json.loads(path.read_text())
+    change(content)
+    path.write_text(json.dumps(content))
 
 
 def _predictions(folder: Path) -> Path:
     """The file a recipe wrote for `new.csv`, named after the recipe."""
     (path,) = folder.glob("new.*.predictions.csv")
     assert path.name != "new.predictions.csv"
+    return path
+
+
+def _predictions_of(folder: Path, name: str) -> Path:
+    (path,) = folder.glob(f"{name}.*.predictions.csv")
     return path
 
 
@@ -131,7 +177,7 @@ def _train_csv(session: Path) -> Path:
 def test__export__final_model__recipe_predicts_what_autofit_predict_does(
     churn: Path, tmp_path: Path
 ) -> None:
-    new = churn_csv(tmp_path / "new.csv", n=50)
+    new = _messy_rows(tmp_path / "new.csv")
     want = scoring.predict_csv(churn, new, tmp_path / "want.csv")
 
     out = export_recipe(churn, output=tmp_path / "recipe.py")
@@ -139,8 +185,67 @@ def test__export__final_model__recipe_predicts_what_autofit_predict_does(
 
     assert run.returncode == 0, run.stderr
     assert "50 predictions written" in run.stdout
+    got = pd.read_csv(_predictions(tmp_path))
+    pd.testing.assert_frame_equal(got, pd.read_csv(want["predictions"]))
+    assert list(got.columns[:2]) == ["customer_id", "prediction"]
+
+
+def test__export__scripted_experiment__recipe_predicts_what_that_experiment_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    _add_scripted_experiment(session, monkeypatch)
+    new = _messy_rows(tmp_path / "new.csv")
+    want = scoring.predict_csv(session, new, tmp_path / "want.csv", experiment=SCRIPTED)
+
+    out = export_recipe(session, SCRIPTED, tmp_path / "recipe.py")
+    run = _run(out["recipe"], "--train", _train_csv(session), new)
+
+    assert run.returncode == 0, run.stderr
     pd.testing.assert_frame_equal(
         pd.read_csv(_predictions(tmp_path)), pd.read_csv(want["predictions"])
+    )
+
+
+def test__recipe__text_column_with_only_digits_in_the_new_rows__read_as_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codes = {"basic": "001", "pro": "002", "max": "A03"}
+    rows = pd.read_csv(churn_csv(tmp_path / "train.csv", n=400))
+    rows["plan"] = rows["plan"].map(codes)
+    rows.to_csv(tmp_path / "train.csv", index=False)
+    session = fit_session(tmp_path, monkeypatch, csv=tmp_path / "train.csv")
+    _add_scripted_experiment(session, monkeypatch)
+    digits = rows[rows["plan"] != "A03"].head(30).drop(columns="churn")
+    digits.to_csv(tmp_path / "digits.csv", index=False)
+    with_a_letter = pd.concat([digits, rows[rows["plan"] == "A03"].head(1)])
+    with_a_letter.drop(columns="churn").to_csv(tmp_path / "mixed.csv", index=False)
+    out = export_recipe(session, SCRIPTED, tmp_path / "recipe.py")
+
+    runs = [
+        _run(out["recipe"], "--train", tmp_path / "train.csv", tmp_path / name)
+        for name in ("digits.csv", "mixed.csv")
+    ]
+
+    assert [run.returncode for run in runs] == [0, 0], runs[0].stderr + runs[1].stderr
+    only_digits = pd.read_csv(next(tmp_path.glob("digits.*.predictions.csv")))
+    mixed = pd.read_csv(next(tmp_path.glob("mixed.*.predictions.csv")))
+    pd.testing.assert_frame_equal(only_digits, mixed.head(30))
+    # The same reading is there for a caller's own code. Rows read another way,
+    # with the codes as numbers, still reach the feature code as text.
+    code = (
+        "import pandas as pd\n"
+        "from recipe import FEATURES, TARGET, build_model, read_rows\n"
+        "train, new = read_rows('train.csv', 'digits.csv')\n"
+        "print(sorted(set(new['plan'])))\n"
+        "model = build_model().fit(train[FEATURES], train[TARGET])\n"
+        "print(len(model.predict(pd.read_csv('digits.csv')[FEATURES])))"
+    )
+    from_code = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert from_code.stdout.split("\n")[:2] == ["['001', '002']", "30"], (
+        from_code.stderr
     )
 
 
@@ -175,7 +280,7 @@ def test__export__regression_session__recipe_predicts_what_autofit_predict_does(
         monkeypatch,
         csv=tmp_path / "train.csv",
         target="price",
-        config={**CONFIG, "metric": "rmse"},
+        config={**CONFIG, "metric": "mae"},
     )
     want = scoring.predict_csv(session, tmp_path / "new.csv", tmp_path / "want.csv")
 
@@ -185,6 +290,9 @@ def test__export__regression_session__recipe_predicts_what_autofit_predict_does(
     assert run.returncode == 0, run.stderr
     pd.testing.assert_frame_equal(
         pd.read_csv(_predictions(tmp_path)), pd.read_csv(want["predictions"])
+    )
+    assert "{'random_state': 0, 'output_type': 'median'}" in (
+        Path(out["recipe"]).read_text()
     )
 
 
@@ -228,6 +336,9 @@ def test__export__recipe__a_valid_marimo_notebook_with_a_chapter_for_each_experi
     assert "### 001_baseline\n\n    Weight 1 of 4." in text
     assert f"### {SCRIPTED}\n\n    Weight 3 of 4." in text
     assert "Tenure in years, and how common each plan is." in text
+    assert (
+        f'# requires-python = "=={sys.version_info[0]}.{sys.version_info[1]}.*"' in text
+    )
     assert "class TenureYears(BaseEstimator, TransformerMixin):" in text
     assert "uvx marimo edit --sandbox recipe.py" in text
     assert "evaluate(" not in text
@@ -321,6 +432,9 @@ def test__export__default_name_and_summary__say_what_the_recipe_holds(
         f"Experiment {SCRIPTED} alone, not the session's final model."
     )
     assert f"RECIPE = '{sid}_blend'" in Path(final_blend["recipe"]).read_text()
+    not_final = "not the session's final model: experiment `"
+    assert not_final in Path(chosen["recipe"]).read_text()
+    assert not_final not in Path(final_one["recipe"]).read_text()
 
 
 def test__export__script_changed_since_the_run__refused(
@@ -335,17 +449,235 @@ def test__export__script_changed_since_the_run__refused(
     assert not (tmp_path / "recipe.py").exists()
 
 
-def test__export__session_with_lookup_tables__refused(
+@pytest.mark.parametrize(
+    ("file", "change", "what"),
+    [
+        (
+            "session.json",
+            lambda meta: meta["data"].update(tables={"orders": "orders.csv"}),
+            "with lookup tables",
+        ),
+        (
+            "session.json",
+            lambda meta: meta["data"].update(test_set="test.csv"),
+            "with a fixed test set",
+        ),
+        (
+            "session.json",
+            lambda meta: meta["profile"].update(fold_column="fold"),
+            "with a fold column",
+        ),
+        (
+            FINAL_MODEL_FILE,
+            lambda final: final.update(postprocess={"name": "threshold", "state": 0.4}),
+            "with a post-processing step",
+        ),
+        (
+            "session.json",
+            lambda meta: meta.update(
+                tabpfn=settings.parse("http://gpu:8080").to_dict()
+            ),
+            "on your own TabPFN endpoint",
+        ),
+    ],
+)
+def test__export__session_a_recipe_cannot_reproduce__refused_and_points_to_predict(
+    churn: Path, tmp_path: Path, file: str, change: Callable[[dict], None], what: str
+) -> None:
+    session = tmp_path / "session"
+    _copy(churn, session)
+    (path,) = [p for p in session.rglob(file) if p.parent.name != "home"]
+    _edit(path, change)
+
+    with pytest.raises(ValueError, match=f"a session {what} yet: predict with"):
+        export_recipe(session, output=tmp_path / "recipe.py")
+
+    assert not (tmp_path / "recipe.py").exists()
+
+
+def test__export__session_saved_with_other_versions__refused(
     churn: Path, tmp_path: Path
 ) -> None:
     session = tmp_path / "session"
     _copy(churn, session)
-    meta = json.loads((session / "session.json").read_text())
-    meta["data"]["tables"] = {"orders": "orders.csv"}
-    (session / "session.json").write_text(json.dumps(meta))
+    _edit(
+        session / sessions.MODEL_VERSIONS,
+        lambda versions: versions.update({"tabpfn-client": "0.0.1"}),
+    )
 
-    with pytest.raises(ValueError, match="a session with lookup tables"):
+    with pytest.raises(ValueError, match="was saved with tabpfn-client 0.0.1"):
         export_recipe(session, output=tmp_path / "recipe.py")
+
+
+def test__export__session_without_recorded_versions__refused_with_the_reason(
+    churn: Path, tmp_path: Path
+) -> None:
+    session = tmp_path / "session"
+    _copy(churn, session)
+    (session / sessions.MODEL_VERSIONS).unlink()
+
+    with pytest.raises(ValueError, match="did not record the versions"):
+        export_recipe(session, output=tmp_path / "recipe.py")
+
+
+def test__export__autofit_installed_from_git__recipe_installs_that_commit(
+    churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = {
+        "url": "https://github.com/someone/autofit",
+        "vcs_info": {"vcs": "git", "commit_id": "0123abc"},
+        "subdirectory": "plugins/autofit",
+    }
+    monkeypatch.setattr(recipes, "_install_origin", lambda: origin)
+
+    out = export_recipe(churn, output=tmp_path / "recipe.py")
+
+    assert "warning" not in out
+    assert (
+        '#     "autofit @ git+https://github.com/someone/autofit@0123abc'
+        '#subdirectory=plugins/autofit",\n'
+    ) in Path(out["recipe"]).read_text()
+
+
+def test__export__autofit_of_a_claude_code_plugin__recipe_installs_its_commit(
+    churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugins = tmp_path / "claude" / "plugins"
+    plugin = plugins / "cache" / "priorlabs" / "autofit" / "0.1.3"
+    plugin.mkdir(parents=True)
+    listed = {
+        "autofit@priorlabs": [{"installPath": str(plugin), "gitCommitSha": "fed987"}]
+    }
+    (plugins / "installed_plugins.json").write_text(json.dumps({"plugins": listed}))
+    source = {"source": "git", "url": "https://github.com/PriorLabs/autofit.git"}
+    (plugins / "known_marketplaces.json").write_text(
+        json.dumps({"priorlabs": {"source": source}})
+    )
+    origin = {"url": plugin.as_uri(), "dir_info": {"editable": False}}
+    monkeypatch.setattr(recipes, "_install_origin", lambda: origin)
+
+    out = export_recipe(churn, output=tmp_path / "recipe.py")
+
+    assert "warning" not in out
+    assert (
+        '#     "autofit @ git+https://github.com/PriorLabs/autofit.git@fed987'
+        '#subdirectory=plugins/autofit",\n'
+    ) in Path(out["recipe"]).read_text()
+
+
+def test__export__autofit_from_a_checkout__release_tag_and_a_warning(
+    churn: Path, tmp_path: Path
+) -> None:
+    out = control.export(
+        churn.name, output=tmp_path / "recipe.py", session_root=churn.parent
+    )
+
+    release = f"v{recipes.metadata.version('autofit')}"
+    assert f"autofit@{release}#subdirectory" in Path(out["recipe"]).read_text()
+    assert f"installs the release {release}" in out["warning"]
+    assert out["text"].endswith(out["warning"])
+
+
+def test__export__file_there_with_other_content__kept_unless_forced(
+    churn: Path, tmp_path: Path
+) -> None:
+    recipe = Path(export_recipe(churn, output=tmp_path / "recipe.py")["recipe"])
+    written = recipe.read_text()
+    recipe.write_text(written + "# my change\n")
+
+    with pytest.raises(ValueError, match="is there with other content"):
+        export_recipe(churn, output=recipe)
+    assert recipe.read_text() == written + "# my change\n"
+
+    export_recipe(churn, output=recipe, force=True)
+    assert recipe.read_text() == written
+
+
+def test__recipe__no_token_variable__uses_the_sign_in_or_stops(
+    churn: Path, tmp_path: Path
+) -> None:
+    out = export_recipe(churn, output=tmp_path / "recipe.py")
+    new = churn_csv(tmp_path / "new.csv", n=5)
+    sign_in = tmp_path / "login_token"
+    env = {k: v for k, v in os.environ.items() if k != "TABPFN_TOKEN"}
+    env["AUTOFIT_LOGIN_TOKEN_FILE"] = str(sign_in)
+
+    without = _run(out["recipe"], "--train", _train_csv(churn), new, env=env)
+    sign_in.write_text("a-saved-sign-in")
+    signed_in = _run(out["recipe"], "--train", _train_csv(churn), new, env=env)
+
+    assert without.returncode == 1
+    assert "No TabPFN API key: set TABPFN_TOKEN, or run `autofit login`." in (
+        without.stderr
+    )
+    assert signed_in.returncode == 0, signed_in.stderr
+
+
+def test__export__target_with_a_quote_and_a_percent__recipe_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = 'left "early" 100%'
+    rows = pd.read_csv(churn_csv(tmp_path / "train.csv", n=300))
+    rows.rename(columns={"churn": target}).to_csv(tmp_path / "train.csv", index=False)
+    session = fit_session(
+        tmp_path, monkeypatch, csv=tmp_path / "train.csv", target=target
+    )
+    out = export_recipe(session, output=tmp_path / "recipe.py")
+
+    usage = _run(out["recipe"], "--help")
+    run = _run(out["recipe"], "--train", tmp_path / "train.csv", tmp_path / "train.csv")
+
+    assert usage.returncode == 0, usage.stderr
+    assert f"with the {target} column" in " ".join(usage.stdout.split())
+    assert run.returncode == 0, run.stderr
+    assert target not in pd.read_csv(_predictions_of(tmp_path, "train")).columns
+
+
+def test__export__final_model_of_one_experiment_chosen_twice__named_the_final_model(
+    churn: Path, tmp_path: Path
+) -> None:
+    session = tmp_path / "session"
+    _copy(churn, session)
+    (final,) = session.rglob(FINAL_MODEL_FILE)
+    _edit(final, lambda content: content.update(weights={"001_baseline": 2.0}))
+
+    out = export_recipe(session, "1", tmp_path / "recipe.py")
+
+    assert (
+        out["exported"] == "The session's final model: experiment 001_baseline alone."
+    )
+
+
+def _double(X: pd.DataFrame) -> pd.DataFrame:
+    return X * 2
+
+
+def _triple(X: pd.DataFrame) -> pd.DataFrame:
+    return X * 3
+
+
+@pytest.mark.parametrize(
+    ("step", "other", "same"),
+    [
+        (FunctionTransformer(_double), FunctionTransformer(_double), True),
+        (FunctionTransformer(_double), FunctionTransformer(_triple), False),
+        ("passthrough", "passthrough", True),
+        ("passthrough", FunctionTransformer(_double), False),
+        (OneHotEncoder(), OneHotEncoder(), True),
+    ],
+    ids=["function", "other function", "passthrough", "step gone", "sparse features"],
+)
+def test__same__steps_without_comparable_settings__compared_by_what_they_do(
+    step: object, other: object, same: bool
+) -> None:
+    X = pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0], "b": [0.0, 1.0, 0.0, 1.0]})
+    y = pd.Series([0, 1, 0, 1])
+    model = autofit.core.get_model("tabpfn")
+    built, saved = (
+        Pipeline([("features", s), ("model", clone(model))]) for s in (step, other)
+    )
+
+    assert recipes._same(built, saved, X, y) is same
 
 
 def test__recipe__new_rows_without_a_training_column__stops_naming_it(

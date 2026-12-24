@@ -299,6 +299,7 @@ def _run(args: argparse.Namespace) -> dict | list:
             args.session,
             experiment=args.experiment,
             output=args.output,
+            force=args.force,
             session_root=root,
         )
     if args.command == "score":
@@ -1189,6 +1190,12 @@ def _parser() -> argparse.ArgumentParser:
         "-o",
         "--output",
         help="the file to write (default: af_recipe_<session>_<experiment>.py, here)",
+    )
+    exported.add_argument(
+        "--force",
+        action="store_true",
+        help="replace a file that is there with other content, such as a recipe "
+        "you edited",
     )
     based = add("base", "build the next experiments on this one")
     based.add_argument("experiment", help="its number or name (one that ran)")
