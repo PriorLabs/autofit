@@ -1282,6 +1282,42 @@ def test__load_test_set__training_columns_in_order__target_extra_fold_left_out()
     assert load_test_set(None, X, target="y") is None
 
 
+def test__load_test_set__text_column_holds_only_digits__read_as_text(
+    tmp_path: Path,
+) -> None:
+    from autofit.session.host import load_data, load_test_set
+
+    codes = [f"{i:03d}" for i in range(1, 16)]
+    train, test = tmp_path / "train.csv", tmp_path / "test.csv"
+    pd.DataFrame({"store_code": [*codes, "A01"], "y": [0, 1] * 8}).to_csv(
+        train, index=False
+    )
+    pd.DataFrame({"store_code": codes}).to_csv(test, index=False)
+    X, _ = load_data({"csv": str(train), "target": "y"})
+
+    rows = load_test_set(str(test), X, target="y")
+
+    assert rows["store_code"].tolist() == codes
+
+
+def test__load_test_set__true_false_column_with_blanks_in_training__still_booleans(
+    tmp_path: Path,
+) -> None:
+    from autofit.session.host import load_data, load_test_set
+
+    train, test = tmp_path / "train.csv", tmp_path / "test.csv"
+    pd.DataFrame({"member": [True, False, None, True], "y": [0, 1, 0, 1]}).to_csv(
+        train, index=False
+    )
+    pd.DataFrame({"member": [True, False]}).to_csv(test, index=False)
+    X, _ = load_data({"csv": str(train), "target": "y"})
+
+    rows = load_test_set(str(test), X, target="y")
+
+    assert X["member"].dtype == object
+    assert rows["member"].tolist() == [True, False]
+
+
 def test__finish__messages_never_acted_on__kept_for_the_next_round(
     harness: HostHarness, tmp_path: Path
 ) -> None:
