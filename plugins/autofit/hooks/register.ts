@@ -2544,13 +2544,12 @@ export function register(on: On, _options: PluginOptions = {}) {
       // The CLI names shell commands and flags. Here the user is in a conversation: Claude can open the notebook, and
       // only Claude can replace a recipe they edited, since this command takes no flag.
       const said = cliText(verb, run)
-      const here =
-        run.exitCode === 0
-          ? 'say "open the notebook", and Claude opens it in your browser.'
-          : said.includes('is there with other content')
-            ? 'say "replace it", and Claude exports it again over that file.'
-            : null
-      return { text: here ? `${said}\n\nHere: ${here}` : said }
+      if (run.exitCode === 0) {
+        return { text: `${said}\n\nHere: say "open the notebook", and Claude opens it in your browser.` }
+      }
+      // A recipe they edited: the CLI's own advice is a flag, which this command does not take.
+      const kept = /^(.*is there with other content[^:]*): pass --force/s.exec(said)
+      return { text: kept ? `${kept[1]}.\n\nHere: say "replace it", and Claude exports it again over that file.` : said }
     }
     if (READ_VERBS.has(verb)) {
       const run = await host.autofit([verb, ...(rest ? [rest] : []), ...sessionArgs()])

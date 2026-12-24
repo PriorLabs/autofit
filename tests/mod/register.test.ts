@@ -1389,7 +1389,9 @@ describe('/af', () => {
 
     expect(refused.text).toContain("no experiment '99' in this session")
     expect(refused.text).not.toContain('Here:')
-    expect(edited.text).toEndWith('\n\nHere: say "replace it", and Claude exports it again over that file.')
+    expect(edited.text).toBe(
+      'recipe.py is there with other content (edited, or another model).\n\nHere: say "replace it", and Claude exports it again over that file.',
+    )
     expect(two.text).toContain('/af export [experiment number or name]')
     expect(w.runs.filter((run) => run[1] === 'export')).toEqual([
       ['autofit', 'export', '--experiment', '99', '-s', 'a1b2c3'],
