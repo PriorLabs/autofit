@@ -223,7 +223,9 @@ def load_test_set(path: object, X: pd.DataFrame, *, target: str) -> pd.DataFrame
     Its target column, if there, and the columns the training rows do not have
     (an id, columns dropped at the start) are left out; a training column it
     lacks is an error, as `predict` would refuse it too. A `fold` column of the
-    training rows is not needed.
+    training rows is not needed. A column that holds text in the training rows
+    is read as text: read as numbers, codes that are all digits would lose their
+    leading zeros (`001` becomes `1`) and match no training value.
     """
     import pandas as pd
 
@@ -231,7 +233,11 @@ def load_test_set(path: object, X: pd.DataFrame, *, target: str) -> pd.DataFrame
         return None
     if not isinstance(path, str):
         raise ValueError(f"test_set must be a CSV path, not {path!r}")
-    rows = pd.read_csv(path).drop(columns=[target], errors="ignore")
+    # By its values, not its dtype: a True/False column with blanks is `object`
+    # too, and its booleans must stay booleans.
+    text = [c for c in X.columns if pd.api.types.infer_dtype(X[c]) == "string"]
+    rows = pd.read_csv(path, dtype=dict.fromkeys(text, str))
+    rows = rows.drop(columns=[target], errors="ignore")
     columns = [c for c in X.columns if str(c).lower() != "fold"]
     missing = [c for c in columns if c not in rows.columns]
     if missing:
