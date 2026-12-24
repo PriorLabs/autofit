@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from autofit.core import Autofit
+from autofit.core.autofit import _object_columns
 from autofit.core.data import canonical_target
 from autofit.core.evaluate import (
     _call_metric,
@@ -66,7 +67,8 @@ def predict_csv(
     class; regression writes the prediction. The CSV needs every training
     column; columns the model never saw are named in `dropped_columns` and copied
     to the front of the output, so an id still matches each row to its
-    prediction. Values the model reads as missing because they are not numbers
+    prediction. A column that was text at fit is read as text (`_text_columns`).
+    Values the model reads as missing because they are not numbers
     in a column that was numeric at fit are counted per column in
     `coerced_to_missing`. `tables` are new versions of the session's lookup
     tables, by name and CSV path (see `_lookup_tables`). With `experiment` (its
@@ -76,8 +78,8 @@ def predict_csv(
     model = load_model(session_dir)
     training = _training(session_dir)
     X_train, _, training_tables = training
-    new_tables = _lookup_tables(tables, training_tables)
-    df = pd.read_csv(data)
+    new_tables = _lookup_tables(tables, training_tables, model._extra_fit_dtypes_)
+    df = pd.read_csv(data, dtype=_text_columns(model._fit_dtypes_))
     X, dropped = _features(session_dir, df, X_train)
     used = None
     if experiment is not None:  # after the checks of the data: it may take a fit
@@ -154,15 +156,27 @@ def _training(session_dir: str | Path) -> Training:
     return _extract_fold_column(X)[0], y, tables
 
 
+def _text_columns(fit_dtypes: dict) -> dict[str, type]:
+    """The `read_csv` dtypes that keep a column that was text at fit as text.
+
+    Read as numbers, a file whose codes are all digits would lose their leading
+    zeros (`001` becomes `1`), and they would match no value the model learned.
+    """
+    return dict.fromkeys(_object_columns(fit_dtypes), str)
+
+
 def _lookup_tables(
-    tables: dict[str, str] | None, training: dict[str, pd.DataFrame]
+    tables: dict[str, str] | None,
+    training: dict[str, pd.DataFrame],
+    fit_dtypes: dict[str, dict],
 ) -> dict[str, pd.DataFrame]:
     """New versions of the lookup tables, read from their CSVs.
 
     None keeps the tables the model was fit with. Otherwise every training table
     is needed, with all its columns: Autofit swaps in the whole set at once. Other
     columns are left out: a pipeline that finds its join key among the columns its
-    tables share could otherwise join on one of them.
+    tables share could otherwise join on one of them. `fit_dtypes` are each
+    table's dtypes at fit (`_text_columns`).
     """
     if not tables:
         return {}
@@ -174,7 +188,7 @@ def _lookup_tables(
         )
     out = {}
     for name, path in tables.items():
-        df = pd.read_csv(path)
+        df = pd.read_csv(path, dtype=_text_columns(fit_dtypes[name]))
         missing = [c for c in training[name].columns if c not in df.columns]
         if missing:
             raise ValueError(f"table {name!r} lacks training columns: {missing}")
@@ -223,7 +237,8 @@ def score_csv(
     target = (meta.get("data") or {}).get("target")
     # The target as text: a blank would make integer labels floats (1.0, not 1).
     # They are read as numbers again once the blanks are left out.
-    df = pd.read_csv(test, dtype={target: str} if target else None)
+    dtype = _text_columns(model._fit_dtypes_) | ({target: str} if target else {})
+    df = pd.read_csv(test, dtype=dtype)
     if not target or target not in df.columns:
         raise ValueError(f"the test set needs the target column {target!r}")
     # No metric can score a row without a target.
@@ -235,7 +250,7 @@ def score_csv(
     _check_labels(model, y)  # before the baseline's refit, which takes a while
     training = _training(session_dir)
     X_train, y_train, training_tables = training
-    new_tables = _lookup_tables(tables, training_tables)
+    new_tables = _lookup_tables(tables, training_tables, model._extra_fit_dtypes_)
     X, dropped = _features(session_dir, df.drop(columns=[target]), X_train)
     features = {MAIN_TABLE: X, **new_tables} if new_tables else X
     # Resolve all requests before spending a fit on any of them.

@@ -22,10 +22,12 @@ from session_helpers import (
     yes_no,
 )
 from sklearn.dummy import DummyClassifier
+from sklearn.metrics import roc_auc_score
 from sklearn.pipeline import Pipeline
 
 from autofit.core import Autofit, models
 from autofit.core.evaluate import _resolve_metric
+from autofit.core.transforms import ExtraTablesTransformer
 from autofit.records import experiment_dir_name
 from autofit.session import scoring, sessions
 
@@ -489,6 +491,112 @@ def test__predict_csv__text_in_a_numeric_column__counted_as_read_missing(
     out = scoring.predict_csv(fitted, new)
 
     assert out["rows"] == 20 and out["coerced_to_missing"] == {"monthly": 2}
+
+
+DIGIT_STORES = [f"{i:03d}" for i in range(1, 16)]
+STORES = pd.DataFrame(
+    {"store_code": [*DIGIT_STORES, "A01"], "busy": [i % 2 for i in range(16)]}
+)
+
+
+def _visits(n: int, codes: list[str], seed: int) -> pd.DataFrame:
+    """Visits by store code; `closed` follows the store's `busy` flag in `STORES`."""
+    rng = np.random.default_rng(seed)
+    code = rng.choice(codes, n)
+    busy = STORES.set_index("store_code")["busy"][code].to_numpy()
+    return pd.DataFrame(
+        {
+            "store_code": code,
+            "visits": rng.integers(1, 90, n),
+            "closed": busy ^ (rng.random(n) < 0.05),
+        }
+    )
+
+
+class _StoreBusy(ExtraTablesTransformer):
+    """The `busy` flag of each row's store, in place of its code."""
+
+    def build_features(
+        self, X: pd.DataFrame, extra_tables: dict[str, pd.DataFrame]
+    ) -> pd.DataFrame:
+        busy = extra_tables["stores"].set_index("store_code")["busy"]
+        return X.assign(store_code=X["store_code"].map(busy))
+
+
+@pytest.fixture
+def fitted_on_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fitted session whose model looks each row's text store code up in `stores`.
+
+    The fake TabPFN numbers a text column by each frame's own values, so only a
+    step that matches the code by its value shows how the new rows were read.
+    """
+    train, stores = tmp_path / "visits.csv", tmp_path / "stores.csv"
+    _visits(400, list(STORES["store_code"]), seed=0).to_csv(train, index=False)
+    STORES.to_csv(stores, index=False)
+    session = _fit_session(
+        tmp_path,
+        monkeypatch,
+        tables={"stores": str(stores)},
+        table_keys={"stores": "store_code"},
+        csv=train,
+        target="closed",
+    )
+    model = scoring.load_model(session)
+    X, y, tables = scoring._training(session)
+    step = _StoreBusy(extra_tables=tables, join_keys={"stores": "store_code"})
+    pipeline = Pipeline([("busy", step), ("model", FakeTabPFNClassifier())])
+    model.best_pipeline_ = pipeline.fit(X, y)
+    model.ensemble_pipelines_ = []
+    (session / "model.pkl").write_bytes(cloudpickle.dumps(model))
+    return session
+
+
+def test__predict_and_score__text_column_holds_only_digits__read_as_text(
+    fitted_on_stores: Path, tmp_path: Path
+) -> None:
+    rows = _visits(60, DIGIT_STORES, seed=1)
+    digits, with_letter = tmp_path / "digits.csv", tmp_path / "with_letter.csv"
+    rows.to_csv(digits, index=False)
+    pd.concat([rows, _visits(1, ["A01"], seed=2)]).to_csv(with_letter, index=False)
+
+    alone = pd.read_csv(scoring.predict_csv(fitted_on_stores, digits)["predictions"])
+    among = pd.read_csv(
+        scoring.predict_csv(fitted_on_stores, with_letter)["predictions"]
+    ).iloc[:60]
+    scored = scoring.score_csv(fitted_on_stores, digits)
+
+    pd.testing.assert_frame_equal(alone, among)
+    assert (alone["prediction"] == rows["closed"]).mean() > 0.8
+    assert scored["autofit"] == pytest.approx(
+        roc_auc_score(rows["closed"], among["proba_1"])
+    )
+
+
+def test__predict_and_score__lookup_table_key_holds_only_digits__read_as_text(
+    fitted_on_stores: Path, tmp_path: Path
+) -> None:
+    new = tmp_path / "new.csv"
+    _visits(60, DIGIT_STORES, seed=1).to_csv(new, index=False)
+    digits, with_letter = tmp_path / "digits.csv", tmp_path / "with_letter.csv"
+    STORES.iloc[:-1].to_csv(digits, index=False)
+    STORES.to_csv(with_letter, index=False)
+    alone, among = {"stores": str(digits)}, {"stores": str(with_letter)}
+
+    predicted = [
+        pd.read_csv(
+            scoring.predict_csv(
+                fitted_on_stores, new, tmp_path / f"{i}.csv", tables=tables
+            )["predictions"]
+        )
+        for i, tables in enumerate([alone, among])
+    ]
+    scored = [
+        scoring.score_csv(fitted_on_stores, new, tables=tables)["autofit"]
+        for tables in (alone, among)
+    ]
+
+    pd.testing.assert_frame_equal(*predicted)
+    assert scored[0] == scored[1] > 0.8
 
 
 def test__predict_and_score__numeric_fold_column_at_fit__not_required_in_new_rows(
