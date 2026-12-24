@@ -695,4 +695,25 @@ def test__export__experiment_and_output__to_control(
         "recipe.py",
         True,
     )
+    assert seen["check"] is False
     assert "Wrote recipe.py" in capsys.readouterr().out
+    assert main(["export", "--check"]) == 0 and seen["check"] is True
+
+
+def test__check__recipe__to_control(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from autofit.session import control
+
+    seen: dict = {}
+
+    def check(recipe: str, **kwargs: object) -> dict:
+        seen.update(recipe=recipe)
+        return {"session_id": "abc123", "text": "Checked: on 200 training rows"}
+
+    monkeypatch.setattr(control, "check", check)
+
+    code = main(["check", "af_recipe_abc123_001.py"])
+
+    assert code == 0 and seen["recipe"] == "af_recipe_abc123_001.py"
+    assert "Checked: on 200 training rows" in capsys.readouterr().out

@@ -1338,8 +1338,19 @@ numbers from it as they are.
   "replace it": export that model again with `replace` then. Then say where the
   file is, and that the agent wrote the
   feature code in it, so they should read it before they run it elsewhere.
-  Offer both to open it as a notebook and to run it on a file of new rows. Do
-  not make them copy a command when you can run it:
+  Offer both to open it as a notebook and to run it on a file of new rows. Then
+  ask, in an AskUserQuestion call of its own, whether to check the recipe now:
+  the question says that the check runs the recipe once and compares its
+  predictions with the model it was exported from on 200 training rows, and
+  that it usually takes under a minute, longer the first time and on a large
+  table; the options are "Check it" and "Not now". Do not make them copy a
+  command when you can run it:
+  - To check it (their pick, or when they say "check it" after `/af export` or
+    for a recipe they edited): `check_recipe` with the recipe's path. Pass on
+    its `text`, which names the model it compared with. When it is an error that
+    the recipe predicts otherwise, tell them not to use the recipe and give the
+    difference it names; another error (the training CSV has moved, the
+    packages do not install) means not checked, not wrong.
   - To open it (also when they say "open the notebook" after `/af export`), run
     `open` from the result in the background: it starts marimo and opens the
     notebook in their browser. Say that the first start takes about half a
@@ -1397,6 +1408,7 @@ numbers from it as they are.
 | `session_results` | `autofit results -s ID` |
 | `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
 | `export_recipe` | `autofit export -s ID [--experiment 7] [-o folder] [--force]` |
+| `check_recipe` | `autofit check recipe.py` |
 | `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
 | `configure_tabpfn` | `autofit configure [--show \| --tabpfn-api \| --tabpfn-url URL [--platform azure] [--tabpfn-key-stdin] [--aws-profile NAME] [--sagemaker-s3 S3_URI] [--check-only]]` |
