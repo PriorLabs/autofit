@@ -274,9 +274,11 @@ def test__pi_guard__caps_commands_and_hands_over_steers(tmp_path: Path) -> None:
         "steerHook": steer_hook.__file__,
         "codeEnv": "AUTOFIT_STEER_CODE",
     }
+    # Pi loads the package's `.js` as a module; Node does so by the name `.mjs`.
+    shutil.copyfile(pi.GUARD, tmp_path / "guard.mjs")
     script = tmp_path / "try.mjs"
     script.write_text(
-        f"import guard from {json.dumps(pi.GUARD.as_uri())}\n"
+        "import guard from './guard.mjs'\n"
         "const on = {}\n"
         "guard({ on: (name, handler) => { on[name] = handler } })\n"
         "const timeout = (toolName, input) => {\n"
@@ -292,9 +294,8 @@ def test__pi_guard__caps_commands_and_hands_over_steers(tmp_path: Path) -> None:
         "  second: (await on.tool_result(result)) ?? null }))\n"
     )
 
-    # Node loads the package's `.js` as a module here, as Pi does.
     out = subprocess.run(
-        ["node", "--experimental-default-type=module", str(script)],
+        ["node", str(script)],
         env={
             **os.environ,
             "AUTOFIT_PI_GUARD": json.dumps(guard),
