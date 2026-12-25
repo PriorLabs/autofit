@@ -483,7 +483,7 @@ class Pi(Agent):
         if chosen is None:
             detail = "Pi has no default model saved"
             fix = (
-                "Pick a model once with /model in Pi, or name one "
+                "Save one in Pi (/model, highlight it, Ctrl+S), or name one "
                 "(`pi/<provider>/<model>`)."
             )
             return [*rows, Check("pi_login", False, detail, fix)], None
