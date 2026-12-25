@@ -210,6 +210,22 @@ def test__pi__not_ready__says_how_to_sign_in(
         agent.ready("pi/openai/gpt-6.3-astra")
 
 
+def test__pi__checks_without_a_saved_model__ready_when_pi_picks_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = agents.by_name("pi")
+
+    install(tmp_path, monkeypatch, default=None, picks=("hf", "org/kimi"))
+    rows, account = agent.checks()
+    assert (rows[-1].name, rows[-1].ok, account) == ("pi_login", True, "api_key")
+    assert "hf/org/kimi" in rows[-1].detail
+
+    # Signed in nowhere: a run could not start.
+    install(tmp_path, monkeypatch, default=None)
+    rows, account = agent.checks()
+    assert (rows[-1].name, rows[-1].ok, account) == ("pi_login", False, None)
+
+
 @pytest.mark.parametrize(
     ("found", "account"),
     [

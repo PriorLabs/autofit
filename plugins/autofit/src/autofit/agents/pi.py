@@ -110,6 +110,35 @@ def saved_default() -> tuple[str, str] | None:
     return str(provider), str(model)
 
 
+def automatic(exe: str) -> tuple[str, str] | None:
+    """The provider and model Pi picks when no default is saved, or None.
+
+    It takes one the user is signed in for, asked the way the agent's Pi starts.
+    """
+    try:
+        out = subprocess.run(
+            [exe, "--mode", "rpc", *ISOLATED],
+            input='{"type": "get_state"}\n',
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.stdout.split("\n"):
+        try:
+            answer = json.loads(line)
+            if answer["command"] != "get_state":
+                continue
+            model = answer["data"]["model"]
+            provider, name = str(model["provider"]), str(model["id"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        # What Pi says when it is signed in nowhere.
+        return None if provider == "unknown" else (provider, name)
+    return None
+
+
 def provider_model(model: str) -> tuple[str, str] | None:
     """The provider and model of `pi/<provider>/<model>`; None: Pi picks its own."""
     if model == DEFAULT:
@@ -460,7 +489,7 @@ class Pi(Agent):
             return None
 
     def checks(self) -> tuple[list[Check], str | None]:
-        """Pi found, recent enough, and signed in for the user's default model."""
+        """Pi found, recent enough, and signed in for the model `pi` alone runs."""
         from autofit.prerequisites import program_version
 
         try:
@@ -479,23 +508,28 @@ class Pi(Agent):
                 UPDATE_PI,
             ),
         ]
-        chosen = saved_default()
+        saved = saved_default()
+        # Without one a run starts too, on a model Pi picks.
+        chosen = saved or automatic(exe)
         if chosen is None:
-            detail = "Pi has no default model saved"
+            detail = "Pi has no default model saved and is not signed in"
             fix = (
-                "Save one in Pi (/model, highlight it, Ctrl+S), or name one "
-                "(`pi/<provider>/<model>`)."
+                "Sign in with `pi auth login <provider>`, then save a model in Pi "
+                "(/model, highlight it, Ctrl+S) or name one (`pi/<provider>/<model>`)."
             )
             return [*rows, Check("pi_login", False, detail, fix)], None
-        found = auth(exe, DEFAULT)
-        ready = found.get("status") == "ready"
         name = "/".join(chosen)
+        model = f"{PREFIX}{name}"
+        found = auth(exe, model)
+        ready = found.get("status") == "ready"
+        if saved is None:
+            name += ", which it picks as no default is saved"
         rows.append(
             Check(
                 "pi_login",
                 ready,
                 f"Pi signed in for {name}" if ready else f"Pi cannot run {name}",
-                None if ready else self._not_ready(DEFAULT, found),
+                None if ready else self._not_ready(model, found),
             )
         )
         return rows, account_of(found)

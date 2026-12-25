@@ -6,8 +6,8 @@ then settles, as Pi does. Pseudo-events act instead: `{"type": "_wait_abort"}`
 waits for an `abort`, `{"type": "_hang_hard"}` ignores everything until it is
 killed, `{"type": "_exit"}` quits with an error on stderr, and
 `{"type": "_refuse"}` refuses the prompt. `get_session_stats` answers `stats`.
-`pi auth check` answers `STUB_AUTH`. The argv, the environment and every command go
-to a log the test reads.
+`pi auth check` answers `STUB_AUTH`, and `get_state` the model in `STUB_PICKS`. The
+argv, the environment and every command go to a log the test reads.
 """
 
 from __future__ import annotations
@@ -34,6 +34,12 @@ if sys.argv[1:] == ["--version"]:
     sys.exit(0)
 if sys.argv[1:3] == ["auth", "check"]:
     print(os.environ["STUB_AUTH"])
+    sys.exit(0)
+
+if "--system-prompt" not in sys.argv:  # asked for the model it picks
+    model = json.loads(os.environ["STUB_PICKS"])
+    data = {{"model": model}}
+    print(json.dumps({{"type": "response", "command": "get_state", "data": data}}))
     sys.exit(0)
 
 log = open(os.environ["STUB_LOG"], "a")
@@ -174,8 +180,12 @@ def install(
     stats: dict | None = None,
     auth: dict = READY,
     default: tuple[str, str] | None = ("anthropic", "claude-opus-5-6"),
+    picks: tuple[str, str] = ("unknown", "unknown"),
 ) -> None:
-    """The stub as `pi`, with `default` as the model the user's Pi starts with."""
+    """The stub as `pi`, with `default` as the model the user's Pi starts with.
+
+    `picks` is the one it takes when none is saved.
+    """
     script = tmp_path / "pi_stub"
     script.write_text(_SCRIPT.format(python=sys.executable))
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -183,6 +193,8 @@ def install(
     monkeypatch.setenv("STUB_TURNS", json.dumps(turns or []))
     monkeypatch.setenv("STUB_STATS", json.dumps(stats))
     monkeypatch.setenv("STUB_AUTH", json.dumps(auth))
+    model = {"provider": picks[0], "id": picks[1]}
+    monkeypatch.setenv("STUB_PICKS", json.dumps(model))
     monkeypatch.setenv("STUB_LOG", str(tmp_path / "stub_log.jsonl"))
     home = tmp_path / "pi-agent"
     home.mkdir(exist_ok=True)
