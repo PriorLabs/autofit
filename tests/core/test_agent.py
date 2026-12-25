@@ -768,6 +768,8 @@ def test__run_agent_loop__context__signed_in_the_first_prompt_not_read_from_the_
 def test__cost__each_allowed_model__priced() -> None:
     usage = {"input": 1_000_000, "output": 1_000_000}
     for each in agents.AGENTS:
+        if each.name == "pi":  # Pi prices each response itself
+            continue
         assert set(each.prices) == set(each.models)
     assert agents.by_name("claude").cost("claude-fable-5-2", usage) == 48.0
     assert agents.by_name("claude").cost("claude-opus-5-6", usage) == 24.0

@@ -314,6 +314,11 @@ A run uses two paid services:
   `codex exec` process instead, on your Codex sign-in: your ChatGPT plan or an
   OpenAI API key. Codex reports its spend only as each turn ends, so the
   spend shows late and a spending cap is not available with it.
+- **Or Pi.** With `pi/<provider>/<model>` (`pi` alone: the model your Pi starts
+  with), the agent is a `pi --mode rpc` process instead, on the sign-in or key
+  your Pi has for that provider. Pi prices each response itself; a model it has
+  no price for, such as a local one, counts as free, so a spending cap does not
+  hold on it.
 - **TabPFN API.** Every experiment fits and scores its folds on the API, which
   is [metered](https://docs.priorlabs.ai/api/metering).
 
@@ -323,7 +328,7 @@ or set a cap on the agent's spend (`--max-cost` on the command line).
 ## What runs on your machine
 
 Autofit's agent runs without permission prompts and without a sandbox, in
-Claude Code and in Codex alike: it writes and runs Python and shell commands
+Claude Code, Codex and Pi alike: it writes and runs Python and shell commands
 without asking you, and nothing stops those commands from reaching the network
 or writing outside the session's folder. It works in the session's folder under
 `~/.autofit/sessions`, but it runs with your environment, so it can see the environment variables of the
@@ -377,6 +382,23 @@ Codex takes no message during a turn, so the messages you send reach it after
 the experiment it is running, printed with that experiment's output, or with its
 next turn. The report summary on Codex runs with its shell turned off, in an
 empty folder, with no Autofit tokens in its environment.
+
+### How the agent runs on Pi
+
+With a Pi model, Autofit runs `pi --mode rpc` in the session's folder, one process
+for the run:
+
+- `--no-extensions`, `--no-skills`, `--no-prompt-templates`, `--no-context-files`,
+  `--no-mcp` and `--no-approve`: none of your own extensions, skills, `AGENTS.md`
+  files, MCP servers or project settings apply to it. Your sign-ins,
+  `models.json` and `settings.json` do; a provider that an extension of yours
+  registers is not available.
+- `--extension` with one extension of Autofit's own, which caps each command's
+  time, except for experiment runs, and hands the agent the messages you send it.
+- `--tools read,bash,edit,write` and `--no-session`.
+
+Like the others, it runs commands without asking you and without a sandbox, with
+your whole environment.
 
 ### What the plugin does in your Claude Code
 

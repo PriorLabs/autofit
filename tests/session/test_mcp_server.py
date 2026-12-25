@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -220,6 +221,17 @@ def test__mcp_server__agent_choices__the_agents_models_and_efforts() -> None:
     for name in ("start_session", "continue_session"):
         props = tools[name].input_schema["properties"]
         assert "agent_model" in props and "effort" in props
+        # Pi's models are open-ended: any `pi/<provider>/<model>`.
+        patterns = [
+            c["pattern"] for c in props["agent_model"]["anyOf"] if "pattern" in c
+        ]
+        assert [
+            bool(re.match(patterns[0], m)) for m in ("pi/a/b:c", "pi/a", "gpt-9")
+        ] == [
+            True,
+            False,
+            False,
+        ]
 
 
 def test__continue_session__model_and_effort__passed_on(
