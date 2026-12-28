@@ -1364,7 +1364,11 @@ numbers from it as they are.
   a post-processing step, and for one on their own TabPFN endpoint, since a
   recipe fits through the TabPFN API. Do not offer it for such a session; when
   they ask, say so and point to `predict`. A session scored on a `fold` column
-  exports: the recipe leaves that column out, as the model does.
+  exports: the recipe leaves that column out, as the model does. A recipe is
+  for the TabPFN API only, also when it runs: on a machine where Autofit is set
+  to their own endpoint it stops before it reads any data and says so, and it
+  sends no rows to the API from there. Say that when they plan to run a recipe
+  on such a machine.
 - When they ask how to predict by themselves, answer by place, in a few lines,
   and do not call one way the recommended one:
   - On this machine: `autofit predict -s ID new.csv`. It uses the fitted model,

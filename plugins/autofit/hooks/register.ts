@@ -2547,8 +2547,9 @@ export function register(on: On, _options: PluginOptions = {}) {
       if (run.exitCode === 0) {
         return { text: `${said}\n\nHere: say "open the notebook", and Claude opens it in your browser.` }
       }
-      // A recipe they edited: the CLI's own advice is a flag, which this command does not take.
-      const kept = /^(.*is there with other content[^:]*): pass --force/s.exec(said)
+      // A recipe they edited: the CLI's own advice is a flag, which this command does not take. Read from the
+      // CLI's own line, not from `said`, which is cut at 300 characters: a long path would lose the advice.
+      const kept = /^(?:autofit[\w ]*: )?(.* is there with other content[^:\n]*): pass --force/m.exec(run.stderr || run.stdout)
       return { text: kept ? `${kept[1]}.\n\nHere: say "replace it", and Claude exports it again over that file.` : said }
     }
     if (READ_VERBS.has(verb)) {

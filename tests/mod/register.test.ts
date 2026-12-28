@@ -431,8 +431,10 @@ function world(on: On, current: () => Status | null, options: Options = {}) {
       if (experiment === '99') {
         return { exitCode: 1, stdout: '', stderr: "autofit export: no experiment '99' in this session" }
       }
-      if (experiment === '2') {
-        return { exitCode: 1, stdout: '', stderr: 'autofit export: recipe.py is there with other content (edited, or another model): pass --force to replace it, or -o to write another file' }
+      if (experiment === '2' || experiment === '3') {
+        // Experiment 3's recipe sits in a folder whose path is longer than the 300 characters an error is cut at.
+        const file = experiment === '2' ? 'recipe.py' : `/${'deep/'.repeat(70)}recipe.py`
+        return { exitCode: 1, stdout: '', stderr: `autofit export: ${file} is there with other content (edited, or another model): pass --force to replace it, or -o to write another file` }
       }
       return { exitCode: 0, stdout: `Wrote recipe.py: ${experiment}\n`, stderr: '' }
     }
@@ -1386,16 +1388,21 @@ describe('/af', () => {
     const refused = await $.command.run(typed('export 99'))
     const two = await $.command.run(typed('export 6 7'))
     const edited = await $.command.run(typed('export 2'))
+    const editedDeep = await $.command.run(typed('export 3'))
 
     expect(refused.text).toContain("no experiment '99' in this session")
     expect(refused.text).not.toContain('Here:')
     expect(edited.text).toBe(
       'recipe.py is there with other content (edited, or another model).\n\nHere: say "replace it", and Claude exports it again over that file.',
     )
+    expect(editedDeep.text).toBe(
+      `/${'deep/'.repeat(70)}recipe.py is there with other content (edited, or another model).\n\nHere: say "replace it", and Claude exports it again over that file.`,
+    )
     expect(two.text).toContain('/af export [experiment number or name]')
     expect(w.runs.filter((run) => run[1] === 'export')).toEqual([
       ['autofit', 'export', '--experiment', '99', '-s', 'a1b2c3'],
       ['autofit', 'export', '--experiment', '2', '-s', 'a1b2c3'],
+      ['autofit', 'export', '--experiment', '3', '-s', 'a1b2c3'],
     ])
   })
 
