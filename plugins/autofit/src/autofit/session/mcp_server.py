@@ -780,14 +780,22 @@ def export_recipe(
         raise ValueError(
             f"output_dir must be the absolute path of a folder, not {output_dir!r}"
         )
-    return control.export(
-        session_id,
-        experiment=experiment,
-        output=folder,
-        force=replace,
-        absolute=True,
-        session_root=_root,
-    )
+    from autofit.session.export import RecipeExists
+
+    try:
+        return control.export(
+            session_id,
+            experiment=experiment,
+            output=folder,
+            force=replace,
+            absolute=True,
+            session_root=_root,
+        )
+    except RecipeExists as e:
+        raise ValueError(
+            f"{e}. Tell the user, and set `replace` only after they said to "
+            "replace it; another `output_dir` writes a second copy."
+        ) from None
 
 
 @_tool

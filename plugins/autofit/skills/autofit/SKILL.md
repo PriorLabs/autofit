@@ -1329,8 +1329,11 @@ numbers from it as they are.
 - To use the model outside Autofit (another machine, a scheduled job, their own
   code): `export_recipe`. It writes one marimo notebook with the experiments'
   feature code, their weights and the code that fits and predicts; it is a
-  script too. Ask which model they want: the final model (the default), or one
-  experiment by number or name, such as the best single one. Give their folder
+  script too. Export the final model when they say "the model", "this model",
+  "the final model" or name none. Export one experiment when they name it by
+  number or name; "the best one" is the best single experiment, and say so
+  when that is not the final model. Ask which model only when what they said
+  fits more than one. Give their folder
   as `output_dir`; the tool names the file, so each model of a session gets a
   file of its own. It keeps a file that is there with other content: tell the
   user, and pass `replace` only when they say to replace it, since they may

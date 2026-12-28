@@ -339,6 +339,28 @@ def test__export_recipe__experiment_and_folder__passed_on_for_full_paths(
     assert (seen["force"], seen["absolute"]) == (False, True)
 
 
+def test__export_recipe__file_there_with_other_content__names_the_tools_own_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from autofit.session import control
+    from autofit.session.export import RecipeExists
+
+    def export(*args: object, **kwargs: object) -> dict:
+        raise RecipeExists("recipe.py is there with other content (edited)")
+
+    monkeypatch.setattr(control, "export", export)
+
+    with pytest.raises(ToolError) as refused:
+        mcp_server.export_recipe("abc123", str(tmp_path))
+
+    assert "recipe.py is there with other content (edited). Tell the user" in str(
+        refused.value
+    )
+    assert "`replace`" in str(refused.value) and "--force" not in str(refused.value)
+
+
 @pytest.mark.parametrize("output_dir", ["", "recipes", "/no/such/folder/recipe.py"])
 def test__export_recipe__not_the_absolute_path_of_a_folder__refused(
     monkeypatch: pytest.MonkeyPatch, output_dir: str
