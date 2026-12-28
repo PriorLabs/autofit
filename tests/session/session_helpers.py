@@ -20,6 +20,10 @@ from typing import IO
 
 import numpy as np
 import pandas as pd
+import pytest
+from fake_tabpfn import FakeTabPFNClassifier, FakeTabPFNRegressor
+
+from autofit.core import models
 
 TESTS = Path(__file__).parent
 FAKE_CLAUDE = TESTS / "fake_claude.py"
@@ -231,3 +235,37 @@ class HostHarness:
         self.host.close()
         hooks.reset()
         self.host.events_log.close()
+
+
+def fit_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tables: dict[str, str] | None = None,
+    table_keys: dict[str, str] | None = None,
+    *,
+    csv: Path | None = None,
+    target: str = "churn",
+    config: dict | None = None,
+) -> Path:
+    """A fitted session in `tmp_path`: churn data, unless `csv` and its `target`."""
+    for key, value in fake_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setitem(models.MODEL_REGISTRY, "tabpfn", FakeTabPFNClassifier)
+    monkeypatch.setitem(models.MODEL_REGISTRY, "tabpfn-regressor", FakeTabPFNRegressor)
+    h = HostHarness(tmp_path / "session")
+    try:
+        csv = csv or churn_csv(tmp_path / "train.csv", ids=bool(tables))
+        h.request(
+            {
+                "type": "fit",
+                "data": {"csv": str(csv), "target": target}
+                | ({"tables": tables} if tables else {})
+                | ({"table_keys": table_keys} if table_keys else {}),
+                "config": config or CONFIG,
+            },
+        )
+        result = h.wait_for(lambda e: e["type"] in ("fit.result", "fit.error"))
+    finally:
+        h.close()
+    assert result["type"] == "fit.result", result.get("message")
+    return tmp_path / "session"

@@ -1701,6 +1701,42 @@ def csv_cells(path: str | Path, *, up_to: int | None = None) -> int:
     return rows * columns
 
 
+def export(
+    ref: str | None,
+    *,
+    experiment: str | None = None,
+    output: str | Path | None = None,
+    force: bool = False,
+    absolute: bool = False,
+    session_root: str | Path | None = None,
+) -> dict:
+    """Write the session's model as a recipe: one notebook that fits and predicts.
+
+    The final model, or with `experiment` (a number, name or folder) that
+    experiment alone. `output` is the file to write, or the folder for a file
+    named after the recipe; without it, the current folder
+    (`export.export_recipe`). A file that is there with other content is replaced
+    only with `force`. With `absolute`, the commands in the answer name their
+    files by full paths.
+    """
+    from autofit.session import export as recipes
+
+    info = sessions.find_session(ref, session_root)
+    out = recipes.export_recipe(
+        info.session_dir, experiment, output, force=force, absolute=absolute
+    )
+    text = (
+        f"Wrote {out['recipe']}\n{out['exported']}\n\n"
+        "Next:\n"
+        f"  Open the notebook     {out['open']}\n"
+        f"  Run it on new rows    {out['command']}\n"
+        "                        (the API key: TABPFN_TOKEN, or your Autofit sign-in)"
+    )
+    if "warning" in out:
+        text += f"\n\n{out['warning']}"
+    return {"session_id": info.session_id, **out, "text": text}
+
+
 def predict(
     ref: str | None,
     data: str | Path,

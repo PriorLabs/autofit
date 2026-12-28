@@ -18,6 +18,7 @@ from session_helpers import (
     call_cost,
     churn_csv,
     fake_env,
+    fit_session,
     orders_csv,
     yes_no,
 )
@@ -33,53 +34,19 @@ from autofit.session import scoring, sessions
 @pytest.fixture
 def fitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A fitted churn session; returns its directory."""
-    return _fit_session(tmp_path, monkeypatch)
+    return fit_session(tmp_path, monkeypatch)
 
 
 @pytest.fixture
 def fitted_with_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A fitted churn session with `orders` joined on `customer_id`; its dir."""
     orders = orders_csv(tmp_path / "orders.csv")
-    return _fit_session(
+    return fit_session(
         tmp_path,
         monkeypatch,
         tables={"orders": str(orders)},
         table_keys={"orders": "customer_id"},
     )
-
-
-def _fit_session(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    tables: dict[str, str] | None = None,
-    table_keys: dict[str, str] | None = None,
-    *,
-    csv: Path | None = None,
-    target: str = "churn",
-    config: dict | None = None,
-) -> Path:
-    """A fitted session in `tmp_path`: churn data, unless `csv` and its `target`."""
-    for key, value in fake_env(tmp_path).items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setitem(models.MODEL_REGISTRY, "tabpfn", FakeTabPFNClassifier)
-    monkeypatch.setitem(models.MODEL_REGISTRY, "tabpfn-regressor", FakeTabPFNRegressor)
-    h = HostHarness(tmp_path / "session")
-    try:
-        csv = csv or churn_csv(tmp_path / "train.csv", ids=bool(tables))
-        h.request(
-            {
-                "type": "fit",
-                "data": {"csv": str(csv), "target": target}
-                | ({"tables": tables} if tables else {})
-                | ({"table_keys": table_keys} if table_keys else {}),
-                "config": config or CONFIG,
-            },
-        )
-        result = h.wait_for(lambda e: e["type"] in ("fit.result", "fit.error"))
-    finally:
-        h.close()
-    assert result["type"] == "fit.result", result.get("message")
-    return tmp_path / "session"
 
 
 def test__predict_csv__new_rows__labels_and_probabilities(
@@ -163,7 +130,7 @@ def test__score_csv__regression_rows_without_a_target__left_out_and_counted(
     rows = pd.DataFrame({"a": a, "b": rng.normal(0, 1, 260), "price": price})
     rows.iloc[:200].to_csv(tmp_path / "train.csv", index=False)
     rows.iloc[200:].to_csv(tmp_path / "test.csv", index=False)
-    session = _fit_session(
+    session = fit_session(
         tmp_path,
         monkeypatch,
         csv=tmp_path / "train.csv",
@@ -187,7 +154,7 @@ def test__score_csv__integer_labels_and_a_blank__the_metric_gets_integers(
         rows = pd.read_csv(churn_csv(tmp_path / name, n=n))
         rows["churn"] = rows["churn"].astype(int)
         rows.to_csv(tmp_path / name, index=False)
-    session = _fit_session(tmp_path, monkeypatch, csv=tmp_path / "train.csv")
+    session = fit_session(tmp_path, monkeypatch, csv=tmp_path / "train.csv")
     test, _ = _blank_first_targets(tmp_path / "test.csv", "churn", 3)
     seen = []
     call_metric = scoring._call_metric
@@ -529,7 +496,7 @@ def test__load_model__in_a_fresh_process__predicts_what_the_fitted_model_did(
         dump(path, obj)
 
     monkeypatch.setattr(host_mod, "_dump", keep_the_model)
-    session = _fit_session(tmp_path, monkeypatch)
+    session = fit_session(tmp_path, monkeypatch)
     new = churn_csv(tmp_path / "new.csv", n=50)
     expected = saved["model"].predict_proba(pd.read_csv(new).drop(columns=["churn"]))
 
@@ -1139,7 +1106,7 @@ SAMPLE_WEIGHT_COLUMN = "tenure"
 def score(y_true, y_pred, y_proba, sample_weight=None):
     return np.average(np.asarray(y_true) == y_pred, weights=sample_weight)
 """)
-    session = _fit_session(
+    session = fit_session(
         tmp_path,
         monkeypatch,
         config={**CONFIG, "metric": None, "metric_file": str(metric)},

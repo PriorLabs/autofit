@@ -51,6 +51,8 @@ autofit-mcp = "autofit.session.mcp_server:main"
 
 [dependency-groups]
 dev = [
+    # Runs the recipes `autofit export` writes: marimo notebooks.
+    "marimo>=0.26.1",
     "pytest>=9.1.1",
     "pytest-timeout>=2.4",
     "pytest-xdist>=3.8",
