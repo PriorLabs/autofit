@@ -1338,16 +1338,25 @@ numbers from it as they are.
   file of its own. It keeps a file that is there with other content: tell the
   user, and pass `replace` only when they say to replace it, since they may
   have edited it. `/af export` keeps such a file too, and tells the user to say
-  "replace it": export that model again with `replace` then. Then say where the
-  file is, and that the agent wrote the
-  feature code in it, so they should read it before they run it elsewhere.
-  Offer both to open it as a notebook and to run it on a file of new rows. Then
-  ask, in an AskUserQuestion call of its own, whether to check the recipe now:
-  the question says that the check runs the recipe once and compares its
-  predictions with the model it was exported from on 200 training rows, and
-  that it usually takes under a minute, longer the first time and on a large
-  table; the options are "Check it" and "Not now". Do not make them copy a
-  command when you can run it:
+  "replace it": export that model again with `replace` then.
+
+  After the export, in this order:
+  1. Ask at once, in an AskUserQuestion call of its own and before any message
+     about the file, whether to check the recipe now. The question names the
+     file, says that the check runs the recipe once and compares its
+     predictions with the model it was exported from on 200 training rows, and
+     that it usually takes under a minute, longer the first time and on a
+     large table. The options are "Check it" and "Not now".
+  2. Run the check if they picked it.
+  3. Then write one message, whatever they picked. It says where the file is
+     and which model it holds, gives the check's result if it ran, says that
+     Autofit's agent wrote the feature code in it, so they should read it
+     before they run it elsewhere, and offers both to open it as a notebook
+     and to run it on a file of new rows. A message that answers another
+     question of theirs (what another machine needs, for example) still has
+     all of these.
+
+  Do not make them copy a command when you can run it:
   - To check it (their pick, or when they say "check it" after `/af export` or
     for a recipe they edited): `check_recipe` with the recipe's path. Pass on
     its `text`, which names the model it compared with. When it is an error that
