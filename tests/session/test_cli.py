@@ -671,6 +671,26 @@ def test__main__quote__the_tables_tokens_on_all_folds_and_on_one(
     assert "One fold is recommended: a budget of 20 fits on it in what is" in out
 
 
+def test__export__file_there_with_other_content__says_which_flags_replace_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from autofit.session import control
+    from autofit.session.export import RecipeExists
+
+    def export(ref: str | None, **kwargs: object) -> dict:
+        raise RecipeExists("recipe.py is there with other content (edited)")
+
+    monkeypatch.setattr(control, "export", export)
+
+    code = main(["export"])
+
+    assert code == 1
+    assert capsys.readouterr().err.strip() == (
+        "autofit export: recipe.py is there with other content (edited): pass "
+        "--force to replace it, or -o to write another file"
+    )
+
+
 def test__export__experiment_and_output__to_control(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

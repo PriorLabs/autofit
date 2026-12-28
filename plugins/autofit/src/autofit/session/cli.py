@@ -295,13 +295,20 @@ def _run(args: argparse.Namespace) -> dict | list:
             session_root=root,
         )
     if args.command == "export":
-        return control.export(
-            args.session,
-            experiment=args.experiment,
-            output=args.output,
-            force=args.force,
-            session_root=root,
-        )
+        from autofit.session.export import RecipeExists
+
+        try:
+            return control.export(
+                args.session,
+                experiment=args.experiment,
+                output=args.output,
+                force=args.force,
+                session_root=root,
+            )
+        except RecipeExists as e:
+            raise ValueError(
+                f"{e}: pass --force to replace it, or -o to write another file"
+            ) from None
     if args.command == "score":
         return control.score(
             args.session,

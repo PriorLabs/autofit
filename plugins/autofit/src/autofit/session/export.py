@@ -61,6 +61,14 @@ _HOVER = (
 )
 
 
+class RecipeExists(ValueError):
+    """A recipe was not written: its file is there with other content.
+
+    It says the fact alone. How to replace the file depends on who asked (a flag
+    in a shell, an argument of a tool), so each caller adds that.
+    """
+
+
 def export_recipe(
     session_dir: str | Path,
     experiment: str | None = None,
@@ -81,8 +89,8 @@ def export_recipe(
 
     Raises ValueError for a session a recipe cannot reproduce, for one saved
     with other versions than the ones here, for an experiment whose script no
-    longer builds the pipeline the session scored, and, without `force`, for a
-    file that is there with other content.
+    longer builds the pipeline the session scored, and RecipeExists, without
+    `force`, for a file that is there with other content.
     """
     session_dir = Path(session_dir)
     meta = sessions.read_meta_strict(session_dir)
@@ -180,9 +188,8 @@ def export_recipe(
     except SyntaxError as e:
         raise ValueError(f"the recipe would not be valid Python: {e}") from e
     if path.exists() and not force and path.read_text() != text:
-        raise ValueError(
-            f"{path} is there with other content (edited, or another model): pass "
-            "--force to replace it, or -o to write another file"
+        raise RecipeExists(
+            f"{path} is there with other content (edited, or another model)"
         )
     path.write_text(text)
     return {

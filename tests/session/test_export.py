@@ -622,7 +622,7 @@ def test__export__file_there_with_other_content__kept_unless_forced(
     written = recipe.read_text()
     recipe.write_text(written + "# my change\n")
 
-    with pytest.raises(ValueError, match="is there with other content"):
+    with pytest.raises(recipes.RecipeExists, match=r"other content \(.*\)$"):
         export_recipe(churn, output=recipe)
     assert recipe.read_text() == written + "# my change\n"
 
