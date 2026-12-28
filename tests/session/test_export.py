@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from session_helpers import CONFIG, churn_csv, fit_session
-from sklearn.base import clone
+from sklearn.base import BaseEstimator, TransformerMixin, clone
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder
 
@@ -650,6 +650,30 @@ def test__recipe__no_token_variable__uses_the_sign_in_or_stops(
     assert signed_in.returncode == 0, signed_in.stderr
 
 
+def test__recipe__autofit_set_to_an_own_endpoint__stops_before_it_reads_any_data(
+    churn: Path, tmp_path: Path
+) -> None:
+    export_recipe(churn, output=tmp_path / "recipe.py")
+    env = {**os.environ, settings.URL_VARIABLE: "http://gpu-box:8080"}
+
+    run = _run(tmp_path / "recipe.py", "--train", "no.csv", "none.csv", env=env)
+    from_code = subprocess.run(
+        [sys.executable, "-c", "from recipe import build_model; build_model()"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert run.returncode == 1
+    assert run.stderr.strip().startswith(
+        "This machine's Autofit is set to your own TabPFN endpoint. A recipe fits "
+        "through the Prior Labs TabPFN API, so it does not run here."
+    )
+    assert from_code.returncode == 1
+    assert "RuntimeError: This machine's Autofit is set to your own" in from_code.stderr
+
+
 def test__export__target_with_a_quote_and_a_percent__recipe_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -691,6 +715,41 @@ def _double(X: pd.DataFrame) -> pd.DataFrame:
 
 def _triple(X: pd.DataFrame) -> pd.DataFrame:
     return X * 3
+
+
+class _NeedsRows(BaseEstimator, TransformerMixin):
+    """A step that cannot be fitted on fewer than `rows` rows."""
+
+    def __init__(self, rows: int = 5) -> None:
+        self.rows = rows
+
+    def fit(self, X: pd.DataFrame, y: pd.Series | None = None) -> _NeedsRows:
+        if len(X) < self.rows:
+            raise ValueError(f"needs {self.rows} rows, got {len(X)}")
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        return X * 2
+
+
+@pytest.mark.parametrize(("needs", "fits"), [(5, True), (50, False)])
+def test__same__first_rows_cannot_be_fitted_alone__compared_on_all_rows(
+    monkeypatch: pytest.MonkeyPatch, needs: int, fits: bool
+) -> None:
+    monkeypatch.setattr(recipes, "_ROWWISE_CHECK_ROWS", 3)
+    X = pd.DataFrame({"a": np.arange(8.0)})
+    y = pd.Series([0, 1] * 4)
+    model = autofit.core.get_model("tabpfn")
+    built, saved = (
+        Pipeline([("features", _NeedsRows(needs)), ("model", clone(model))])
+        for _ in range(2)
+    )
+
+    if fits:
+        assert recipes._same(built, saved, X, y)
+    else:
+        with pytest.raises(ValueError, match="needs 50 rows, got 8"):
+            recipes._same(built, saved, X, y)
 
 
 @pytest.mark.parametrize(

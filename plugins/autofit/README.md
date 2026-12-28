@@ -447,7 +447,8 @@ settings and the blend, in one file. It runs as a script on a training CSV and n
 rows (`uv run af_recipe_<session>_<experiment>.py --train train.csv new.csv`), with the API
 key in `TABPFN_TOKEN` or your `autofit login` sign-in, and needs nothing from the session.
 It is not written for a session with lookup tables, a fixed test set or a post-processing
-step, or one on your own TabPFN endpoint; `autofit predict` covers those.
+step, or one on your own TabPFN endpoint; `autofit predict` covers those. A recipe is for
+the TabPFN API only: where Autofit is set to your own endpoint, it stops and says so.
 
 ```python
 from autofit.core import Autofit

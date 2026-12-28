@@ -347,7 +347,14 @@ def _member(directory: Path, weight: float, X: pd.DataFrame, y: pd.Series) -> di
         if k in _differing(model, saved_model)
     }
     model.set_params(**settings)
-    if not _same(built, saved, X, y):
+    try:
+        same = _same(built, saved, X, y)
+    except Exception as e:
+        raise ValueError(
+            f"{key}'s feature steps do not fit on the session's training rows, so "
+            f"the recipe cannot be compared with the session ({type(e).__name__}: {e})"
+        ) from e
+    if not same:
         raise ValueError(
             f"{key}'s script no longer builds the pipeline the session scored: "
             "it changed since the experiment ran"
@@ -417,7 +424,8 @@ def _differing(a: object, b: object) -> set[str]:
 def _same(built: Pipeline, saved: Pipeline, X: pd.DataFrame, y: pd.Series) -> bool:
     """Whether two pipelines have the same steps, settings and features.
 
-    The features are compared on the first training rows, fitted on those rows.
+    The features are compared on the first training rows, fitted on those rows,
+    or on all rows when the first ones cannot be fitted alone.
     """
     if [name for name, _ in built.steps] != [name for name, _ in saved.steps]:
         return False
@@ -430,14 +438,28 @@ def _same(built: Pipeline, saved: Pipeline, X: pd.DataFrame, y: pd.Series) -> bo
             return False
     if len(saved.steps) == 1:
         return True
-    X, y = X[:_ROWWISE_CHECK_ROWS], y[:_ROWWISE_CHECK_ROWS]
+    try:
+        made = _features(
+            (built, saved), X[:_ROWWISE_CHECK_ROWS], y[:_ROWWISE_CHECK_ROWS]
+        )
+    except Exception:  # noqa: BLE001 — whatever the agent's feature code raises
+        # The first rows alone may not fit (a class that only comes later). All
+        # rows do: the session fitted on them.
+        made = _features((built, saved), X, y)
+    return made[0].equals(made[1])
+
+
+def _features(
+    pipelines: tuple[Pipeline, ...], X: pd.DataFrame, y: pd.Series
+) -> list[pd.DataFrame]:
+    """The features each pipeline's steps make of `X`, fitted on it."""
     made = []
-    for pipeline in (built, saved):
+    for pipeline in pipelines:
         features = transform_steps(pipeline[:-1].fit(X, y), X)
         made.append(
             pd.DataFrame(features.toarray() if sparse.issparse(features) else features)
         )
-    return made[0].equals(made[1])
+    return made
 
 
 def _text(markdown: str) -> str:
@@ -491,7 +513,9 @@ def _notebook(
             "It fits on the training rows through the TabPFN API, predicts the new "
             f"rows and writes `new_rows.{slug}.predictions.csv`. The API key comes "
             "from the `TABPFN_TOKEN` environment variable, or from your "
-            "`autofit login` sign-in on this machine."
+            "`autofit login` sign-in on this machine. Where Autofit is set to your "
+            "own TabPFN endpoint, the recipe stops and says so: a recipe is for the "
+            "API only."
             + (
                 "\n\nThe session scored its experiments on the folds of the `fold` "
                 "column. The model does not read that column: the recipe ignores "
@@ -609,6 +633,7 @@ _SETUP = """with app.setup:
     from sklearn.base import BaseEstimator, clone
 
     # marimo keeps a name that starts with an underscore inside its cell.
+    from autofit import settings as autofit_settings
     from autofit.core.autofit import _align_to_fit_dtypes as align_to_fit_dtypes
     from autofit.core.autofit import _allnull_columns as allnull_columns
     from autofit.core.data import canonical_frame, canonical_target
@@ -620,6 +645,14 @@ _SETUP = """with app.setup:
     TASK = {task}
     # Names this recipe's predictions file, apart from Autofit's own.
     RECIPE = {slug}
+    # A recipe fits through the TabPFN API. Where Autofit is set to the user's own
+    # TabPFN endpoint it stops, so that no rows go to the API from there.
+    OWN_ENDPOINT = (
+        "This machine's Autofit is set to your own TabPFN endpoint. A recipe fits "
+        "through the Prior Labs TabPFN API, so it does not run here. Run it where "
+        "Autofit uses the API, or switch Autofit to the API with "
+        "`autofit configure --tabpfn-api`."
+    )
 """
 
 _BLEND = '''@app.class_definition
@@ -676,6 +709,8 @@ class Blend(BaseEstimator):
 _BUILD = '''@app.function
 def build_model():
     """The recipe's model, not fitted yet. `fit` and `predict` call the TabPFN API."""
+    if autofit_settings.endpoint() is not None:
+        raise RuntimeError(OWN_ENDPOINT)
     # Each experiment's pipeline, its weight, and the model settings Autofit saved
     # with it.
     members = [
@@ -718,6 +753,8 @@ def main():
         help="where to write (default: <new_rows>.<recipe>.predictions.csv)",
     )
     args = parser.parse_args()
+    if autofit_settings.endpoint() is not None:
+        sys.exit(OWN_ENDPOINT)
     if not tabpfn_token():
         sys.exit("No TabPFN API key: set TABPFN_TOKEN, or run `autofit login`.")
 
