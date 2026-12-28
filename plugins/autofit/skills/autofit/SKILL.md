@@ -1370,8 +1370,9 @@ numbers from it as they are.
       recipe (an edit broke it) or the machine (its packages, the key, the
       network). Do not call the recipe checked, and do not call it fine.
     - The check could not start (the training CSV has moved, Autofit is set to
-      their own endpoint here, the file is not a recipe of this session): not
-      checked, and nothing is known about the recipe.
+      their own endpoint here, the file is not a recipe of this session, or it
+      holds an earlier final model of it): not checked, and nothing is known
+      about the recipe.
   - To open it (also when they say "open the notebook" after `/af export`), run
     `open` from the result in the background: it starts marimo and opens the
     notebook in their browser. Say that the first start takes about half a

@@ -241,9 +241,9 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     (probabilities for classification), and which model it compared with
     (`against`).
 
-    Raises ValueError when the recipe is of another session, when Autofit is set
-    to the user's own endpoint here, when the recipe does not run, and when a
-    prediction differs or is missing.
+    Raises ValueError when the recipe is of another session or of an earlier
+    final model of it, when Autofit is set to the user's own endpoint here, when
+    the recipe does not run, and when a prediction differs or is missing.
     """
     session_dir, recipe = Path(session_dir), Path(recipe).resolve()
     meta = sessions.read_meta_strict(session_dir)
@@ -257,6 +257,24 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
             "This machine's Autofit is set to your own TabPFN endpoint. A recipe "
             "fits through the Prior Labs TabPFN API, so it cannot be checked here: "
             "run the check where Autofit uses the API"
+        )
+    exp = find_session_dir(session_dir / "work")
+    final = json.loads((exp / FINAL_MODEL_FILE).read_text())
+    final_weights = final["weights"] or {final["best"]: 1.0}
+    # A blend's recipe names only the session. After more experiments, or a pin,
+    # the session's final model is another one: the recipe is not wrong, but
+    # there is no model left to compare it with.
+    blended = {
+        key: float(weight)
+        for key, weight in re.findall(
+            r"^ +\(member_(\w+), ([\d.]+), ", recipe.read_text(), re.M
+        )
+    }
+    if number == "blend" and blended != final_weights:
+        raise ValueError(
+            f"{recipe} holds an earlier final model of session {session} "
+            f"({_weights(blended)}). The final model is now {_weights(final_weights)}: "
+            "export it again to check it"
         )
     data = meta["data"]
     csv = Path(data["csv"])
@@ -297,11 +315,9 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     X, _ = scoring._features(session_dir, new, training[0])
     against = "the session's final model"
     if number != "blend":
-        exp = find_session_dir(session_dir / "work")
         key = experiment_dir_name(exp, number, succeeded=True)
-        final = json.loads((exp / FINAL_MODEL_FILE).read_text())
         # A final model of that one experiment is fitted already.
-        if (final["weights"] or {final["best"]: 1.0}).keys() != {key}:
+        if final_weights.keys() != {key}:
             model, _ = scoring.experiment_model(model, key, training)
             against = f"the session's experiment {key}"
     labels, proba = model._outputs(X)
@@ -325,6 +341,13 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     raise ValueError(
         f"{recipe} does not predict as {against} does: {found}. Do not use it; "
         "`autofit feedback` reports this to the Autofit team"
+    )
+
+
+def _weights(weights: dict[str, float]) -> str:
+    """A model's experiments and their weights, in a sentence."""
+    return ", ".join(
+        f"{key} (weight {weight:g})" for key, weight in sorted(weights.items())
     )
 
 

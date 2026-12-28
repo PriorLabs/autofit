@@ -867,6 +867,28 @@ def test__check__recipe_that_leaves_predictions_out__an_error_not_an_agreement(
         recipes.check_recipe(session, recipe)
 
 
+def test__check__blend_of_an_earlier_final_model__named_as_that_not_as_wrong(
+    blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = export_recipe(blend, output=tmp_path / "recipe.py")["recipe"]
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", ("recipe-must-not-run",))
+
+    # The blend the recipe holds is the final model: the check goes on to run it.
+    with pytest.raises(FileNotFoundError, match="recipe-must-not-run"):
+        recipes.check_recipe(blend, recipe)
+
+    _edit(
+        next(blend.rglob(FINAL_MODEL_FILE)),
+        lambda final: final.update(weights={"001_baseline": 1.0, SCRIPTED: 1.0}),
+    )
+    with pytest.raises(ValueError) as stopped:
+        recipes.check_recipe(blend, recipe)
+
+    assert "holds an earlier final model of session" in str(stopped.value)
+    assert f"(001_baseline (weight 1), {SCRIPTED} (weight 3))" in str(stopped.value)
+    assert f"now 001_baseline (weight 1), {SCRIPTED} (weight 1)" in str(stopped.value)
+
+
 def test__check__autofit_set_to_an_own_endpoint__stops_before_the_recipe_runs(
     churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
