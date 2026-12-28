@@ -1708,6 +1708,7 @@ def export(
     output: str | Path | None = None,
     force: bool = False,
     absolute: bool = False,
+    check: bool = False,
     session_root: str | Path | None = None,
 ) -> dict:
     """Write the session's model as a recipe: one notebook that fits and predicts.
@@ -1717,7 +1718,9 @@ def export(
     named after the recipe; without it, the current folder
     (`export.export_recipe`). A file that is there with other content is replaced
     only with `force`. With `absolute`, the commands in the answer name their
-    files by full paths.
+    files by full paths. With `check`, the recipe then runs once and its
+    predictions are compared with the session's model's (`export.check_recipe`,
+    which calls the TabPFN API).
     """
     from autofit.session import export as recipes
 
@@ -1734,7 +1737,39 @@ def export(
     )
     if "warning" in out:
         text += f"\n\n{out['warning']}"
+    if check:
+        out["check"] = recipes.check_recipe(info.session_dir, out["recipe"])
+        text += f"\n\n{_checked(out['check'])}"
     return {"session_id": info.session_id, **out, "text": text}
+
+
+def _checked(result: dict) -> str:
+    """What a passed check of a recipe says (`export.check_recipe`)."""
+    return (
+        f"Checked: on {result['rows']} training rows the recipe predicts as "
+        f"{result['against']} does (largest difference "
+        f"{result['largest_difference']:.1e})."
+    )
+
+
+def check(recipe: str | Path, *, session_root: str | Path | None = None) -> dict:
+    """Run a recipe and compare its predictions with its session's model's.
+
+    The recipe names its session and model itself, so an edited or renamed
+    recipe is checked against the model it was exported from
+    (`export.check_recipe`, which calls the TabPFN API).
+    """
+    from autofit.session import export as recipes
+
+    session, _ = recipes.recipe_model(recipe)
+    info = sessions.find_session(session, session_root)
+    result = recipes.check_recipe(info.session_dir, recipe)
+    return {
+        "session_id": info.session_id,
+        "recipe": str(Path(recipe).resolve()),
+        **result,
+        "text": _checked(result),
+    }
 
 
 def predict(

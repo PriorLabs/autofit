@@ -15,12 +15,15 @@ import html
 import json
 import re
 import shlex
+import subprocess
+import tempfile
 import textwrap
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import cloudpickle
+import numpy as np
 import pandas as pd
 from scipy import sparse
 from sklearn.pipeline import Pipeline
@@ -37,7 +40,7 @@ from autofit.core.metrics import display_name
 from autofit.core.report_facts import build_facts
 from autofit.core.report_html import scores_chart
 from autofit.records import FINAL_MODEL_FILE, experiment_dir_name
-from autofit.session import sessions
+from autofit.session import scoring, sessions
 from autofit.session.progress import find_session_dir
 
 # The model settings Autofit sets outside an experiment's script: the seed
@@ -51,6 +54,11 @@ _MARIMO = "0.26.1"
 _REPOSITORY = "https://github.com/PriorLabs/autofit"
 # Where the Python package sits in that repository.
 _SUBDIRECTORY = "plugins/autofit"
+# `check_recipe`: the training rows it predicts, how far a number may be from the
+# session's model's, and the command that runs a recipe as its header says.
+_CHECK_ROWS = 200
+_CHECK_TOLERANCE = 1e-6
+_RUN_RECIPE = ("uv", "run")
 # The memory address in the text of a function: another one in every process.
 _ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 # `scores_chart` leaves a point's label to its page's stylesheet, which shows it on
@@ -203,6 +211,151 @@ def export_recipe(
             f"--train {_shell_path(data['csv'], absolute)} new_rows.csv"
         ),
     }
+
+
+def recipe_model(recipe: str | Path) -> tuple[str, str]:
+    """The session a recipe was exported from, and its model.
+
+    The model is an experiment's number, or `blend`. A recipe keeps both in its
+    `RECIPE` line, also after the file is renamed or edited.
+
+    Raises ValueError for a file without that line.
+    """
+    # The model has no underscore in it; a session's id may.
+    named = re.search(r"^ +RECIPE = '(.+)_([^_']+)'$", Path(recipe).read_text(), re.M)
+    if named is None:
+        raise ValueError(f"{recipe} is not a recipe that `autofit export` wrote")
+    return named[1], named[2]
+
+
+def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
+    """Run a recipe and compare its predictions with the session's model's.
+
+    The recipe runs as its command does (`uv run`), fits on the session's
+    training CSV and predicts that file's first rows. The model the recipe was
+    exported from (`recipe_model`) predicts the same rows: the session's final
+    model, or one experiment. This calls the TabPFN API: a fit for each of the
+    recipe's experiments, and one for an experiment outside the final model.
+
+    Returns the number of rows, the largest difference between two predictions
+    (probabilities for classification), and which model it compared with
+    (`against`).
+
+    Raises ValueError when the recipe is of another session or of an earlier
+    final model of it, when Autofit is set to the user's own endpoint here, when
+    the recipe does not run, and when a prediction differs or is missing.
+    """
+    session_dir, recipe = Path(session_dir), Path(recipe).resolve()
+    meta = sessions.read_meta_strict(session_dir)
+    session, number = recipe_model(recipe)
+    if session != meta["session_id"]:
+        raise ValueError(f"{recipe} is a recipe of session {session}")
+    # A recipe stops where Autofit is set to an own endpoint, and the session's
+    # model would be refused there: say why, before either runs.
+    if settings.endpoint() is not None:
+        raise ValueError(
+            "This machine's Autofit is set to your own TabPFN endpoint. A recipe "
+            "fits through the Prior Labs TabPFN API, so it cannot be checked here: "
+            "run the check where Autofit uses the API"
+        )
+    exp = find_session_dir(session_dir / "work")
+    final = json.loads((exp / FINAL_MODEL_FILE).read_text())
+    final_weights = final["weights"] or {final["best"]: 1.0}
+    # A blend's recipe names only the session. After more experiments, or a pin,
+    # the session's final model is another one: the recipe is not wrong, but
+    # there is no model left to compare it with. `EXPORTED` says which blend the
+    # recipe was exported as, also after an edit of the weights that run.
+    written = recipe.read_text()
+    recorded = re.search(r"^ +EXPORTED = (\{.*\})$", written, re.M)
+    if recorded:
+        blended = ast.literal_eval(recorded[1])
+    else:
+        # A recipe from before `EXPORTED` holds the blend in `build_model` only.
+        blended = {
+            key: float(weight)
+            for key, weight in re.findall(
+                r"^ +\(member_(\w+), ([\d.]+), ", written, re.M
+            )
+        }
+    if number == "blend" and blended != final_weights:
+        raise ValueError(
+            f"{recipe} holds an earlier final model of session {session} "
+            f"({_weights(blended)}). The final model is now {_weights(final_weights)}: "
+            "export it again to check it"
+        )
+    data = meta["data"]
+    csv = Path(data["csv"])
+    if not csv.is_file():
+        raise ValueError(
+            f"the check needs the session's training CSV, and {csv} is gone"
+        )
+    # The first rows as text, so the copy holds each value as the CSV writes it.
+    rows = pd.read_csv(csv, dtype=str, keep_default_na=False, nrows=_CHECK_ROWS)
+    with tempfile.TemporaryDirectory() as folder:
+        sample, got = Path(folder) / "rows.csv", Path(folder) / "predictions.csv"
+        rows.drop(columns=[data["target"]]).to_csv(sample, index=False)
+        run = subprocess.run(
+            [
+                *_RUN_RECIPE,
+                str(recipe),
+                "--train",
+                str(csv),
+                str(sample),
+                "-o",
+                str(got),
+            ],
+            capture_output=True,
+            text=True,
+            cwd=folder,
+        )
+        if run.returncode:
+            raise ValueError(
+                f"{recipe} did not run: {(run.stderr or run.stdout).strip()[-800:]}"
+            )
+        predicted = pd.read_csv(got)
+        # The rows as the recipe reads them: text columns of the training rows as text.
+        train = pd.read_csv(csv)
+        text = dict.fromkeys(train.select_dtypes(include="object").columns, str)
+        new = pd.read_csv(sample, dtype=text or None)
+    model = scoring.load_model(session_dir)
+    training = scoring._training(session_dir)
+    X, _ = scoring._features(session_dir, new, training[0])
+    against = "the session's final model"
+    if number != "blend":
+        key = experiment_dir_name(exp, number, succeeded=True)
+        # A final model of that one experiment is fitted already.
+        if final_weights.keys() != {key}:
+            model, _ = scoring.experiment_model(model, key, training)
+            against = f"the session's experiment {key}"
+    labels, proba = model._outputs(X)
+    if proba is None:
+        ours, theirs = predicted[["prediction"]].to_numpy(float), labels.reshape(-1, 1)
+    else:
+        columns = [f"proba_{label}" for label in model.classes_]
+        ours, theirs = predicted[columns].to_numpy(float), proba
+    # A missing prediction is no agreement, and a missing number compares as
+    # neither larger nor smaller than the tolerance.
+    blank = int(np.isnan(ours).any(axis=1).sum())
+    if len(predicted) != len(new):
+        found = f"it wrote {len(predicted)} predictions for {len(new)} training rows"
+    elif blank:
+        found = f"it wrote no prediction for {blank} of {len(new)} training rows"
+    else:
+        largest = float(np.abs(ours - theirs).max())
+        if largest <= _CHECK_TOLERANCE:
+            return {"rows": len(new), "largest_difference": largest, "against": against}
+        found = f"on {len(new)} training rows the largest difference is {largest:.2e}"
+    raise ValueError(
+        f"{recipe} does not predict as {against} does: {found}. Do not use it; "
+        "`autofit feedback` reports this to the Autofit team"
+    )
+
+
+def _weights(weights: dict[str, float]) -> str:
+    """A model's experiments and their weights, in a sentence."""
+    return ", ".join(
+        f"{key} (weight {weight:g})" for key, weight in sorted(weights.items())
+    )
 
 
 def _autofit_requirement() -> tuple[str, str | None]:
@@ -613,7 +766,8 @@ def _notebook(
         f'__generated_with = "{_MARIMO}"\napp = marimo.App()\n\n'
     )
     setup = (
-        _SETUP.replace("{target}", repr(target))
+        _SETUP.replace("{exported}", repr({m["key"]: m["weight"] for m in members}))
+        .replace("{target}", repr(target))
         .replace("{slug}", repr(slug))
         .replace("{features}", repr(features))
         .replace("{task}", repr(task))
@@ -645,6 +799,10 @@ _SETUP = """with app.setup:
     TASK = {task}
     # Names this recipe's predictions file, apart from Autofit's own.
     RECIPE = {slug}
+    # The experiments and their weights as exported. `autofit check` reads this
+    # record to see whether they are still the session's final model.
+    # `build_model` holds the weights that run.
+    EXPORTED = {exported}
     # A recipe fits through the TabPFN API. Where Autofit is set to the user's own
     # TabPFN endpoint it stops, so that no rows go to the API from there.
     OWN_ENDPOINT = (

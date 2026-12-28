@@ -1338,11 +1338,41 @@ numbers from it as they are.
   file of its own. It keeps a file that is there with other content: tell the
   user, and pass `replace` only when they say to replace it, since they may
   have edited it. `/af export` keeps such a file too, and tells the user to say
-  "replace it": export that model again with `replace` then. Then say where the
-  file is, and that the agent wrote the
-  feature code in it, so they should read it before they run it elsewhere.
-  Offer both to open it as a notebook and to run it on a file of new rows. Do
-  not make them copy a command when you can run it:
+  "replace it": export that model again with `replace` then.
+
+  After the export, in this order:
+  1. Ask at once, in an AskUserQuestion call of its own and before any message
+     about the file, whether to check the recipe now. The question names the
+     file, says that the check runs the recipe once and compares its
+     predictions with the model it was exported from on 200 training rows, and
+     that it usually takes under a minute, longer the first time and on a
+     large table. The options are "Check it" and "Not now".
+  2. Run the check if they picked it.
+  3. Then write one message, whatever they picked. It says where the file is
+     and which model it holds, gives the check's result if it ran, says that
+     Autofit's agent wrote the feature code in it, so they should read it
+     before they run it elsewhere, and offers both to open it as a notebook
+     and to run it on a file of new rows. A message that answers another
+     question of theirs (what another machine needs, for example) still has
+     all of these. After a check that found the recipe wrong or that the
+     recipe did not run, leave out the offer to run it: say what the check
+     found.
+
+  Do not make them copy a command when you can run it:
+  - To check it (their pick, or when they say "check it" after `/af export` or
+    for a recipe they edited): `check_recipe` with the recipe's path. Pass on
+    its `text`, which names the model it compared with. An error is one of
+    three kinds; say which:
+    - The recipe predicts otherwise (a difference, or rows without a
+      prediction): tell them not to use the recipe, and give the numbers the
+      error names.
+    - The recipe did not run: give the reason the error names. The cause is the
+      recipe (an edit broke it) or the machine (its packages, the key, the
+      network). Do not call the recipe checked, and do not call it fine.
+    - The check could not start (the training CSV has moved, Autofit is set to
+      their own endpoint here, the file is not a recipe of this session, or it
+      holds an earlier final model of it): not checked, and nothing is known
+      about the recipe.
   - To open it (also when they say "open the notebook" after `/af export`), run
     `open` from the result in the background: it starts marimo and opens the
     notebook in their browser. Say that the first start takes about half a
@@ -1404,6 +1434,7 @@ numbers from it as they are.
 | `session_results` | `autofit results -s ID` |
 | `predict` | `autofit predict -s ID new.csv [-o out.csv] [--experiment 7] [--table NAME=PATH]...` |
 | `export_recipe` | `autofit export -s ID [--experiment 7] [-o folder] [--force]` |
+| `check_recipe` | `autofit check recipe.py` |
 | `score_session` | `autofit score -s ID test.csv [--experiment 7]... [--table NAME=PATH]...` |
 | `check_setup` | `autofit doctor --tokens` |
 | `configure_tabpfn` | `autofit configure [--show \| --tabpfn-api \| --tabpfn-url URL [--platform azure] [--tabpfn-key-stdin] [--aws-profile NAME] [--sagemaker-s3 S3_URI] [--check-only]]` |

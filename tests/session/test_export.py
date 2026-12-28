@@ -370,6 +370,7 @@ def test__export__recipe__a_valid_marimo_notebook_with_a_chapter_for_each_experi
     # The chart of the session's experiments: a ring on each of the recipe's two.
     assert text.count("<svg ") == 1 and text.count('r="11"') == 2
     assert "this recipe 0.9100" in text
+    assert f"\n    EXPORTED = {{'001_baseline': 1.0, '{SCRIPTED}': 3.0}}\n" in text
 
 
 def test__export__recipe__build_model_imports_from_other_code(
@@ -788,3 +789,161 @@ def test__recipe__new_rows_without_a_training_column__stops_naming_it(
     assert run.returncode == 1
     assert "new.csv has no column: plan." in run.stderr
     assert not list(tmp_path.glob("new.*.predictions.csv"))
+
+
+@pytest.mark.parametrize("experiment", [None, SCRIPTED])
+def test__export__check__recipe_run_and_compared_with_the_sessions_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, experiment: str | None
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    _add_scripted_experiment(session, monkeypatch)
+    _edit(
+        next(session.rglob(FINAL_MODEL_FILE)),
+        lambda final: final.update(weights=None, score=None),
+    )
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+
+    out = control.export(
+        session.name,
+        experiment=experiment,
+        output=tmp_path / "recipe.py",
+        check=True,
+        session_root=session.parent,
+    )
+
+    assert out["check"]["rows"] == 200
+    # A prediction written to a CSV and read back can differ in its last digit.
+    assert out["check"]["largest_difference"] < 1e-12
+    against = f"experiment {SCRIPTED}" if experiment else "final model"
+    assert (
+        f"\n\nChecked: on 200 training rows the recipe predicts as the session's "
+        f"{against} does (largest difference "
+    ) in out["text"]
+
+
+def test__export__check__recipe_that_predicts_otherwise__an_error_that_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+    recipe = Path(export_recipe(session, output=tmp_path / "recipe.py")["recipe"])
+    wrong = recipe.read_text().replace(
+        "return total / sum(self.weights)", "return total * 0 + 0.5"
+    )
+    assert wrong != recipe.read_text()
+    recipe.write_text(wrong)
+
+    with pytest.raises(
+        ValueError, match="does not predict as the session's final model does"
+    ):
+        recipes.check_recipe(session, recipe)
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "found"),
+    [
+        (
+            "return total / sum(self.weights)",
+            'return total * float("nan")',
+            "it wrote no prediction for 200 of 200 training rows",
+        ),
+        (
+            "pd.concat([new[kept], out], axis=1).to_csv(",
+            "pd.concat([new[kept], out], axis=1).head(5).to_csv(",
+            "it wrote 5 predictions for 200 training rows",
+        ),
+    ],
+    ids=["blank predictions", "too few rows"],
+)
+def test__check__recipe_that_leaves_predictions_out__an_error_not_an_agreement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, was: str, now: str, found: str
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+    recipe = Path(export_recipe(session, output=tmp_path / "recipe.py")["recipe"])
+    assert was in recipe.read_text()
+    recipe.write_text(recipe.read_text().replace(was, now))
+
+    with pytest.raises(ValueError, match=found):
+        recipes.check_recipe(session, recipe)
+
+
+@pytest.mark.parametrize(
+    "recorded", [True, False], ids=["with EXPORTED", "exported before EXPORTED"]
+)
+def test__check__blend_of_an_earlier_final_model__named_as_that_not_as_wrong(
+    blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    recipe = Path(export_recipe(blend, output=tmp_path / "recipe.py")["recipe"])
+    if not recorded:
+        lines = recipe.read_text().splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith("    EXPORTED = ")]
+        assert len(kept) == len(lines) - 1
+        recipe.write_text("".join(kept))
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", ("recipe-must-not-run",))
+
+    # The blend the recipe holds is the final model: the check goes on to run it.
+    with pytest.raises(FileNotFoundError, match="recipe-must-not-run"):
+        recipes.check_recipe(blend, recipe)
+
+    _edit(
+        next(blend.rglob(FINAL_MODEL_FILE)),
+        lambda final: final.update(weights={"001_baseline": 1.0, SCRIPTED: 1.0}),
+    )
+    with pytest.raises(ValueError) as stopped:
+        recipes.check_recipe(blend, recipe)
+
+    assert "holds an earlier final model of session" in str(stopped.value)
+    assert f"(001_baseline (weight 1), {SCRIPTED} (weight 3))" in str(stopped.value)
+    assert f"now 001_baseline (weight 1), {SCRIPTED} (weight 1)" in str(stopped.value)
+
+
+def test__check__blend_with_a_weight_edited_by_hand__run_not_named_an_earlier_model(
+    blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = Path(export_recipe(blend, output=tmp_path / "recipe.py")["recipe"])
+    was, now = f"(member_{SCRIPTED}, 3.0, ", f"(member_{SCRIPTED}, 1.0, "
+    assert was in recipe.read_text()
+    recipe.write_text(recipe.read_text().replace(was, now))
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", ("recipe-must-not-run",))
+
+    # The blend the recipe was exported as is the final model: the check goes on
+    # to run the recipe.
+    with pytest.raises(FileNotFoundError, match="recipe-must-not-run"):
+        recipes.check_recipe(blend, recipe)
+
+
+def test__check__autofit_set_to_an_own_endpoint__stops_before_the_recipe_runs(
+    churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = export_recipe(churn, output=tmp_path / "recipe.py")["recipe"]
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", ("recipe-must-not-run",))
+    monkeypatch.setenv(settings.URL_VARIABLE, "http://gpu-box:8080")
+
+    with pytest.raises(ValueError, match="so it cannot be checked here"):
+        recipes.check_recipe(churn, recipe)
+
+
+def test__check__recipe_edited_and_renamed__checked_against_its_own_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    _add_scripted_experiment(session, monkeypatch)
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+    exported = Path(export_recipe(session, SCRIPTED, tmp_path / "recipe.py")["recipe"])
+    mine = tmp_path / "mine.py"
+    mine.write_text(exported.read_text() + "# my note\n")
+
+    out = control.check(mine, session_root=session.parent)
+
+    assert out["session_id"] == session.name and out["rows"] == 200
+    assert out["largest_difference"] < 1e-12
+    assert out["text"].startswith("Checked: on 200 training rows the recipe predicts")
+
+
+def test__check__file_that_is_no_recipe__an_error_that_says_so(tmp_path: Path) -> None:
+    script = tmp_path / "script.py"
+    script.write_text("print('hello')\n")
+
+    with pytest.raises(ValueError, match="is not a recipe that `autofit export` wrote"):
+        control.check(script)
