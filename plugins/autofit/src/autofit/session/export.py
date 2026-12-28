@@ -263,13 +263,20 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     final_weights = final["weights"] or {final["best"]: 1.0}
     # A blend's recipe names only the session. After more experiments, or a pin,
     # the session's final model is another one: the recipe is not wrong, but
-    # there is no model left to compare it with.
-    blended = {
-        key: float(weight)
-        for key, weight in re.findall(
-            r"^ +\(member_(\w+), ([\d.]+), ", recipe.read_text(), re.M
-        )
-    }
+    # there is no model left to compare it with. `EXPORTED` says which blend the
+    # recipe was exported as, also after an edit of the weights that run.
+    written = recipe.read_text()
+    recorded = re.search(r"^ +EXPORTED = (\{.*\})$", written, re.M)
+    if recorded:
+        blended = ast.literal_eval(recorded[1])
+    else:
+        # A recipe from before `EXPORTED` holds the blend in `build_model` only.
+        blended = {
+            key: float(weight)
+            for key, weight in re.findall(
+                r"^ +\(member_(\w+), ([\d.]+), ", written, re.M
+            )
+        }
     if number == "blend" and blended != final_weights:
         raise ValueError(
             f"{recipe} holds an earlier final model of session {session} "
@@ -759,7 +766,8 @@ def _notebook(
         f'__generated_with = "{_MARIMO}"\napp = marimo.App()\n\n'
     )
     setup = (
-        _SETUP.replace("{target}", repr(target))
+        _SETUP.replace("{exported}", repr({m["key"]: m["weight"] for m in members}))
+        .replace("{target}", repr(target))
         .replace("{slug}", repr(slug))
         .replace("{features}", repr(features))
         .replace("{task}", repr(task))
@@ -791,6 +799,10 @@ _SETUP = """with app.setup:
     TASK = {task}
     # Names this recipe's predictions file, apart from Autofit's own.
     RECIPE = {slug}
+    # The experiments and their weights as exported. `autofit check` reads this
+    # record to see whether they are still the session's final model.
+    # `build_model` holds the weights that run.
+    EXPORTED = {exported}
     # A recipe fits through the TabPFN API. Where Autofit is set to the user's own
     # TabPFN endpoint it stops, so that no rows go to the API from there.
     OWN_ENDPOINT = (

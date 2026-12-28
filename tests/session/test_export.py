@@ -370,6 +370,7 @@ def test__export__recipe__a_valid_marimo_notebook_with_a_chapter_for_each_experi
     # The chart of the session's experiments: a ring on each of the recipe's two.
     assert text.count("<svg ") == 1 and text.count('r="11"') == 2
     assert "this recipe 0.9100" in text
+    assert f"\n    EXPORTED = {{'001_baseline': 1.0, '{SCRIPTED}': 3.0}}\n" in text
 
 
 def test__export__recipe__build_model_imports_from_other_code(
@@ -867,10 +868,18 @@ def test__check__recipe_that_leaves_predictions_out__an_error_not_an_agreement(
         recipes.check_recipe(session, recipe)
 
 
+@pytest.mark.parametrize(
+    "recorded", [True, False], ids=["with EXPORTED", "exported before EXPORTED"]
+)
 def test__check__blend_of_an_earlier_final_model__named_as_that_not_as_wrong(
-    blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
 ) -> None:
-    recipe = export_recipe(blend, output=tmp_path / "recipe.py")["recipe"]
+    recipe = Path(export_recipe(blend, output=tmp_path / "recipe.py")["recipe"])
+    if not recorded:
+        lines = recipe.read_text().splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith("    EXPORTED = ")]
+        assert len(kept) == len(lines) - 1
+        recipe.write_text("".join(kept))
     monkeypatch.setattr(recipes, "_RUN_RECIPE", ("recipe-must-not-run",))
 
     # The blend the recipe holds is the final model: the check goes on to run it.
@@ -887,6 +896,21 @@ def test__check__blend_of_an_earlier_final_model__named_as_that_not_as_wrong(
     assert "holds an earlier final model of session" in str(stopped.value)
     assert f"(001_baseline (weight 1), {SCRIPTED} (weight 3))" in str(stopped.value)
     assert f"now 001_baseline (weight 1), {SCRIPTED} (weight 1)" in str(stopped.value)
+
+
+def test__check__blend_with_a_weight_edited_by_hand__run_not_named_an_earlier_model(
+    blend: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = Path(export_recipe(blend, output=tmp_path / "recipe.py")["recipe"])
+    was, now = f"(member_{SCRIPTED}, 3.0, ", f"(member_{SCRIPTED}, 1.0, "
+    assert was in recipe.read_text()
+    recipe.write_text(recipe.read_text().replace(was, now))
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", ("recipe-must-not-run",))
+
+    # The blend the recipe was exported as is the final model: the check goes on
+    # to run the recipe.
+    with pytest.raises(FileNotFoundError, match="recipe-must-not-run"):
+        recipes.check_recipe(blend, recipe)
 
 
 def test__check__autofit_set_to_an_own_endpoint__stops_before_the_recipe_runs(
