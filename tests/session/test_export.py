@@ -838,6 +838,46 @@ def test__export__check__recipe_that_predicts_otherwise__an_error_that_names_it(
         recipes.check_recipe(session, recipe)
 
 
+@pytest.mark.parametrize(
+    ("was", "now", "found"),
+    [
+        (
+            "return total / sum(self.weights)",
+            'return total * float("nan")',
+            "it wrote no prediction for 200 of 200 training rows",
+        ),
+        (
+            "pd.concat([new[kept], out], axis=1).to_csv(",
+            "pd.concat([new[kept], out], axis=1).head(5).to_csv(",
+            "it wrote 5 predictions for 200 training rows",
+        ),
+    ],
+    ids=["blank predictions", "too few rows"],
+)
+def test__check__recipe_that_leaves_predictions_out__an_error_not_an_agreement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, was: str, now: str, found: str
+) -> None:
+    session = fit_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", (sys.executable,))
+    recipe = Path(export_recipe(session, output=tmp_path / "recipe.py")["recipe"])
+    assert was in recipe.read_text()
+    recipe.write_text(recipe.read_text().replace(was, now))
+
+    with pytest.raises(ValueError, match=found):
+        recipes.check_recipe(session, recipe)
+
+
+def test__check__autofit_set_to_an_own_endpoint__stops_before_the_recipe_runs(
+    churn: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = export_recipe(churn, output=tmp_path / "recipe.py")["recipe"]
+    monkeypatch.setattr(recipes, "_RUN_RECIPE", ("recipe-must-not-run",))
+    monkeypatch.setenv(settings.URL_VARIABLE, "http://gpu-box:8080")
+
+    with pytest.raises(ValueError, match="so it cannot be checked here"):
+        recipes.check_recipe(churn, recipe)
+
+
 def test__check__recipe_edited_and_renamed__checked_against_its_own_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

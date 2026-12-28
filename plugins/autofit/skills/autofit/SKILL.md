@@ -1354,15 +1354,24 @@ numbers from it as they are.
      before they run it elsewhere, and offers both to open it as a notebook
      and to run it on a file of new rows. A message that answers another
      question of theirs (what another machine needs, for example) still has
-     all of these.
+     all of these. After a check that found the recipe wrong or that the
+     recipe did not run, leave out the offer to run it: say what the check
+     found.
 
   Do not make them copy a command when you can run it:
   - To check it (their pick, or when they say "check it" after `/af export` or
     for a recipe they edited): `check_recipe` with the recipe's path. Pass on
-    its `text`, which names the model it compared with. When it is an error that
-    the recipe predicts otherwise, tell them not to use the recipe and give the
-    difference it names; another error (the training CSV has moved, the
-    packages do not install) means not checked, not wrong.
+    its `text`, which names the model it compared with. An error is one of
+    three kinds; say which:
+    - The recipe predicts otherwise (a difference, or rows without a
+      prediction): tell them not to use the recipe, and give the numbers the
+      error names.
+    - The recipe did not run: give the reason the error names. The cause is the
+      recipe (an edit broke it) or the machine (its packages, the key, the
+      network). Do not call the recipe checked, and do not call it fine.
+    - The check could not start (the training CSV has moved, Autofit is set to
+      their own endpoint here, the file is not a recipe of this session): not
+      checked, and nothing is known about the recipe.
   - To open it (also when they say "open the notebook" after `/af export`), run
     `open` from the result in the background: it starts marimo and opens the
     notebook in their browser. Say that the first start takes about half a

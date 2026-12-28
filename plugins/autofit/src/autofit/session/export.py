@@ -241,14 +241,23 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     (probabilities for classification), and which model it compared with
     (`against`).
 
-    Raises ValueError when the recipe is of another session, does not run, or a
-    prediction differs.
+    Raises ValueError when the recipe is of another session, when Autofit is set
+    to the user's own endpoint here, when the recipe does not run, and when a
+    prediction differs or is missing.
     """
     session_dir, recipe = Path(session_dir), Path(recipe).resolve()
     meta = sessions.read_meta_strict(session_dir)
     session, number = recipe_model(recipe)
     if session != meta["session_id"]:
         raise ValueError(f"{recipe} is a recipe of session {session}")
+    # A recipe stops where Autofit is set to an own endpoint, and the session's
+    # model would be refused there: say why, before either runs.
+    if settings.endpoint() is not None:
+        raise ValueError(
+            "This machine's Autofit is set to your own TabPFN endpoint. A recipe "
+            "fits through the Prior Labs TabPFN API, so it cannot be checked here: "
+            "run the check where Autofit uses the API"
+        )
     data = meta["data"]
     csv = Path(data["csv"])
     if not csv.is_file():
@@ -301,14 +310,22 @@ def check_recipe(session_dir: str | Path, recipe: str | Path) -> dict:
     else:
         columns = [f"proba_{label}" for label in model.classes_]
         ours, theirs = predicted[columns].to_numpy(float), proba
-    largest = float(np.abs(ours - theirs).max())
-    if largest > _CHECK_TOLERANCE:
-        raise ValueError(
-            f"{recipe} does not predict as {against} does: on {len(new)} "
-            f"training rows the largest difference is {largest:.2e}. Do not use it; "
-            "`autofit feedback` reports this to the Autofit team"
-        )
-    return {"rows": len(new), "largest_difference": largest, "against": against}
+    # A missing prediction is no agreement, and a missing number compares as
+    # neither larger nor smaller than the tolerance.
+    blank = int(np.isnan(ours).any(axis=1).sum())
+    if len(predicted) != len(new):
+        found = f"it wrote {len(predicted)} predictions for {len(new)} training rows"
+    elif blank:
+        found = f"it wrote no prediction for {blank} of {len(new)} training rows"
+    else:
+        largest = float(np.abs(ours - theirs).max())
+        if largest <= _CHECK_TOLERANCE:
+            return {"rows": len(new), "largest_difference": largest, "against": against}
+        found = f"on {len(new)} training rows the largest difference is {largest:.2e}"
+    raise ValueError(
+        f"{recipe} does not predict as {against} does: {found}. Do not use it; "
+        "`autofit feedback` reports this to the Autofit team"
+    )
 
 
 def _autofit_requirement() -> tuple[str, str | None]:
